@@ -68,6 +68,7 @@ To make the release packages, refer to [packaging/README.md](packaging/README.md
 
 ## Documentation
 
+- [CHANGELOG.md](CHANGELOG.md): changes in each release
 - [TODO.md](TODO.md): tests on real hardware and work that is not done
 - [DESIGN.md](DESIGN.md): fonts, colours and spacing of the interface
 - [AGENTS.md](AGENTS.md): rules for contributors and coding agents

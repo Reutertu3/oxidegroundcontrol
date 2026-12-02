@@ -1,0 +1,35 @@
+# Changelog
+
+All important changes to OxideGroundControl are in this file. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version numbers follow
+[Semantic Versioning](https://semver.org/). The text follows ASD-STE100 (Simplified Technical English).
+
+## [0.1.0] - 2026-12-03
+
+The first release. The functions are not yet tested on real hardware. Refer to [TODO.md](https://github.com/Reutertu3/oxidegroundcontrol/blob/master/TODO.md).
+
+### Added
+
+- **Fly:** Map with the vehicle, its track, the home position and the mission. Attitude indicator and telemetry.
+  Arm, disarm, take off, land, return and start the mission, each with a confirm step. Flight mode selection.
+  Vehicle messages and video.
+- **Plan:** Mission editor on the map. Upload, download and clear the mission. Open and save QGroundControl
+  `.plan` files and Mission Planner `.waypoints` files.
+- **Setup:** Calibration of the accelerometer, compass, gyroscope, level horizon, barometer and radio. Flight
+  modes, frame, safety, power (voltage divider), motor test, tuning, gamepad flight, log download and firmware
+  flashing over the PX4 bootloader.
+- **Parameters:** Complete download with retry, search and confirmed changes.
+- **Connections:** USB flight controllers and SiK/RFD radios connect automatically and connect again after a
+  fault. Serial, UDP and TCP links. Many vehicles at the same time. Data rate and packet loss per link.
+- **Tools:** MAVLink inspector, ADS-B traffic on the map, offline satellite maps.
+- **Autopilots:** PX4 and ArduPilot (Copter, Plane, Rover, Sub).
+- **Packages:** AppImage for Linux (glibc 2.35 or newer) with GStreamer video. Portable exe for Windows 10 and 11
+  with RTP/H.264 video from openh264. The packages are built for each `v*` tag.
+
+### Known limits
+
+- The Windows exe receives video only as RTP/H.264 on UDP. RTSP and H.265 are not supported.
+- Under Wine, the Windows exe starts only with `WGPU_BACKEND=vulkan`.
+- More limits are in [TODO.md](https://github.com/Reutertu3/oxidegroundcontrol/blob/master/TODO.md), section 2.2.
+
+[0.1.0]: https://github.com/Reutertu3/oxidegroundcontrol/releases/tag/v0.1.0

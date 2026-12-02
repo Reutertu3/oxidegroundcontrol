@@ -1,0 +1,460 @@
+use std::collections::VecDeque;
+use std::time::{Duration, Instant};
+
+use mavlink::MavHeader;
+use mavlink::dialects::ardupilotmega::{self as apm, MavMessage};
+
+const TRAIL_MAX: usize = 2000;
+const MESSAGES_MAX: usize = 100;
+const LINK_TIMEOUT: Duration = Duration::from_secs(3);
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Firmware {
+    #[default]
+    Generic,
+    Px4,
+    ArduPilot,
+}
+
+/// MAVLink address of the vehicle's autopilot component.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Target {
+    pub system: u8,
+    pub component: u8,
+}
+
+pub struct Message {
+    pub severity: apm::MavSeverity,
+    pub text: String,
+    pub at: Instant,
+}
+
+#[derive(Default)]
+pub struct Vehicle {
+    pub target: Option<Target>,
+    pub last_heartbeat: Option<Instant>,
+    pub firmware: Firmware,
+    pub mav_type: apm::MavType,
+    pub armed: bool,
+    pub custom_mode: u32,
+    pub roll_deg: f32,
+    pub pitch_deg: f32,
+    pub heading_deg: f32,
+    /// (lat, lon) in degrees.
+    pub position: Option<(f64, f64)>,
+    pub home: Option<(f64, f64)>,
+    pub alt_rel_m: f32,
+    pub alt_amsl_m: f32,
+    pub ground_speed: f32,
+    pub climb_rate: f32,
+    pub gps_fix: apm::GpsFixType,
+    pub satellites: u8,
+    pub battery_pct: Option<u8>,
+    pub battery_v: Option<f32>,
+    /// Raw RC input in microseconds, one entry per received channel.
+    pub rc: Vec<u16>,
+    pub trail: VecDeque<(f64, f64)>,
+    pub messages: VecDeque<Message>,
+}
+
+const fn px4_mode(main: u32, sub: u32) -> u32 {
+    (main << 16) | (sub << 24)
+}
+
+const PX4_MODES: &[(&str, u32)] = &[
+    ("Manual", px4_mode(1, 0)),
+    ("Stabilized", px4_mode(7, 0)),
+    ("Acro", px4_mode(5, 0)),
+    ("Altitude", px4_mode(2, 0)),
+    ("Position", px4_mode(3, 0)),
+    ("Offboard", px4_mode(6, 0)),
+    ("Hold", px4_mode(4, 3)),
+    ("Mission", px4_mode(4, 4)),
+    ("Return", px4_mode(4, 5)),
+    ("Land", px4_mode(4, 6)),
+    ("Takeoff", px4_mode(4, 2)),
+    ("Follow Me", px4_mode(4, 8)),
+    ("Precision Land", px4_mode(4, 9)),
+];
+
+const COPTER_MODES: &[(&str, u32)] = &[
+    ("Stabilize", 0),
+    ("Acro", 1),
+    ("AltHold", 2),
+    ("Auto", 3),
+    ("Guided", 4),
+    ("Loiter", 5),
+    ("RTL", 6),
+    ("Circle", 7),
+    ("Land", 9),
+    ("Drift", 11),
+    ("Sport", 13),
+    ("Flip", 14),
+    ("AutoTune", 15),
+    ("PosHold", 16),
+    ("Brake", 17),
+    ("Throw", 18),
+    ("Guided NoGPS", 20),
+    ("Smart RTL", 21),
+    ("FlowHold", 22),
+    ("Follow", 23),
+    ("ZigZag", 24),
+    ("Auto RTL", 27),
+];
+
+const PLANE_MODES: &[(&str, u32)] = &[
+    ("Manual", 0),
+    ("Circle", 1),
+    ("Stabilize", 2),
+    ("Training", 3),
+    ("Acro", 4),
+    ("FBWA", 5),
+    ("FBWB", 6),
+    ("Cruise", 7),
+    ("Autotune", 8),
+    ("Auto", 10),
+    ("RTL", 11),
+    ("Loiter", 12),
+    ("Takeoff", 13),
+    ("Guided", 15),
+    ("QStabilize", 17),
+    ("QHover", 18),
+    ("QLoiter", 19),
+    ("QLand", 20),
+    ("QRTL", 21),
+    ("QAutotune", 22),
+    ("QAcro", 23),
+    ("Thermal", 24),
+];
+
+const ROVER_MODES: &[(&str, u32)] = &[
+    ("Manual", 0),
+    ("Acro", 1),
+    ("Steering", 3),
+    ("Hold", 4),
+    ("Loiter", 5),
+    ("Follow", 6),
+    ("Simple", 7),
+    ("Auto", 10),
+    ("RTL", 11),
+    ("Smart RTL", 12),
+    ("Guided", 15),
+];
+
+const SUB_MODES: &[(&str, u32)] = &[
+    ("Stabilize", 0),
+    ("Acro", 1),
+    ("AltHold", 2),
+    ("Auto", 3),
+    ("Guided", 4),
+    ("Circle", 7),
+    ("Surface", 9),
+    ("PosHold", 16),
+    ("Manual", 19),
+];
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Frame {
+    Copter,
+    Plane,
+    Rover,
+    Sub,
+    Other,
+}
+
+fn frame_of(mav_type: apm::MavType) -> Frame {
+    match mav_type as u32 {
+        2 | 3 | 4 | 13 | 14 | 15 | 29 | 35 => Frame::Copter,
+        1 | 19..=25 => Frame::Plane,
+        10 | 11 => Frame::Rover,
+        12 => Frame::Sub,
+        _ => Frame::Other,
+    }
+}
+
+fn clean(name: impl std::fmt::Debug, prefix: &str) -> String {
+    format!("{name:?}").trim_start_matches(prefix).replace('_', " ")
+}
+
+impl Vehicle {
+    pub fn connected(&self) -> bool {
+        self.last_heartbeat.is_some_and(|t| t.elapsed() < LINK_TIMEOUT)
+    }
+
+    pub fn type_name(&self) -> String {
+        let name = clean(self.mav_type, "MAV_TYPE_").to_lowercase();
+        let mut chars = name.chars();
+        chars
+            .next()
+            .map(|c| c.to_uppercase().chain(chars).collect())
+            .unwrap_or_default()
+    }
+
+    pub fn firmware_name(&self) -> &'static str {
+        match self.firmware {
+            Firmware::Px4 => "PX4",
+            Firmware::ArduPilot => "ArduPilot",
+            Firmware::Generic => "MAVLink",
+        }
+    }
+
+    pub fn gps_name(&self) -> &'static str {
+        use apm::GpsFixType::*;
+        match self.gps_fix {
+            GPS_FIX_TYPE_NO_GPS => "No GPS",
+            GPS_FIX_TYPE_NO_FIX => "No fix",
+            GPS_FIX_TYPE_2D_FIX => "2D fix",
+            GPS_FIX_TYPE_3D_FIX => "3D fix",
+            GPS_FIX_TYPE_DGPS => "DGPS",
+            GPS_FIX_TYPE_RTK_FLOAT => "RTK float",
+            GPS_FIX_TYPE_RTK_FIXED => "RTK fixed",
+            GPS_FIX_TYPE_STATIC => "Static",
+            GPS_FIX_TYPE_PPP => "PPP",
+        }
+    }
+
+    pub fn is_copter(&self) -> bool {
+        frame_of(self.mav_type) == Frame::Copter
+    }
+
+    /// Flight modes the user can select, as (name, custom_mode).
+    pub fn modes(&self) -> &'static [(&'static str, u32)] {
+        match (self.firmware, frame_of(self.mav_type)) {
+            (Firmware::Px4, _) => PX4_MODES,
+            (Firmware::ArduPilot, Frame::Copter) => COPTER_MODES,
+            (Firmware::ArduPilot, Frame::Plane) => PLANE_MODES,
+            (Firmware::ArduPilot, Frame::Rover) => ROVER_MODES,
+            (Firmware::ArduPilot, Frame::Sub) => SUB_MODES,
+            _ => &[],
+        }
+    }
+
+    pub fn mode_name(&self) -> String {
+        let modes = self.modes();
+        let lookup = |mode: u32| modes.iter().find(|(_, m)| *m == mode).map(|(n, _)| n.to_string());
+        let px4_main_only = self.custom_mode & 0x00ff_0000;
+        lookup(self.custom_mode)
+            .or_else(|| {
+                (self.firmware == Firmware::Px4)
+                    .then(|| lookup(px4_main_only))
+                    .flatten()
+            })
+            .unwrap_or_else(|| format!("Mode {}", self.custom_mode))
+    }
+
+    pub fn log(&mut self, severity: apm::MavSeverity, text: impl Into<String>) {
+        self.messages.push_back(Message {
+            severity,
+            text: text.into(),
+            at: Instant::now(),
+        });
+        if self.messages.len() > MESSAGES_MAX {
+            self.messages.pop_front();
+        }
+    }
+
+    /// Updates state from a received message. Locks onto the first autopilot that sends a heartbeat.
+    pub fn apply(&mut self, header: &MavHeader, msg: &MavMessage) {
+        let Ok(system) = u8::try_from(header.system_id) else {
+            return;
+        };
+        if let MavMessage::HEARTBEAT(hb) = msg {
+            let is_autopilot =
+                hb.autopilot != apm::MavAutopilot::MAV_AUTOPILOT_INVALID && hb.mavtype != apm::MavType::MAV_TYPE_GCS;
+            let source = Target {
+                system,
+                component: header.component_id,
+            };
+            if !is_autopilot || self.target.is_some_and(|t| t != source) {
+                return;
+            }
+            self.target = Some(source);
+            self.last_heartbeat = Some(Instant::now());
+            self.firmware = match hb.autopilot {
+                apm::MavAutopilot::MAV_AUTOPILOT_PX4 => Firmware::Px4,
+                apm::MavAutopilot::MAV_AUTOPILOT_ARDUPILOTMEGA => Firmware::ArduPilot,
+                _ => Firmware::Generic,
+            };
+            self.mav_type = hb.mavtype;
+            self.armed = hb.base_mode.contains(apm::MavModeFlag::MAV_MODE_FLAG_SAFETY_ARMED);
+            self.custom_mode = hb.custom_mode;
+            return;
+        }
+
+        let Some(target) = self.target else {
+            return;
+        };
+        if system != target.system {
+            return;
+        }
+        if let MavMessage::STATUSTEXT(t) = msg {
+            self.log(t.severity, t.text.to_str().unwrap_or_default().to_string());
+            return;
+        }
+        // Other components (gimbals, cameras) send their own telemetry; only the autopilot's counts.
+        if header.component_id != target.component {
+            return;
+        }
+        match msg {
+            MavMessage::ATTITUDE(a) => {
+                self.roll_deg = a.roll.to_degrees();
+                self.pitch_deg = a.pitch.to_degrees();
+            }
+            MavMessage::GLOBAL_POSITION_INT(p) => {
+                self.alt_rel_m = p.relative_alt as f32 / 1000.0;
+                self.alt_amsl_m = p.alt as f32 / 1000.0;
+                if p.hdg != u16::MAX {
+                    self.heading_deg = p.hdg as f32 / 100.0;
+                }
+                if p.lat == 0 && p.lon == 0 {
+                    return;
+                }
+                let pos = (p.lat as f64 / 1e7, p.lon as f64 / 1e7);
+                self.position = Some(pos);
+                if self
+                    .trail
+                    .back()
+                    .is_none_or(|last| (last.0 - pos.0).abs() + (last.1 - pos.1).abs() > 2e-6)
+                {
+                    self.trail.push_back(pos);
+                    if self.trail.len() > TRAIL_MAX {
+                        self.trail.pop_front();
+                    }
+                }
+            }
+            MavMessage::VFR_HUD(v) => {
+                self.ground_speed = v.groundspeed;
+                self.climb_rate = v.climb;
+            }
+            MavMessage::GPS_RAW_INT(g) => {
+                self.gps_fix = g.fix_type;
+                self.satellites = g.satellites_visible;
+            }
+            MavMessage::SYS_STATUS(s) => {
+                self.battery_pct = u8::try_from(s.battery_remaining).ok();
+                self.battery_v = (s.voltage_battery != u16::MAX).then(|| s.voltage_battery as f32 / 1000.0);
+            }
+            MavMessage::RC_CHANNELS(r) => {
+                let all = [
+                    r.chan1_raw,
+                    r.chan2_raw,
+                    r.chan3_raw,
+                    r.chan4_raw,
+                    r.chan5_raw,
+                    r.chan6_raw,
+                    r.chan7_raw,
+                    r.chan8_raw,
+                    r.chan9_raw,
+                    r.chan10_raw,
+                    r.chan11_raw,
+                    r.chan12_raw,
+                    r.chan13_raw,
+                    r.chan14_raw,
+                    r.chan15_raw,
+                    r.chan16_raw,
+                    r.chan17_raw,
+                    r.chan18_raw,
+                ];
+                self.rc = all[..(r.chancount as usize).min(all.len())].to_vec();
+            }
+            MavMessage::HOME_POSITION(h) => {
+                self.home = Some((h.latitude as f64 / 1e7, h.longitude as f64 / 1e7));
+            }
+            _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn header(system_id: u32, component_id: u8) -> MavHeader {
+        MavHeader {
+            system_id,
+            component_id,
+            sequence: 0,
+        }
+    }
+
+    fn heartbeat(autopilot: apm::MavAutopilot, mavtype: apm::MavType, custom_mode: u32) -> MavMessage {
+        MavMessage::HEARTBEAT(apm::HEARTBEAT_DATA {
+            autopilot,
+            mavtype,
+            custom_mode,
+            base_mode: apm::MavModeFlag::MAV_MODE_FLAG_SAFETY_ARMED,
+            ..Default::default()
+        })
+    }
+
+    #[test]
+    fn ignores_gcs_heartbeat_and_locks_onto_first_autopilot() {
+        let mut v = Vehicle::default();
+        v.apply(
+            &header(255, 190),
+            &heartbeat(apm::MavAutopilot::MAV_AUTOPILOT_INVALID, apm::MavType::MAV_TYPE_GCS, 0),
+        );
+        assert!(v.target.is_none());
+
+        let px4 = heartbeat(
+            apm::MavAutopilot::MAV_AUTOPILOT_PX4,
+            apm::MavType::MAV_TYPE_QUADROTOR,
+            px4_mode(4, 4),
+        );
+        v.apply(&header(1, 1), &px4);
+        v.apply(
+            &header(2, 1),
+            &heartbeat(
+                apm::MavAutopilot::MAV_AUTOPILOT_ARDUPILOTMEGA,
+                apm::MavType::MAV_TYPE_FIXED_WING,
+                0,
+            ),
+        );
+        assert_eq!(
+            v.target,
+            Some(Target {
+                system: 1,
+                component: 1
+            })
+        );
+        assert_eq!(v.firmware, Firmware::Px4);
+        assert!(v.armed);
+        assert_eq!(v.mode_name(), "Mission");
+    }
+
+    #[test]
+    fn ardupilot_mode_table_follows_vehicle_type() {
+        let mut v = Vehicle::default();
+        v.apply(
+            &header(1, 1),
+            &heartbeat(
+                apm::MavAutopilot::MAV_AUTOPILOT_ARDUPILOTMEGA,
+                apm::MavType::MAV_TYPE_FIXED_WING,
+                11,
+            ),
+        );
+        assert_eq!(v.mode_name(), "RTL");
+        assert!(!v.is_copter());
+    }
+
+    #[test]
+    fn telemetry_from_other_components_is_ignored() {
+        let mut v = Vehicle::default();
+        v.apply(
+            &header(1, 1),
+            &heartbeat(
+                apm::MavAutopilot::MAV_AUTOPILOT_PX4,
+                apm::MavType::MAV_TYPE_QUADROTOR,
+                0,
+            ),
+        );
+        let att = MavMessage::ATTITUDE(apm::ATTITUDE_DATA {
+            roll: 0.5,
+            ..Default::default()
+        });
+        v.apply(&header(1, 154), &att);
+        assert_eq!(v.roll_deg, 0.0);
+        v.apply(&header(1, 1), &att);
+        assert!((v.roll_deg - 0.5f32.to_degrees()).abs() < 1e-4);
+    }
+}

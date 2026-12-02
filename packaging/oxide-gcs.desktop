@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=OxideGroundControl
+Comment=Ground control station for PX4 and ArduPilot vehicles
+Exec=oxide-gcs
+Icon=oxide-gcs
+Categories=Science;Engineering;
+Terminal=false
+StartupWMClass=oxide-gcs

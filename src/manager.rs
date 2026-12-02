@@ -1,0 +1,734 @@
+//! Owns the links and every vehicle's protocol state; the UI talks to it through [`Manager::send`].
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use eframe::egui;
+use mavlink::dialects::ardupilotmega::{self as apm, MavCmd, MavMessage, MavResult, MavSeverity};
+use mavlink::{MavHeader, MavlinkVersion, Message};
+
+use crate::calibration::{Calibration, Sensor};
+use crate::comms::{self, LinkHandle, LinkInfo, LinkKind, PortInfo};
+use crate::joystick::{Joystick, Sticks};
+use crate::logs::Logs;
+use crate::mission::{Outcome, PlanItem, Transfer};
+use crate::params::ParamStore;
+use crate::vehicle::{Firmware, Target, Vehicle};
+
+const HEARTBEAT_PERIOD: Duration = Duration::from_secs(1);
+const TICK: Duration = Duration::from_millis(100);
+const PORT_SCAN_PERIOD: Duration = Duration::from_secs(1);
+/// A port must exist this long before autoconnect opens it, so a booting board can leave its bootloader.
+const PORT_SETTLE: Duration = Duration::from_millis(1500);
+const UDP_DEFAULT_PORT: u16 = 14550;
+const ARDUPILOT_STREAM_HZ: u16 = 4;
+const GCS_SYSTEM_ID: u8 = 255;
+const GCS_COMPONENT_ID: u8 = 190;
+const MANUAL_CONTROL_PERIOD: Duration = Duration::from_millis(50);
+const TRAFFIC_TIMEOUT: Duration = Duration::from_secs(15);
+
+pub enum VehicleCmd {
+    Arm(bool),
+    SetMode(u32),
+    Takeoff(f32),
+    Land,
+    ReturnHome,
+    StartMission,
+    RequestParams,
+    SetParam(String, f64),
+    UploadMission(Vec<PlanItem>),
+    DownloadMission,
+    ClearMission,
+    Calibrate(Sensor),
+    CalibrationNext,
+    CancelCalibration,
+    Reboot {
+        bootloader: bool,
+    },
+    /// A COMMAND_LONG with the given parameters.
+    Command(MavCmd, [f32; 7]),
+    ListLogs,
+    DownloadLog(u16, PathBuf),
+    CancelLog,
+}
+
+pub enum Command {
+    Vehicle(u8, VehicleCmd),
+    AddLink(LinkKind),
+    RemoveLink(u32),
+    SetAutoconnect {
+        usb: bool,
+        udp: bool,
+    },
+    /// Closes every serial link and keeps them closed, so the firmware flasher can own the port.
+    PauseSerial(bool),
+    /// Sends the gamepad to this vehicle as MANUAL_CONTROL, or stops with `None`.
+    Joystick(Option<u8>),
+}
+
+/// Everything known about one vehicle.
+#[derive(Default)]
+pub struct VehicleCtx {
+    pub vehicle: Vehicle,
+    pub params: ParamStore,
+    pub mission_busy: Option<&'static str>,
+    /// The mission the vehicle holds, as last uploaded or downloaded.
+    pub vehicle_mission: Vec<PlanItem>,
+    /// Bumped whenever `vehicle_mission` is replaced.
+    pub mission_rev: u64,
+    pub calibration: Option<Calibration>,
+    pub logs: Logs,
+    transfer: Option<Transfer>,
+}
+
+impl VehicleCtx {
+    fn start_transfer(&mut self, (t, first): (Transfer, MavMessage)) -> Option<MavMessage> {
+        if self.transfer.is_some() {
+            self.vehicle.log(
+                MavSeverity::MAV_SEVERITY_WARNING,
+                "Mission transfer already in progress",
+            );
+            return None;
+        }
+        self.mission_busy = Some(t.label());
+        self.transfer = Some(t);
+        Some(first)
+    }
+
+    fn finish_transfer(&mut self, outcome: Outcome) {
+        self.transfer = None;
+        self.mission_busy = None;
+        let (items, note) = match outcome {
+            Outcome::Uploaded(items) => (items, "Mission uploaded"),
+            Outcome::Downloaded(items) => (items, "Mission downloaded"),
+            Outcome::Cleared => (Vec::new(), "Mission cleared"),
+            Outcome::Failed(why) => {
+                self.vehicle.log(MavSeverity::MAV_SEVERITY_ERROR, why);
+                return;
+            }
+        };
+        self.vehicle.log(MavSeverity::MAV_SEVERITY_INFO, note);
+        self.vehicle_mission = items;
+        self.mission_rev += 1;
+    }
+}
+
+#[derive(Clone)]
+pub struct LinkView {
+    pub id: u32,
+    pub kind: LinkKind,
+    pub auto: bool,
+    pub info: LinkInfo,
+}
+
+/// State shared between the worker thread and the UI.
+#[derive(Default)]
+pub struct Shared {
+    pub vehicles: BTreeMap<u8, VehicleCtx>,
+    pub links: Vec<LinkView>,
+    pub ports: Vec<PortInfo>,
+    pub warnings: Vec<String>,
+    pub autoconnect_usb: bool,
+    pub udp_listen: bool,
+    pub serial_paused: bool,
+    /// Last message of each kind per (system, component), for the inspector.
+    pub inspector: BTreeMap<(u8, u8, &'static str), Inspected>,
+    /// ADS-B traffic by ICAO address.
+    pub traffic: BTreeMap<u32, Traffic>,
+    /// The connected gamepad and its sticks.
+    pub gamepad: Option<(String, Sticks)>,
+    pub joystick_target: Option<u8>,
+}
+
+pub struct Inspected {
+    pub count: u64,
+    /// Messages per second over the last complete window.
+    pub hz: f32,
+    pub last_at: Instant,
+    pub msg: MavMessage,
+    window_start: Instant,
+    window_count: u32,
+}
+
+pub struct Traffic {
+    pub callsign: String,
+    pub lat: f64,
+    pub lon: f64,
+    pub alt_m: f32,
+    pub heading_deg: f32,
+    pub at: Instant,
+}
+
+enum Event {
+    Mav(MavHeader, Box<MavMessage>),
+    Ui(Command),
+}
+
+pub struct Manager {
+    pub shared: Arc<Mutex<Shared>>,
+    tx: Sender<Event>,
+}
+
+pub struct LinkSettings {
+    pub autoconnect_usb: bool,
+    pub udp_listen: bool,
+    pub manual: Vec<LinkKind>,
+}
+
+impl Manager {
+    pub fn start(ctx: egui::Context, settings: LinkSettings) -> Self {
+        let shared = Arc::new(Mutex::new(Shared {
+            autoconnect_usb: settings.autoconnect_usb,
+            udp_listen: settings.udp_listen,
+            warnings: comms::diagnostics(),
+            ..Default::default()
+        }));
+        let (tx, rx) = mpsc::channel();
+        let mut worker = Worker {
+            shared: shared.clone(),
+            ctx,
+            tx: tx.clone(),
+            links: Vec::new(),
+            next_link_id: 1,
+            port_first_seen: HashMap::new(),
+            ignored_ports: HashSet::new(),
+            last_scan: None,
+            last_heartbeat: None,
+            sequence: 0,
+            paused_links: Vec::new(),
+            joystick: None,
+            last_manual: None,
+        };
+        for kind in settings.manual {
+            worker.add_link(kind, false);
+        }
+        std::thread::spawn(move || worker.run(rx));
+        Self { shared, tx }
+    }
+
+    pub fn send(&self, cmd: Command) {
+        let _ = self.tx.send(Event::Ui(cmd));
+    }
+}
+
+struct Worker {
+    shared: Arc<Mutex<Shared>>,
+    ctx: egui::Context,
+    tx: Sender<Event>,
+    links: Vec<LinkHandle>,
+    next_link_id: u32,
+    port_first_seen: HashMap<String, Instant>,
+    /// Ports the user closed; autoconnect skips them until they are unplugged.
+    ignored_ports: HashSet<String>,
+    last_scan: Option<Instant>,
+    last_heartbeat: Option<Instant>,
+    sequence: u8,
+    /// Manual serial links closed by [`Command::PauseSerial`], reopened when it ends.
+    paused_links: Vec<LinkKind>,
+    joystick: Option<Joystick>,
+    last_manual: Option<Instant>,
+}
+
+pub fn command(target: Target, command: MavCmd, p: [f32; 7]) -> MavMessage {
+    MavMessage::COMMAND_LONG(apm::COMMAND_LONG_DATA {
+        param1: p[0],
+        param2: p[1],
+        param3: p[2],
+        param4: p[3],
+        param5: p[4],
+        param6: p[5],
+        param7: p[6],
+        command,
+        target_system: target.system,
+        target_component: target.component,
+        confirmation: 0,
+    })
+}
+
+fn set_mode(target: Target, firmware: Firmware, custom_mode: u32) -> MavMessage {
+    let custom_enabled = apm::MavModeFlag::MAV_MODE_FLAG_CUSTOM_MODE_ENABLED.bits() as f32;
+    let p = match firmware {
+        Firmware::Px4 => [
+            custom_enabled,
+            ((custom_mode >> 16) & 0xff) as f32,
+            (custom_mode >> 24) as f32,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+        ],
+        _ => [custom_enabled, custom_mode as f32, 0.0, 0.0, 0.0, 0.0, 0.0],
+    };
+    command(target, MavCmd::MAV_CMD_DO_SET_MODE, p)
+}
+
+impl Worker {
+    fn run(mut self, rx: Receiver<Event>) {
+        // gilrs must live on the thread that polls it.
+        self.joystick = Joystick::open();
+        loop {
+            match rx.recv_timeout(TICK) {
+                Ok(Event::Mav(header, msg)) => self.on_mav(&header, &msg),
+                Ok(Event::Ui(cmd)) => self.on_command(cmd),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
+            self.tick();
+        }
+    }
+
+    fn add_link(&mut self, kind: LinkKind, auto: bool) {
+        let tx = self.tx.clone();
+        let deliver = Box::new(move |h, m| tx.send(Event::Mav(h, Box::new(m))).is_ok());
+        self.links
+            .push(LinkHandle::spawn(self.next_link_id, kind, auto, deliver));
+        self.next_link_id += 1;
+    }
+
+    fn send(&mut self, msgs: impl IntoIterator<Item = MavMessage>) {
+        for msg in msgs {
+            let header = MavHeader {
+                system_id: GCS_SYSTEM_ID as u32,
+                component_id: GCS_COMPONENT_ID,
+                sequence: self.sequence,
+            };
+            self.sequence = self.sequence.wrapping_add(1);
+            let mut frame = Vec::with_capacity(280);
+            if mavlink::write_versioned_msg(&mut frame, MavlinkVersion::V2, header, &msg).is_err() {
+                continue;
+            }
+            for link in &self.links {
+                link.send(&frame);
+            }
+        }
+    }
+
+    fn on_mav(&mut self, header: &MavHeader, msg: &MavMessage) {
+        let Ok(system) = u8::try_from(header.system_id) else {
+            return;
+        };
+        let now = Instant::now();
+        let mut out = Vec::new();
+        {
+            let mut s = self.shared.lock().unwrap();
+            inspect(&mut s.inspector, system, header.component_id, msg, now);
+            if let MavMessage::ADSB_VEHICLE(a) = msg {
+                s.traffic.insert(
+                    a.ICAO_address,
+                    Traffic {
+                        callsign: a.callsign.to_str().unwrap_or_default().trim().to_string(),
+                        lat: a.lat as f64 / 1e7,
+                        lon: a.lon as f64 / 1e7,
+                        alt_m: a.altitude as f32 / 1000.0,
+                        heading_deg: a.heading as f32 / 100.0,
+                        at: now,
+                    },
+                );
+            }
+            let is_new_autopilot = matches!(msg, MavMessage::HEARTBEAT(hb)
+                if hb.autopilot != apm::MavAutopilot::MAV_AUTOPILOT_INVALID && hb.mavtype != apm::MavType::MAV_TYPE_GCS)
+                && !s.vehicles.contains_key(&system);
+            if is_new_autopilot {
+                s.vehicles.insert(system, VehicleCtx::default());
+            }
+            let Some(v) = s.vehicles.get_mut(&system) else {
+                return;
+            };
+            v.vehicle.apply(header, msg);
+            let Some(target) = v.vehicle.target else {
+                return;
+            };
+            if let Some(c) = &mut v.calibration {
+                c.handle(msg);
+            }
+            out.extend(v.logs.handle(msg, target, now));
+            if is_new_autopilot {
+                out.extend(on_new_vehicle(v, target, now));
+            }
+            match msg {
+                MavMessage::PARAM_VALUE(p) => {
+                    if let Some(note) = v.params.handle(p, now) {
+                        v.vehicle.log(MavSeverity::MAV_SEVERITY_WARNING, note);
+                    }
+                }
+                MavMessage::COMMAND_ACK(a)
+                    if !matches!(
+                        a.result,
+                        MavResult::MAV_RESULT_ACCEPTED | MavResult::MAV_RESULT_IN_PROGRESS
+                    ) =>
+                {
+                    let cmd = format!("{:?}", a.command).replace("MAV_CMD_", "");
+                    let result = format!("{:?}", a.result).replace("MAV_RESULT_", "");
+                    v.vehicle
+                        .log(MavSeverity::MAV_SEVERITY_WARNING, format!("{cmd} {result}"));
+                }
+                _ => {
+                    if let Some(t) = &mut v.transfer {
+                        let (reply, outcome) = t.handle(msg, now);
+                        out.extend(reply);
+                        if let Some(o) = outcome {
+                            v.finish_transfer(o);
+                        }
+                    }
+                }
+            }
+        }
+        self.send(out);
+        self.ctx.request_repaint();
+    }
+
+    fn on_command(&mut self, cmd: Command) {
+        match cmd {
+            Command::AddLink(kind) => self.add_link(kind, false),
+            Command::RemoveLink(id) => {
+                for l in self.links.iter().filter(|l| l.id == id && l.auto) {
+                    if let LinkKind::Serial { port, .. } = &l.kind {
+                        self.ignored_ports.insert(port.clone());
+                    }
+                }
+                self.links.retain(|l| l.id != id);
+            }
+            Command::SetAutoconnect { usb, udp } => {
+                let mut s = self.shared.lock().unwrap();
+                s.autoconnect_usb = usb;
+                s.udp_listen = udp;
+            }
+            Command::Joystick(target) => self.shared.lock().unwrap().joystick_target = target,
+            Command::PauseSerial(pause) => {
+                self.shared.lock().unwrap().serial_paused = pause;
+                if pause {
+                    let serial = |l: &LinkHandle| matches!(l.kind, LinkKind::Serial { .. });
+                    self.paused_links.extend(
+                        self.links
+                            .iter()
+                            .filter(|l| serial(l) && !l.auto)
+                            .map(|l| l.kind.clone()),
+                    );
+                    self.links.retain(|l| !serial(l));
+                } else {
+                    for kind in std::mem::take(&mut self.paused_links) {
+                        self.add_link(kind, false);
+                    }
+                }
+            }
+            Command::Vehicle(system, cmd) => {
+                let out = {
+                    let mut s = self.shared.lock().unwrap();
+                    match s.vehicles.get_mut(&system) {
+                        Some(v) => vehicle_command(v, cmd, Instant::now()),
+                        None => Vec::new(),
+                    }
+                };
+                self.send(out);
+            }
+        }
+        self.sync_links();
+    }
+
+    fn manage_ports(&mut self, now: Instant) {
+        if self.last_scan.is_some_and(|t| now - t < PORT_SCAN_PERIOD) {
+            return;
+        }
+        self.last_scan = Some(now);
+        let ports = comms::scan_ports();
+        self.port_first_seen
+            .retain(|name, _| ports.iter().any(|p| &p.name == name));
+        self.ignored_ports.retain(|name| ports.iter().any(|p| &p.name == name));
+        for p in &ports {
+            self.port_first_seen.entry(p.name.clone()).or_insert(now);
+        }
+
+        let (usb, udp) = {
+            let mut s = self.shared.lock().unwrap();
+            s.ports = ports.clone();
+            (s.autoconnect_usb && !s.serial_paused, s.udp_listen)
+        };
+
+        // Autoconnected serial links go away with their port, or when autoconnect is switched off.
+        self.links.retain(|l| match &l.kind {
+            LinkKind::Serial { port, .. } if l.auto => usb && ports.iter().any(|p| &p.name == port),
+            LinkKind::UdpListen { port } if l.auto => udp && *port == UDP_DEFAULT_PORT,
+            _ => true,
+        });
+
+        if udp
+            && !self
+                .links
+                .iter()
+                .any(|l| l.kind == LinkKind::UdpListen { port: UDP_DEFAULT_PORT })
+        {
+            self.add_link(LinkKind::UdpListen { port: UDP_DEFAULT_PORT }, true);
+        }
+        if usb {
+            for p in &ports {
+                let Some(baud) = p.autoconnect_baud else {
+                    continue;
+                };
+                let settled = self
+                    .port_first_seen
+                    .get(&p.name)
+                    .is_some_and(|t| now - *t >= PORT_SETTLE);
+                let linked = self
+                    .links
+                    .iter()
+                    .any(|l| matches!(&l.kind, LinkKind::Serial { port, .. } if port == &p.name));
+                if settled && !linked && !self.ignored_ports.contains(&p.name) {
+                    self.add_link(
+                        LinkKind::Serial {
+                            port: p.name.clone(),
+                            baud,
+                        },
+                        true,
+                    );
+                }
+            }
+        }
+    }
+
+    fn sync_links(&self) {
+        let views = self
+            .links
+            .iter()
+            .map(|l| LinkView {
+                id: l.id,
+                kind: l.kind.clone(),
+                auto: l.auto,
+                info: l.info.lock().unwrap().clone(),
+            })
+            .collect();
+        self.shared.lock().unwrap().links = views;
+    }
+
+    fn tick(&mut self) {
+        let now = Instant::now();
+        self.manage_ports(now);
+        self.sync_links();
+
+        let mut out = Vec::new();
+        if self.last_heartbeat.is_none_or(|t| now - t >= HEARTBEAT_PERIOD) {
+            self.last_heartbeat = Some(now);
+            out.push(MavMessage::HEARTBEAT(apm::HEARTBEAT_DATA {
+                mavtype: apm::MavType::MAV_TYPE_GCS,
+                autopilot: apm::MavAutopilot::MAV_AUTOPILOT_INVALID,
+                system_status: apm::MavState::MAV_STATE_ACTIVE,
+                mavlink_version: 3,
+                ..Default::default()
+            }));
+            // Keeps link and vehicle timeouts on screen current without traffic.
+            self.ctx.request_repaint();
+        }
+        {
+            let mut s = self.shared.lock().unwrap();
+            s.traffic.retain(|_, t| now - t.at < TRAFFIC_TIMEOUT);
+            s.gamepad = self.joystick.as_mut().and_then(|j| j.poll());
+            let manual_due = self.last_manual.is_none_or(|t| now - t >= MANUAL_CONTROL_PERIOD);
+            if let (Some(system), Some((_, sticks)), true) = (s.joystick_target, s.gamepad.as_ref(), manual_due) {
+                self.last_manual = Some(now);
+                out.push(sticks.to_message(system));
+            }
+            for v in s.vehicles.values_mut() {
+                let Some(target) = v.vehicle.target else {
+                    continue;
+                };
+                out.extend(v.logs.tick(target, now));
+                let (msgs, notes) = v.params.tick(target, now);
+                out.extend(msgs);
+                for n in notes {
+                    v.vehicle.log(MavSeverity::MAV_SEVERITY_WARNING, n);
+                }
+                if let Some(t) = &mut v.transfer {
+                    let (resend, outcome) = t.tick(now);
+                    out.extend(resend);
+                    if let Some(o) = outcome {
+                        v.finish_transfer(o);
+                    }
+                }
+            }
+        }
+        self.send(out);
+    }
+}
+
+fn inspect(
+    inspector: &mut BTreeMap<(u8, u8, &'static str), Inspected>,
+    system: u8,
+    component: u8,
+    msg: &MavMessage,
+    now: Instant,
+) {
+    let entry = inspector
+        .entry((system, component, msg.message_name()))
+        .or_insert_with(|| Inspected {
+            count: 0,
+            hz: 0.0,
+            last_at: now,
+            msg: msg.clone(),
+            window_start: now,
+            window_count: 0,
+        });
+    // Counting over a window stays correct when messages arrive in bursts.
+    let window = (now - entry.window_start).as_secs_f32();
+    if window >= 1.0 {
+        entry.hz = entry.window_count as f32 / window;
+        entry.window_start = now;
+        entry.window_count = 0;
+    }
+    entry.window_count += 1;
+    entry.count += 1;
+    entry.last_at = now;
+    entry.msg = msg.clone();
+}
+
+fn on_new_vehicle(v: &mut VehicleCtx, target: Target, now: Instant) -> Vec<MavMessage> {
+    let mut out = Vec::new();
+    let ardupilot = v.vehicle.firmware == Firmware::ArduPilot;
+    v.params.bytewise = v.vehicle.firmware == Firmware::Px4;
+    if ardupilot {
+        // Deprecated in MAVLink, but ArduPilot links without configured SRx rates need it.
+        #[allow(deprecated)]
+        out.push(MavMessage::REQUEST_DATA_STREAM(apm::REQUEST_DATA_STREAM_DATA {
+            req_message_rate: ARDUPILOT_STREAM_HZ,
+            target_system: target.system,
+            target_component: target.component,
+            req_stream_id: apm::MavDataStream::MAV_DATA_STREAM_ALL,
+            start_stop: 1,
+        }));
+    }
+    out.push(v.params.request_all(target, now));
+    out.extend(v.start_transfer(Transfer::download(target, ardupilot, now)));
+    out
+}
+
+fn vehicle_command(v: &mut VehicleCtx, cmd: VehicleCmd, now: Instant) -> Vec<MavMessage> {
+    let Some(target) = v.vehicle.target else {
+        return Vec::new();
+    };
+    let firmware = v.vehicle.firmware;
+    let ardupilot = firmware == Firmware::ArduPilot;
+    let zero = [0.0; 7];
+    let mut out = Vec::new();
+    match cmd {
+        VehicleCmd::Arm(arm) => {
+            let p = [if arm { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+            out.push(command(target, MavCmd::MAV_CMD_COMPONENT_ARM_DISARM, p));
+        }
+        VehicleCmd::SetMode(mode) => out.push(set_mode(target, firmware, mode)),
+        VehicleCmd::Takeoff(alt) if ardupilot => {
+            // ArduCopter only accepts takeoff in Guided.
+            if v.vehicle.is_copter() {
+                out.push(set_mode(target, firmware, 4));
+            }
+            out.push(command(
+                target,
+                MavCmd::MAV_CMD_NAV_TAKEOFF,
+                [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, alt],
+            ));
+        }
+        VehicleCmd::Takeoff(alt) => {
+            // PX4 takes an AMSL altitude.
+            let home_amsl = v.vehicle.alt_amsl_m - v.vehicle.alt_rel_m;
+            let nan = f32::NAN;
+            out.push(command(
+                target,
+                MavCmd::MAV_CMD_NAV_TAKEOFF,
+                [-1.0, 0.0, 0.0, nan, nan, nan, home_amsl + alt],
+            ));
+        }
+        VehicleCmd::Land => out.push(command(target, MavCmd::MAV_CMD_NAV_LAND, zero)),
+        VehicleCmd::ReturnHome => out.push(command(target, MavCmd::MAV_CMD_NAV_RETURN_TO_LAUNCH, zero)),
+        VehicleCmd::StartMission => out.push(command(target, MavCmd::MAV_CMD_MISSION_START, zero)),
+        VehicleCmd::RequestParams => out.push(v.params.request_all(target, now)),
+        VehicleCmd::SetParam(name, value) => out.extend(v.params.set(target, &name, value, now)),
+        VehicleCmd::UploadMission(items) => {
+            out.extend(v.start_transfer(Transfer::upload(items, target, ardupilot, now)))
+        }
+        VehicleCmd::DownloadMission => out.extend(v.start_transfer(Transfer::download(target, ardupilot, now))),
+        VehicleCmd::ClearMission => out.extend(v.start_transfer(Transfer::clear(target, now))),
+        VehicleCmd::Calibrate(sensor) => {
+            let (cal, msg) = Calibration::start(sensor, target, firmware);
+            v.calibration = Some(cal);
+            out.push(msg);
+        }
+        VehicleCmd::CalibrationNext => out.extend(v.calibration.as_mut().and_then(|c| c.confirm_position())),
+        VehicleCmd::CancelCalibration => out.extend(v.calibration.as_mut().map(|c| c.cancel())),
+        VehicleCmd::Command(cmd, p) => out.push(command(target, cmd, p)),
+        VehicleCmd::ListLogs => out.push(v.logs.request_list(target, now)),
+        VehicleCmd::DownloadLog(id, path) => out.extend(v.logs.start(target, id, path, now)),
+        VehicleCmd::CancelLog => out.push(v.logs.cancel(target)),
+        VehicleCmd::Reboot { bootloader } => {
+            let p = [if bootloader { 3.0 } else { 1.0 }, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+            out.push(command(target, MavCmd::MAV_CMD_PREFLIGHT_REBOOT_SHUTDOWN, p));
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn heartbeat(autopilot: apm::MavAutopilot) -> MavMessage {
+        MavMessage::HEARTBEAT(apm::HEARTBEAT_DATA {
+            autopilot,
+            mavtype: apm::MavType::MAV_TYPE_QUADROTOR,
+            ..Default::default()
+        })
+    }
+
+    #[test]
+    fn tracks_two_vehicles_and_requests_their_parameters() {
+        let manager = Manager::start(
+            egui::Context::default(),
+            LinkSettings {
+                autoconnect_usb: false,
+                udp_listen: false,
+                manual: vec![LinkKind::UdpListen { port: 24650 }],
+            },
+        );
+        let vehicle = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        vehicle.set_read_timeout(Some(Duration::from_millis(100))).unwrap();
+        let frame = |sys: u32, msg: &MavMessage| {
+            let mut f = Vec::new();
+            let header = MavHeader {
+                system_id: sys,
+                component_id: 1,
+                sequence: 0,
+            };
+            mavlink::write_versioned_msg(&mut f, MavlinkVersion::V2, header, msg).unwrap();
+            f
+        };
+        let px4 = frame(1, &heartbeat(apm::MavAutopilot::MAV_AUTOPILOT_PX4));
+        let apm_hb = frame(2, &heartbeat(apm::MavAutopilot::MAV_AUTOPILOT_ARDUPILOTMEGA));
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while manager.shared.lock().unwrap().vehicles.len() < 2 {
+            assert!(Instant::now() < deadline, "vehicles not discovered");
+            vehicle.send_to(&px4, "127.0.0.1:24650").unwrap();
+            vehicle.send_to(&apm_hb, "127.0.0.1:24650").unwrap();
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        {
+            let s = manager.shared.lock().unwrap();
+            assert_eq!(s.vehicles[&1].vehicle.firmware, Firmware::Px4);
+            assert_eq!(s.vehicles[&2].vehicle.firmware, Firmware::ArduPilot);
+        }
+
+        // Each vehicle gets its own parameter request.
+        let mut targets = Vec::new();
+        let mut buf = [0u8; 2048];
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while targets.len() < 2 && Instant::now() < deadline {
+            let Ok(n) = vehicle.recv(&mut buf) else { continue };
+            let msg = mavlink::MavlinkReader::new(&buf[..n]).read_any_message::<MavMessage>();
+            if let Ok((_, MavMessage::PARAM_REQUEST_LIST(r))) = msg {
+                targets.push(r.target_system);
+            }
+        }
+        targets.sort();
+        targets.dedup();
+        assert_eq!(targets, vec![1, 2]);
+    }
+}

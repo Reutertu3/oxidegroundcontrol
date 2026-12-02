@@ -1,0 +1,347 @@
+//! Sensor calibration: PX4 reports progress through "[cal]" status texts, ArduPilot through
+//! ACCELCAL_VEHICLE_POS requests and MAG_CAL_* messages.
+
+use std::collections::BTreeMap;
+
+use mavlink::dialects::ardupilotmega::{MagCalStatus, MavCmd, MavMessage, MavResult};
+
+use crate::manager::command;
+use crate::vehicle::{Firmware, Target};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Sensor {
+    Accel,
+    Compass,
+    Gyro,
+    Level,
+    Baro,
+}
+
+impl Sensor {
+    pub const ALL: [Sensor; 5] = [
+        Sensor::Accel,
+        Sensor::Compass,
+        Sensor::Gyro,
+        Sensor::Level,
+        Sensor::Baro,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Sensor::Accel => "Accelerometer",
+            Sensor::Compass => "Compass",
+            Sensor::Gyro => "Gyroscope",
+            Sensor::Level => "Level horizon",
+            Sensor::Baro => "Barometer",
+        }
+    }
+
+    pub fn hint(self) -> &'static str {
+        match self {
+            Sensor::Accel => "Hold the vehicle still in six orientations.",
+            Sensor::Compass => "Rotate the vehicle around all axes, away from metal.",
+            Sensor::Gyro => "Keep the vehicle completely still.",
+            Sensor::Level => "Place the vehicle level in its flying attitude.",
+            Sensor::Baro => "Keep the vehicle still, out of wind.",
+        }
+    }
+}
+
+/// Orientation names shown to the user, with PX4's keyword for each. ArduPilot asks for them by index + 1.
+pub const SIDES: [(&str, &str); 6] = [
+    ("Level", "down"),
+    ("Left side", "left"),
+    ("Right side", "right"),
+    ("Nose down", "front"),
+    ("Nose up", "back"),
+    ("Upside down", "up"),
+];
+
+const ACCELCAL_SUCCESS: u32 = 16_777_215;
+const ACCELCAL_FAILED: u32 = 16_777_216;
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum CalState {
+    Running,
+    Done,
+    Failed(String),
+}
+
+pub struct Calibration {
+    pub sensor: Sensor,
+    pub state: CalState,
+    pub progress: u8,
+    pub instruction: String,
+    /// Done flag per entry of [`SIDES`], for calibrations that use orientations.
+    pub sides: Option<[bool; 6]>,
+    pub current_side: Option<usize>,
+    /// ArduPilot accelerometer: the orientation the vehicle waits for the user to confirm.
+    pub awaiting_position: Option<u32>,
+    /// ArduPilot compass: progress and result per compass.
+    compasses: BTreeMap<u8, (u8, Option<bool>)>,
+    target: Target,
+    firmware: Firmware,
+}
+
+impl Calibration {
+    pub fn start(sensor: Sensor, target: Target, firmware: Firmware) -> (Self, MavMessage) {
+        let ardupilot = firmware == Firmware::ArduPilot;
+        let msg = if ardupilot && sensor == Sensor::Compass {
+            // All compasses, no retry, autosave, no delay, no reboot.
+            command(
+                target,
+                MavCmd::MAV_CMD_DO_START_MAG_CAL,
+                [0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0],
+            )
+        } else {
+            let mut p = [0.0; 7];
+            match sensor {
+                Sensor::Gyro => p[0] = 1.0,
+                Sensor::Compass => p[1] = 1.0,
+                Sensor::Baro => p[2] = 1.0,
+                Sensor::Accel => p[4] = 1.0,
+                Sensor::Level => p[4] = 2.0,
+            }
+            command(target, MavCmd::MAV_CMD_PREFLIGHT_CALIBRATION, p)
+        };
+        let uses_sides = sensor == Sensor::Accel || (sensor == Sensor::Compass && !ardupilot);
+        let cal = Self {
+            sensor,
+            state: CalState::Running,
+            progress: 0,
+            instruction: sensor.hint().into(),
+            sides: uses_sides.then_some([false; 6]),
+            current_side: None,
+            awaiting_position: None,
+            compasses: BTreeMap::new(),
+            target,
+            firmware,
+        };
+        (cal, msg)
+    }
+
+    pub fn running(&self) -> bool {
+        self.state == CalState::Running
+    }
+
+    pub fn cancel(&mut self) -> MavMessage {
+        self.state = CalState::Failed("Cancelled".into());
+        if self.firmware == Firmware::ArduPilot && self.sensor == Sensor::Compass {
+            command(self.target, MavCmd::MAV_CMD_DO_CANCEL_MAG_CAL, [0.0; 7])
+        } else {
+            command(self.target, MavCmd::MAV_CMD_PREFLIGHT_CALIBRATION, [0.0; 7])
+        }
+    }
+
+    /// ArduPilot accelerometer: the vehicle is in the requested orientation.
+    pub fn confirm_position(&mut self) -> Option<MavMessage> {
+        let pos = self.awaiting_position.take()?;
+        let p = [pos as f32, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+        Some(command(self.target, MavCmd::MAV_CMD_ACCELCAL_VEHICLE_POS, p))
+    }
+
+    pub fn handle(&mut self, msg: &MavMessage) {
+        if !self.running() {
+            return;
+        }
+        match msg {
+            MavMessage::STATUSTEXT(t) => self.status_text(t.text.to_str().unwrap_or_default()),
+            MavMessage::COMMAND_ACK(a)
+                if matches!(
+                    a.command,
+                    MavCmd::MAV_CMD_PREFLIGHT_CALIBRATION | MavCmd::MAV_CMD_DO_START_MAG_CAL
+                ) =>
+            {
+                match a.result {
+                    MavResult::MAV_RESULT_ACCEPTED => {
+                        // ArduPilot finishes these before acknowledging; PX4 acknowledges at the start.
+                        let instant = matches!(self.sensor, Sensor::Gyro | Sensor::Level | Sensor::Baro);
+                        if self.firmware == Firmware::ArduPilot && instant {
+                            self.finish(CalState::Done);
+                        }
+                    }
+                    MavResult::MAV_RESULT_IN_PROGRESS => {}
+                    other => {
+                        let why = format!("{other:?}").replace("MAV_RESULT_", "").replace('_', " ");
+                        self.finish(CalState::Failed(format!("Vehicle refused: {}", why.to_lowercase())));
+                    }
+                }
+            }
+            MavMessage::COMMAND_LONG(c) if c.command == MavCmd::MAV_CMD_ACCELCAL_VEHICLE_POS => {
+                let pos = c.param1 as u32;
+                match pos {
+                    ACCELCAL_SUCCESS => self.finish(CalState::Done),
+                    ACCELCAL_FAILED => self.finish(CalState::Failed("Accelerometer calibration failed".into())),
+                    1..=6 => {
+                        let i = pos as usize - 1;
+                        if let Some(sides) = &mut self.sides {
+                            sides[..i].iter_mut().for_each(|d| *d = true);
+                        }
+                        self.current_side = Some(i);
+                        self.awaiting_position = Some(pos);
+                        self.progress = (i * 100 / 6) as u8;
+                        self.instruction = format!("Place the vehicle {}, then press Next", SIDES[i].0.to_lowercase());
+                    }
+                    _ => {}
+                }
+            }
+            MavMessage::MAG_CAL_PROGRESS(p) => {
+                self.compasses.entry(p.compass_id).or_default().0 = p.completion_pct;
+                self.progress = self.compasses.values().map(|c| c.0).min().unwrap_or(0);
+            }
+            MavMessage::MAG_CAL_REPORT(r) => {
+                let ok = r.cal_status == MagCalStatus::MAG_CAL_SUCCESS;
+                self.compasses.entry(r.compass_id).or_default().1 = Some(ok);
+                if self.compasses.values().all(|c| c.1.is_some()) {
+                    if self.compasses.values().all(|c| c.1 == Some(true)) {
+                        self.finish(CalState::Done);
+                        self.instruction = "Reboot the vehicle to use the new offsets".into();
+                    } else {
+                        self.finish(CalState::Failed(
+                            "Compass calibration failed, try again away from metal".into(),
+                        ));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn finish(&mut self, state: CalState) {
+        if state == CalState::Done {
+            self.progress = 100;
+            if let Some(sides) = &mut self.sides {
+                *sides = [true; 6];
+            }
+        }
+        self.current_side = None;
+        self.awaiting_position = None;
+        self.state = state;
+    }
+
+    fn status_text(&mut self, text: &str) {
+        let Some(cal) = text.strip_prefix("[cal] ") else {
+            if self.firmware == Firmware::ArduPilot {
+                self.instruction = text.to_string();
+            }
+            return;
+        };
+        let side = |s: &str| SIDES.iter().position(|(_, key)| s.starts_with(key));
+        if let Some(n) = cal.strip_prefix("progress ") {
+            self.progress = n.trim().parse::<u8>().unwrap_or(self.progress).min(100);
+        } else if cal.starts_with("calibration done") {
+            self.finish(CalState::Done);
+        } else if cal.starts_with("calibration failed") || cal.starts_with("calibration cancelled") {
+            self.finish(CalState::Failed(cal.to_string()));
+        } else if cal.starts_with("calibration started") {
+        } else if let Some(pending) = cal.strip_prefix("pending:") {
+            if let Some(sides) = &mut self.sides {
+                for (done, (_, key)) in sides.iter_mut().zip(SIDES) {
+                    *done = !pending.split_whitespace().any(|p| p == key);
+                }
+            }
+        } else if cal.contains("orientation detected") {
+            self.current_side = side(cal);
+        } else if cal.contains("side done") {
+            if let (Some(i), Some(sides)) = (side(cal), &mut self.sides) {
+                sides[i] = true;
+            }
+            self.current_side = None;
+            self.instruction = "Rotate to a side that is not done yet".into();
+        } else {
+            self.instruction = cal.to_string();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mavlink::dialects::ardupilotmega as apm;
+
+    const T: Target = Target {
+        system: 1,
+        component: 1,
+    };
+
+    fn text(s: &str) -> MavMessage {
+        MavMessage::STATUSTEXT(apm::STATUSTEXT_DATA {
+            text: s.into(),
+            ..Default::default()
+        })
+    }
+
+    #[test]
+    fn px4_accel_follows_cal_status_texts() {
+        let (mut c, msg) = Calibration::start(Sensor::Accel, T, Firmware::Px4);
+        assert!(matches!(msg, MavMessage::COMMAND_LONG(ref l) if l.param5 == 1.0));
+        c.handle(&text("[cal] calibration started: 2 accel"));
+        c.handle(&text("[cal] pending: back front left right up down"));
+        c.handle(&text("[cal] down orientation detected"));
+        assert_eq!(c.current_side, Some(0));
+        c.handle(&text("[cal] progress 17"));
+        c.handle(&text("[cal] down side done, rotate to a different side"));
+        assert_eq!(c.progress, 17);
+        assert_eq!(c.sides, Some([true, false, false, false, false, false]));
+        c.handle(&text("[cal] calibration done: accel"));
+        assert_eq!(c.state, CalState::Done);
+    }
+
+    #[test]
+    fn ardupilot_accel_echoes_requested_positions() {
+        let (mut c, _) = Calibration::start(Sensor::Accel, T, Firmware::ArduPilot);
+        let pos = |p: f32| {
+            MavMessage::COMMAND_LONG(apm::COMMAND_LONG_DATA {
+                command: MavCmd::MAV_CMD_ACCELCAL_VEHICLE_POS,
+                param1: p,
+                ..Default::default()
+            })
+        };
+        c.handle(&pos(2.0));
+        assert_eq!(c.current_side, Some(1));
+        let reply = c.confirm_position().unwrap();
+        assert!(matches!(reply, MavMessage::COMMAND_LONG(l) if l.param1 == 2.0));
+        assert!(c.confirm_position().is_none());
+        c.handle(&pos(ACCELCAL_SUCCESS as f32));
+        assert_eq!(c.state, CalState::Done);
+    }
+
+    #[test]
+    fn ardupilot_compass_waits_for_every_report() {
+        let (mut c, _) = Calibration::start(Sensor::Compass, T, Firmware::ArduPilot);
+        let progress = |id, pct| {
+            MavMessage::MAG_CAL_PROGRESS(apm::MAG_CAL_PROGRESS_DATA {
+                compass_id: id,
+                completion_pct: pct,
+                ..Default::default()
+            })
+        };
+        let report = |id, cal_status| {
+            MavMessage::MAG_CAL_REPORT(apm::MAG_CAL_REPORT_DATA {
+                compass_id: id,
+                cal_status,
+                ..Default::default()
+            })
+        };
+        c.handle(&progress(0, 80));
+        c.handle(&progress(1, 40));
+        assert_eq!(c.progress, 40);
+        c.handle(&report(0, MagCalStatus::MAG_CAL_SUCCESS));
+        assert!(c.running());
+        c.handle(&report(1, MagCalStatus::MAG_CAL_FAILED));
+        assert!(matches!(c.state, CalState::Failed(_)));
+    }
+
+    #[test]
+    fn refused_command_fails() {
+        let (mut c, _) = Calibration::start(Sensor::Gyro, T, Firmware::ArduPilot);
+        c.handle(&MavMessage::COMMAND_ACK(apm::COMMAND_ACK_DATA {
+            command: MavCmd::MAV_CMD_PREFLIGHT_CALIBRATION,
+            result: MavResult::MAV_RESULT_TEMPORARILY_REJECTED,
+        }));
+        assert_eq!(
+            c.state,
+            CalState::Failed("Vehicle refused: temporarily rejected".into())
+        );
+    }
+}

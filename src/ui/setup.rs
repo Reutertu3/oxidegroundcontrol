@@ -1,0 +1,797 @@
+use eframe::egui::{self, Align2, Color32, RichText};
+use mavlink::dialects::ardupilotmega::MavType;
+
+use super::{App, theme};
+use crate::calibration::{CalState, SIDES, Sensor};
+use crate::firmware::{self, Image, Stage};
+use crate::manager::{Command, Shared, VehicleCmd, VehicleCtx};
+use crate::vehicle::Firmware;
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub enum Tab {
+    #[default]
+    Summary,
+    Sensors,
+    Radio,
+    FlightModes,
+    Frame,
+    Power,
+    Motors,
+    Safety,
+    Tuning,
+    Joystick,
+    Logs,
+    Firmware,
+}
+
+const TABS: [(Tab, &str); 12] = [
+    (Tab::Summary, "Summary"),
+    (Tab::Sensors, "Sensors"),
+    (Tab::Radio, "Radio"),
+    (Tab::FlightModes, "Flight modes"),
+    (Tab::Frame, "Frame"),
+    (Tab::Power, "Power"),
+    (Tab::Motors, "Motors"),
+    (Tab::Safety, "Safety"),
+    (Tab::Tuning, "Tuning"),
+    (Tab::Joystick, "Joystick"),
+    (Tab::Logs, "Logs"),
+    (Tab::Firmware, "Firmware"),
+];
+
+const PANEL_WIDTH: f32 = 900.0;
+const NAV_WIDTH: f32 = 160.0;
+/// Settings grids: labels on one keyline, controls on the next.
+const GRID: [f32; 2] = [theme::SPACE_6, theme::SPACE_2];
+
+pub(super) type Options = &'static [(f64, &'static str)];
+
+const AP_FS_ACTIONS: Options = &[
+    (0.0, "Disabled"),
+    (1.0, "Return"),
+    (2.0, "Continue mission"),
+    (3.0, "Land"),
+    (4.0, "SmartRTL or Return"),
+    (5.0, "SmartRTL or Land"),
+];
+const AP_GCS_ACTIONS: Options = &[
+    (0.0, "Disabled"),
+    (1.0, "Return"),
+    (2.0, "Continue mission"),
+    (3.0, "SmartRTL or Return"),
+    (4.0, "SmartRTL or Land"),
+    (5.0, "Land"),
+];
+const AP_BATT_ACTIONS: Options = &[
+    (0.0, "None"),
+    (1.0, "Land"),
+    (2.0, "Return"),
+    (3.0, "SmartRTL or Return"),
+    (4.0, "SmartRTL or Land"),
+    (5.0, "Terminate"),
+];
+const PX4_LOSS_ACTIONS: Options = &[
+    (0.0, "Disabled"),
+    (1.0, "Hold"),
+    (2.0, "Return"),
+    (3.0, "Land"),
+    (5.0, "Terminate"),
+    (6.0, "Lockdown"),
+];
+const ON_OFF: Options = &[(0.0, "Off"), (1.0, "On")];
+
+/// (parameter, label, unit, choices). Rows only appear when the vehicle has the parameter.
+pub(super) type ParamRows = &'static [(&'static str, &'static str, &'static str, Option<Options>)];
+
+const SAFETY: ParamRows = &[
+    ("FS_THR_ENABLE", "Radio loss", "", Some(AP_FS_ACTIONS)),
+    ("FS_THR_VALUE", "Radio loss below", "µs", None),
+    ("THR_FAILSAFE", "Radio loss failsafe", "", Some(ON_OFF)),
+    ("FS_GCS_ENABLE", "Ground station loss", "", Some(AP_GCS_ACTIONS)),
+    ("BATT_LOW_VOLT", "Low battery at", "V", None),
+    ("BATT_FS_LOW_ACT", "Low battery action", "", Some(AP_BATT_ACTIONS)),
+    ("BATT_CRT_VOLT", "Critical battery at", "V", None),
+    ("BATT_FS_CRT_ACT", "Critical battery action", "", Some(AP_BATT_ACTIONS)),
+    ("RTL_ALT", "Return altitude", "cm", None),
+    ("RTL_ALTITUDE", "Return altitude", "m", None),
+    ("FENCE_ENABLE", "Geofence", "", Some(ON_OFF)),
+    ("FENCE_ALT_MAX", "Fence max altitude", "m", None),
+    ("FENCE_RADIUS", "Fence radius", "m", None),
+    ("ARMING_CHECK", "Arming checks (1 = all)", "", None),
+    ("NAV_RCL_ACT", "Radio loss", "", Some(PX4_LOSS_ACTIONS)),
+    ("COM_RC_LOSS_T", "Radio loss after", "s", None),
+    ("NAV_DLL_ACT", "Data link loss", "", Some(PX4_LOSS_ACTIONS)),
+    (
+        "COM_LOW_BAT_ACT",
+        "Low battery action",
+        "",
+        Some(&[(0.0, "Warning"), (2.0, "Land"), (3.0, "Return, land at emergency")]),
+    ),
+    ("BAT_LOW_THR", "Low battery at (0–1)", "", None),
+    ("BAT_CRIT_THR", "Critical battery at (0–1)", "", None),
+    ("BAT_EMERGEN_THR", "Emergency battery at (0–1)", "", None),
+    ("RTL_RETURN_ALT", "Return altitude", "m", None),
+    (
+        "GF_ACTION",
+        "Geofence breach",
+        "",
+        Some(&[
+            (0.0, "None"),
+            (1.0, "Warning"),
+            (2.0, "Hold"),
+            (3.0, "Return"),
+            (4.0, "Terminate"),
+            (5.0, "Land"),
+        ]),
+    ),
+    ("GF_MAX_HOR_DIST", "Fence radius (0 = off)", "m", None),
+    ("GF_MAX_VER_DIST", "Fence height (0 = off)", "m", None),
+    ("COM_DISARM_LAND", "Disarm after landing", "s", None),
+];
+
+const TUNING: ParamRows = &[
+    ("ATC_ANG_RLL_P", "Roll angle P", "", None),
+    ("ATC_ANG_PIT_P", "Pitch angle P", "", None),
+    ("ATC_ANG_YAW_P", "Yaw angle P", "", None),
+    ("ATC_RAT_RLL_P", "Roll rate P", "", None),
+    ("ATC_RAT_RLL_I", "Roll rate I", "", None),
+    ("ATC_RAT_RLL_D", "Roll rate D", "", None),
+    ("ATC_RAT_PIT_P", "Pitch rate P", "", None),
+    ("ATC_RAT_PIT_I", "Pitch rate I", "", None),
+    ("ATC_RAT_PIT_D", "Pitch rate D", "", None),
+    ("ATC_RAT_YAW_P", "Yaw rate P", "", None),
+    ("ATC_RAT_YAW_I", "Yaw rate I", "", None),
+    ("ATC_INPUT_TC", "Input time constant", "s", None),
+    ("MC_ROLL_P", "Roll angle P", "", None),
+    ("MC_PITCH_P", "Pitch angle P", "", None),
+    ("MC_YAW_P", "Yaw angle P", "", None),
+    ("MC_ROLLRATE_P", "Roll rate P", "", None),
+    ("MC_ROLLRATE_I", "Roll rate I", "", None),
+    ("MC_ROLLRATE_D", "Roll rate D", "", None),
+    ("MC_PITCHRATE_P", "Pitch rate P", "", None),
+    ("MC_PITCHRATE_I", "Pitch rate I", "", None),
+    ("MC_PITCHRATE_D", "Pitch rate D", "", None),
+    ("MC_YAWRATE_P", "Yaw rate P", "", None),
+    ("MC_YAWRATE_I", "Yaw rate I", "", None),
+    ("MPC_XY_VEL_P_ACC", "Horizontal velocity P", "", None),
+    ("MPC_Z_VEL_P_ACC", "Vertical velocity P", "", None),
+];
+
+const AP_COPTER_FRAMES: Options = &[
+    (1.0, "Quad"),
+    (2.0, "Hexa"),
+    (3.0, "Octa"),
+    (4.0, "OctaQuad"),
+    (5.0, "Y6"),
+    (6.0, "Heli"),
+    (7.0, "Tri"),
+    (8.0, "Single copter"),
+    (9.0, "Coax copter"),
+    (10.0, "Bicopter"),
+    (11.0, "Heli dual"),
+    (12.0, "DodecaHexa"),
+    (13.0, "HeliQuad"),
+    (14.0, "Deca"),
+];
+const AP_FRAME_TYPES: Options = &[
+    (0.0, "Plus"),
+    (1.0, "X"),
+    (2.0, "V"),
+    (3.0, "H"),
+    (4.0, "V-tail"),
+    (5.0, "A-tail"),
+    (10.0, "Y6B"),
+    (11.0, "Y6F"),
+    (12.0, "BetaFlight X"),
+    (13.0, "DJI X"),
+    (14.0, "Clockwise X"),
+    (15.0, "I"),
+    (18.0, "BetaFlight X reversed"),
+];
+const AP_ROVER_FRAMES: Options = &[(1.0, "Rover"), (2.0, "Boat"), (3.0, "Balance bot")];
+const PX4_AIRFRAMES: Options = &[
+    (4001.0, "Generic quadcopter"),
+    (6001.0, "Generic hexacopter"),
+    (8001.0, "Generic octocopter"),
+    (2100.0, "Standard plane"),
+    (13000.0, "Standard VTOL"),
+    (50000.0, "Generic ground vehicle"),
+];
+
+const PX4_FLIGHT_MODES: Options = &[
+    (-1.0, "Unassigned"),
+    (0.0, "Manual"),
+    (8.0, "Stabilized"),
+    (6.0, "Acro"),
+    (1.0, "Altitude"),
+    (2.0, "Position"),
+    (3.0, "Mission"),
+    (4.0, "Hold"),
+    (5.0, "Return"),
+    (10.0, "Takeoff"),
+    (11.0, "Land"),
+    (12.0, "Follow me"),
+    (13.0, "Precision land"),
+    (7.0, "Offboard"),
+];
+
+/// A channel moved less than this during radio calibration is left alone.
+const RC_MIN_TRAVEL: u16 = 400;
+
+/// Live radio calibration: the extremes seen on each channel so far.
+pub struct RcCal {
+    min: Vec<u16>,
+    max: Vec<u16>,
+}
+
+/// RCn_MIN/MAX/TRIM for every channel that was moved; trims are the current (centred) positions.
+fn rc_params(cal: &RcCal, now: &[u16]) -> Vec<(String, f64)> {
+    let mut out = Vec::new();
+    for (i, ((&lo, &hi), &cur)) in cal.min.iter().zip(&cal.max).zip(now).enumerate() {
+        if hi.saturating_sub(lo) < RC_MIN_TRAVEL {
+            continue;
+        }
+        let n = i + 1;
+        out.push((format!("RC{n}_MIN"), lo as f64));
+        out.push((format!("RC{n}_MAX"), hi as f64));
+        out.push((format!("RC{n}_TRIM"), cur.clamp(lo, hi) as f64));
+    }
+    out
+}
+
+/// The flight-mode slot (0–5) a switch position selects, using ArduPilot's PWM bands.
+fn mode_slot(pwm: u16) -> usize {
+    [1230, 1360, 1490, 1620, 1749]
+        .iter()
+        .take_while(|&&edge| pwm > edge)
+        .count()
+}
+
+fn option_name(options: Options, value: f64) -> String {
+    options
+        .iter()
+        .find(|(v, _)| *v == value)
+        .map_or_else(|| format!("{value}"), |(_, n)| n.to_string())
+}
+
+impl App {
+    /// A labelled editor for one parameter; nothing when the vehicle lacks it.
+    pub(super) fn param_row(
+        &mut self,
+        ui: &mut egui::Ui,
+        s: &VehicleCtx,
+        name: &str,
+        label: &str,
+        unit: &str,
+        options: Option<Options>,
+    ) {
+        let Some(param) = s.params.params.get(name) else {
+            return;
+        };
+        let value = param.value;
+        ui.label(label).on_hover_text(name);
+        ui.horizontal(|ui| {
+            match options {
+                Some(options) => {
+                    egui::ComboBox::from_id_salt(("param", name))
+                        .selected_text(option_name(options, value))
+                        .width(200.0)
+                        .show_ui(ui, |ui| {
+                            for (v, n) in options {
+                                if ui.selectable_label(*v == value, *n).clicked() {
+                                    self.cmd(VehicleCmd::SetParam(name.into(), *v));
+                                }
+                            }
+                        });
+                }
+                None => {
+                    let mut shown = match &self.setup_edit {
+                        Some((n, v)) if n == name => *v,
+                        _ => value,
+                    };
+                    // Gains of 0.003 and altitudes of 3000 both need a step that suits them.
+                    let speed = (value.abs() * 0.01).max(0.001);
+                    let r = ui.add(
+                        egui::DragValue::new(&mut shown)
+                            .suffix(format!(" {unit}"))
+                            .speed(speed)
+                            .max_decimals(4),
+                    );
+                    if r.changed() {
+                        self.setup_edit = Some((name.into(), shown));
+                    }
+                    if (r.drag_stopped() || r.lost_focus())
+                        && let Some((n, v)) = self.setup_edit.take_if(|(n, _)| n == name)
+                    {
+                        self.cmd(VehicleCmd::SetParam(n, v));
+                    }
+                }
+            }
+            if s.params.is_pending(name) {
+                ui.spinner();
+            }
+        });
+        ui.end_row();
+    }
+
+    pub(super) fn setup_panel(&mut self, ctx: &egui::Context, sh: &Shared, s: &VehicleCtx) {
+        let screen = ctx.content_rect();
+        let size = egui::vec2(
+            (screen.width() - 2.0 * (theme::EDGE + theme::SPACE_4)).min(PANEL_WIDTH),
+            screen.height() - theme::CONTENT_TOP - theme::EDGE - 2.0 * theme::SPACE_4,
+        );
+        theme::card(ctx, "setup", Align2::CENTER_TOP, [0.0, theme::CONTENT_TOP], |ui| {
+            ui.set_width(size.x);
+            ui.set_height(size.y);
+            ui.horizontal_top(|ui| {
+                ui.vertical(|ui| {
+                    ui.set_width(NAV_WIDTH);
+                    theme::title(ui, "Setup");
+                    ui.add_space(theme::SPACE_2);
+                    for (tab, label) in TABS {
+                        let selected = self.setup_tab == tab;
+                        let button = egui::Button::selectable(selected, label)
+                            .min_size(egui::vec2(NAV_WIDTH, theme::COMMAND_HEIGHT));
+                        if ui.add(button).clicked() {
+                            self.setup_tab = tab;
+                        }
+                    }
+                });
+                ui.separator();
+                ui.vertical(|ui| {
+                    egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                        let connected = s.vehicle.connected();
+                        if !connected && self.setup_tab != Tab::Firmware {
+                            ui.label(theme::caption("Connect a vehicle to set it up."));
+                            return;
+                        }
+                        match self.setup_tab {
+                            Tab::Summary => self.summary_tab(ui, s),
+                            Tab::Sensors => self.sensors_tab(ui, s),
+                            Tab::Radio => self.radio_tab(ui, s),
+                            Tab::FlightModes => self.modes_tab(ui, s),
+                            Tab::Frame => self.frame_tab(ui, s),
+                            Tab::Safety => self.param_table(ui, s, "safety", SAFETY),
+                            Tab::Tuning => {
+                                ui.label(theme::caption(
+                                    "Change gains in small steps and test each change in a hover.",
+                                ));
+                                self.param_table(ui, s, "tuning", TUNING);
+                            }
+                            Tab::Power => self.power_tab(ui, s),
+                            Tab::Motors => self.motors_tab(ui, s),
+                            Tab::Joystick => self.joystick_tab(ui, sh, s),
+                            Tab::Logs => self.logs_tab(ui, s),
+                            Tab::Firmware => self.firmware_tab(ui, sh, s),
+                        }
+                    });
+                });
+            });
+        });
+    }
+
+    pub(super) fn param_table(&mut self, ui: &mut egui::Ui, s: &VehicleCtx, id: &str, rows: ParamRows) {
+        egui::Grid::new(id).num_columns(2).spacing(GRID).show(ui, |ui| {
+            for (name, label, unit, options) in rows {
+                self.param_row(ui, s, name, label, unit, *options);
+            }
+        });
+    }
+
+    pub(super) fn motor_count(s: &VehicleCtx) -> usize {
+        let p = |n: &str| s.params.params.get(n).map(|p| p.value as i64);
+        match (p("FRAME_CLASS"), p("SYS_AUTOSTART")) {
+            (Some(7), _) => 3,
+            (Some(2 | 5), _) => 6,
+            (Some(3 | 4), _) => 8,
+            (Some(10), _) => 2,
+            (Some(12), _) => 12,
+            (Some(14), _) => 10,
+            (Some(_), _) => 4,
+            (_, Some(a)) if (6000..7000).contains(&a) => 6,
+            (_, Some(a)) if (8000..9000).contains(&a) || (12000..13000).contains(&a) => 8,
+            _ => 4,
+        }
+    }
+
+    fn summary_tab(&mut self, ui: &mut egui::Ui, s: &VehicleCtx) {
+        let v = &s.vehicle;
+        let p = |name: &str| s.params.params.get(name).map(|p| p.value);
+        let (got, total) = s.params.progress();
+        let frame = match (p("FRAME_CLASS"), p("SYS_AUTOSTART")) {
+            (Some(c), _) if v.is_copter() => option_name(AP_COPTER_FRAMES, c),
+            (Some(c), _) => option_name(AP_ROVER_FRAMES, c),
+            (_, Some(a)) => option_name(PX4_AIRFRAMES, a),
+            _ => "—".into(),
+        };
+        egui::Grid::new("summary").num_columns(2).spacing(GRID).show(ui, |ui| {
+            let mut row = |k: &str, val: String| {
+                ui.label(theme::caption(k));
+                ui.label(val);
+                ui.end_row();
+            };
+            row("Firmware", v.firmware_name().into());
+            row("Vehicle", v.type_name());
+            row("System id", v.target.map_or("—".into(), |t| t.system.to_string()));
+            row("Parameters", format!("{got} of {total}"));
+            row("Frame", frame);
+            row(
+                "RC channels",
+                if v.rc.is_empty() {
+                    "No RC input".into()
+                } else {
+                    v.rc.len().to_string()
+                },
+            );
+        });
+        ui.add_space(theme::SPACE_2);
+        let reboot = ui.add_enabled(!v.armed, egui::Button::new("Reboot vehicle"));
+        if reboot
+            .on_hover_text("Needed after calibration or frame changes")
+            .clicked()
+        {
+            self.cmd(VehicleCmd::Reboot { bootloader: false });
+        }
+    }
+
+    fn sensors_tab(&mut self, ui: &mut egui::Ui, s: &VehicleCtx) {
+        let running = s.calibration.as_ref().is_some_and(|c| c.running());
+        let idle = !running && !s.vehicle.armed;
+        if s.vehicle.armed {
+            ui.label(RichText::new("⚠ Disarm the vehicle to calibrate.").color(theme::CAUTION));
+        }
+        egui::Grid::new("sensors").num_columns(3).spacing(GRID).show(ui, |ui| {
+            for sensor in Sensor::ALL {
+                ui.label(sensor.name());
+                ui.label(theme::caption(sensor.hint()));
+                if ui.add_enabled(idle, egui::Button::new("Calibrate")).clicked() {
+                    self.cmd(VehicleCmd::Calibrate(sensor));
+                }
+                ui.end_row();
+            }
+        });
+        let Some(c) = &s.calibration else {
+            return;
+        };
+        ui.separator();
+        ui.add_space(theme::SPACE_2);
+        theme::title(ui, c.sensor.name());
+        let (status, color) = match &c.state {
+            CalState::Running => ("In progress".to_string(), theme::COMMAND),
+            CalState::Done => ("Done".to_string(), theme::ENGAGED),
+            CalState::Failed(why) => (why.clone(), theme::WARNING),
+        };
+        theme::chip(ui, &status, color);
+        ui.add(theme::bar(c.progress as f32 / 100.0).show_percentage());
+        ui.label(&c.instruction);
+        if let Some(sides) = c.sides {
+            ui.horizontal_wrapped(|ui| {
+                for (i, ((name, _), done)) in SIDES.iter().zip(sides).enumerate() {
+                    let color = match (done, c.current_side == Some(i)) {
+                        (_, true) => theme::COMMAND,
+                        (true, _) => theme::ENGAGED,
+                        _ => theme::MUTED,
+                    };
+                    theme::chip(ui, name, color);
+                }
+            });
+        }
+        ui.horizontal(|ui| {
+            if c.awaiting_position.is_some() && ui.add(theme::primary("Next")).clicked() {
+                self.cmd(VehicleCmd::CalibrationNext);
+            }
+            if c.running() && ui.button("Cancel").clicked() {
+                self.cmd(VehicleCmd::CancelCalibration);
+            }
+        });
+    }
+
+    fn radio_tab(&mut self, ui: &mut egui::Ui, s: &VehicleCtx) {
+        let rc = &s.vehicle.rc;
+        if rc.is_empty() {
+            ui.label(RichText::new("⚠ No RC input. Switch on the transmitter.").color(theme::CAUTION));
+            return;
+        }
+        if let Some(cal) = &mut self.rc_cal {
+            cal.min.resize(rc.len(), u16::MAX);
+            cal.max.resize(rc.len(), 0);
+            for (i, &v) in rc.iter().enumerate().filter(|(_, v)| **v > 0) {
+                cal.min[i] = cal.min[i].min(v);
+                cal.max[i] = cal.max[i].max(v);
+            }
+        }
+        egui::Grid::new("rc")
+            .num_columns(3)
+            .spacing([theme::SPACE_3, theme::SPACE_2])
+            .show(ui, |ui| {
+                for (i, &v) in rc.iter().enumerate() {
+                    ui.label(format!("Channel {}", i + 1));
+                    let frac = (v as f32 - 800.0) / 1400.0;
+                    let bar = theme::bar(frac.clamp(0.0, 1.0))
+                        .desired_width(320.0)
+                        .desired_height(10.0)
+                        .fill(theme::MUTED);
+                    ui.add(bar);
+                    let range = match &self.rc_cal {
+                        Some(c) if c.max[i] >= c.min[i] => format!("  {}–{}", c.min[i], c.max[i]),
+                        _ => String::new(),
+                    };
+                    ui.label(theme::data(format!("{v}{range}")));
+                    ui.end_row();
+                }
+            });
+        ui.add_space(theme::SPACE_2);
+        match &self.rc_cal {
+            None => {
+                if ui
+                    .add_enabled(!s.vehicle.armed, egui::Button::new("Calibrate radio"))
+                    .clicked()
+                {
+                    self.rc_cal = Some(RcCal {
+                        min: vec![u16::MAX; rc.len()],
+                        max: vec![0; rc.len()],
+                    });
+                }
+            }
+            Some(cal) => {
+                ui.label(RichText::new(
+                    "Move every stick and switch to both ends. Then centre the sticks, \
+                         put the throttle down and press Save.",
+                ));
+                let params = rc_params(cal, rc);
+                ui.horizontal(|ui| {
+                    let save = egui::Button::new(format!("Save {} channels", params.len() / 3));
+                    if ui.add_enabled(!params.is_empty(), save).clicked() {
+                        for (name, value) in params {
+                            if s.params.params.contains_key(&name) {
+                                self.cmd(VehicleCmd::SetParam(name, value));
+                            }
+                        }
+                        self.rc_cal = None;
+                        self.notify("Radio calibration saved");
+                    }
+                    if ui.button("Cancel").clicked() {
+                        self.rc_cal = None;
+                    }
+                });
+            }
+        }
+    }
+
+    fn modes_tab(&mut self, ui: &mut egui::Ui, s: &VehicleCtx) {
+        let v = &s.vehicle;
+        let has = |n: &str| s.params.params.contains_key(n);
+        let (channel_param, slot_prefix, options): (&str, &str, Vec<(f64, &str)>) = match v.firmware {
+            Firmware::Px4 => ("RC_MAP_FLTMODE", "COM_FLTMODE", PX4_FLIGHT_MODES.to_vec()),
+            _ if has("MODE_CH") => ("MODE_CH", "MODE", ardupilot_modes(s)),
+            _ => ("FLTMODE_CH", "FLTMODE", ardupilot_modes(s)),
+        };
+        if !has(&format!("{slot_prefix}1")) {
+            ui.label(theme::caption("This vehicle has no flight-mode switch parameters."));
+            return;
+        }
+        let channel = s.params.params.get(channel_param).map(|p| p.value as usize);
+        let active = channel
+            .filter(|&c| c > 0)
+            .and_then(|c| v.rc.get(c - 1))
+            .map(|&pwm| mode_slot(pwm));
+        let channels: Vec<(f64, String)> = (0..=16)
+            .map(|c| {
+                (
+                    c as f64,
+                    if c == 0 {
+                        "Not assigned".into()
+                    } else {
+                        format!("Channel {c}")
+                    },
+                )
+            })
+            .collect();
+        egui::Grid::new("modes").num_columns(2).spacing(GRID).show(ui, |ui| {
+            ui.label("Mode switch").on_hover_text(channel_param);
+            let current = channel.map_or("—".into(), |c| channels.get(c).map_or(c.to_string(), |o| o.1.clone()));
+            egui::ComboBox::from_id_salt("mode_ch")
+                .selected_text(current)
+                .width(200.0)
+                .show_ui(ui, |ui| {
+                    for (value, name) in &channels {
+                        if ui.selectable_label(channel == Some(*value as usize), name).clicked() {
+                            self.cmd(VehicleCmd::SetParam(channel_param.into(), *value));
+                        }
+                    }
+                });
+            ui.end_row();
+            for slot in 0..6 {
+                let name = format!("{slot_prefix}{}", slot + 1);
+                let Some(value) = s.params.params.get(&name).map(|p| p.value) else {
+                    continue;
+                };
+                ui.label(format!("Position {}", slot + 1));
+                ui.horizontal(|ui| {
+                    let shown = options
+                        .iter()
+                        .find(|(v, _)| *v == value)
+                        .map_or_else(|| format!("{value}"), |(_, n)| n.to_string());
+                    egui::ComboBox::from_id_salt(("mode_slot", slot))
+                        .selected_text(shown)
+                        .width(200.0)
+                        .show_ui(ui, |ui| {
+                            for (v, n) in &options {
+                                if ui.selectable_label(*v == value, *n).clicked() {
+                                    self.cmd(VehicleCmd::SetParam(name.clone(), *v));
+                                }
+                            }
+                        });
+                    if active == Some(slot) {
+                        theme::chip(ui, "Selected by the switch", theme::ENGAGED);
+                    }
+                });
+                ui.end_row();
+            }
+        });
+    }
+
+    fn frame_tab(&mut self, ui: &mut egui::Ui, s: &VehicleCtx) {
+        let v = &s.vehicle;
+        if v.firmware == Firmware::Px4 {
+            egui::Grid::new("frame").num_columns(2).spacing(GRID).show(ui, |ui| {
+                self.param_row(ui, s, "SYS_AUTOSTART", "Airframe", "", Some(PX4_AIRFRAMES));
+                self.param_row(ui, s, "SYS_AUTOSTART", "Airframe id", "", None);
+            });
+            ui.label(theme::caption(
+                "A new airframe resets the parameters to its defaults when the vehicle restarts.",
+            ));
+            ui.horizontal(|ui| {
+                if ui.button("Reset to airframe defaults on restart").clicked() {
+                    self.cmd(VehicleCmd::SetParam("SYS_AUTOCONFIG".into(), 1.0));
+                }
+                let saved = !s.params.is_pending("SYS_AUTOSTART") && !s.params.is_pending("SYS_AUTOCONFIG");
+                if ui
+                    .add_enabled(saved && !v.armed, egui::Button::new("Reboot vehicle"))
+                    .clicked()
+                {
+                    self.cmd(VehicleCmd::Reboot { bootloader: false });
+                }
+            });
+            return;
+        }
+        let rover = matches!(
+            v.mav_type,
+            MavType::MAV_TYPE_GROUND_ROVER | MavType::MAV_TYPE_SURFACE_BOAT
+        );
+        egui::Grid::new("frame").num_columns(2).spacing(GRID).show(ui, |ui| {
+            let classes = if rover { AP_ROVER_FRAMES } else { AP_COPTER_FRAMES };
+            self.param_row(ui, s, "FRAME_CLASS", "Frame class", "", Some(classes));
+            if !rover {
+                self.param_row(ui, s, "FRAME_TYPE", "Frame type", "", Some(AP_FRAME_TYPES));
+            }
+            self.param_row(
+                ui,
+                s,
+                "Q_FRAME_CLASS",
+                "QuadPlane frame class",
+                "",
+                Some(AP_COPTER_FRAMES),
+            );
+            self.param_row(ui, s, "Q_FRAME_TYPE", "QuadPlane frame type", "", Some(AP_FRAME_TYPES));
+        });
+        ui.label(theme::caption("Frame changes take effect after a reboot."));
+    }
+
+    fn firmware_tab(&mut self, ui: &mut egui::Ui, sh: &Shared, s: &VehicleCtx) {
+        let stage = self.flash.as_ref().map(|f| f.stage.lock().unwrap().clone());
+        let busy = stage.as_ref().is_some_and(|st| !st.finished());
+        if stage.as_ref().is_some_and(|st| st.finished()) && sh.serial_paused {
+            self.manager.send(Command::PauseSerial(false));
+        }
+        ui.label("Flash PX4 (.px4) or ArduPilot (.apj) firmware over USB.");
+        ui.horizontal(|ui| {
+            if ui.add_enabled(!busy, egui::Button::new("Choose file…")).clicked()
+                && let Some(path) = rfd::FileDialog::new()
+                    .add_filter("Firmware", &["px4", "apj"])
+                    .set_title("Choose firmware")
+                    .pick_file()
+            {
+                match Image::load(&path) {
+                    Ok(img) => self.firmware_file = Some((path.display().to_string(), img)),
+                    Err(e) => self.notify(format!("Could not read firmware: {e}")),
+                }
+            }
+            if let Some((path, img)) = &self.firmware_file {
+                ui.label(RichText::new(path).monospace());
+                ui.label(
+                    RichText::new(format!(
+                        "board {} · {} kB {}",
+                        img.board_id,
+                        img.data.len() / 1024,
+                        img.description
+                    ))
+                    .color(theme::MUTED),
+                );
+            }
+        });
+        ui.add_space(theme::SPACE_2);
+        let ready = self.firmware_file.is_some() && !busy;
+        ui.horizontal(|ui| {
+            let flash = theme::primary("Flash");
+            let plug = ui
+                .add_enabled(ready, flash)
+                .on_hover_text("Unplug the board first, press Flash, then plug it in");
+            let reboot = ui
+                .add_enabled(
+                    ready && s.vehicle.connected() && !s.vehicle.armed,
+                    egui::Button::new("Reboot vehicle and flash"),
+                )
+                .on_hover_text("Only when the vehicle is connected by USB");
+            if (plug.clicked() || reboot.clicked())
+                && let Some((_, img)) = self.firmware_file.take()
+            {
+                if reboot.clicked() {
+                    self.cmd(VehicleCmd::Reboot { bootloader: true });
+                }
+                self.manager.send(Command::PauseSerial(true));
+                self.flash = Some(firmware::start(img, ui.ctx().clone()));
+            }
+        });
+        let Some(stage) = stage else {
+            return;
+        };
+        ui.add_space(theme::SPACE_2);
+        let (text, color, frac): (String, Color32, f32) = match &stage {
+            Stage::Searching => (
+                "Waiting for the bootloader. Plug in the board now.".into(),
+                theme::COMMAND,
+                0.0,
+            ),
+            Stage::Erasing => ("Erasing… do not unplug".into(), theme::CAUTION, 0.0),
+            Stage::Programming(f) => ("Programming… do not unplug".into(), theme::CAUTION, *f),
+            Stage::Verifying => ("Verifying".into(), theme::CAUTION, 1.0),
+            Stage::Done => ("Firmware flashed. The board is restarting.".into(), theme::ENGAGED, 1.0),
+            Stage::Failed(why) => (why.clone(), theme::WARNING, 0.0),
+        };
+        if busy {
+            ui.add(theme::bar(frac).show_percentage().animate(true));
+        }
+        ui.label(RichText::new(text).color(color));
+        if stage.finished() && ui.button("Dismiss").clicked() {
+            self.flash = None;
+        }
+    }
+}
+
+fn ardupilot_modes(s: &VehicleCtx) -> Vec<(f64, &'static str)> {
+    s.vehicle.modes().iter().map(|(n, m)| (*m as f64, *n)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn radio_calibration_skips_unmoved_channels() {
+        let cal = RcCal {
+            min: vec![1000, 1490, 1100],
+            max: vec![2000, 1510, 1900],
+        };
+        let params = rc_params(&cal, &[1502, 1500, 1050]);
+        assert_eq!(
+            params,
+            vec![
+                ("RC1_MIN".into(), 1000.0),
+                ("RC1_MAX".into(), 2000.0),
+                ("RC1_TRIM".into(), 1502.0),
+                ("RC3_MIN".into(), 1100.0),
+                ("RC3_MAX".into(), 1900.0),
+                ("RC3_TRIM".into(), 1100.0),
+            ]
+        );
+    }
+
+    #[test]
+    fn mode_slots_follow_ardupilot_pwm_bands() {
+        assert_eq!(mode_slot(1000), 0);
+        assert_eq!(mode_slot(1300), 1);
+        assert_eq!(mode_slot(1500), 3);
+        assert_eq!(mode_slot(2000), 5);
+    }
+}

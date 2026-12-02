@@ -1,0 +1,130 @@
+# TODO
+
+This file gives the tests that are necessary on real hardware. It also gives the work that is not done.
+
+The text follows ASD-STE100 (Simplified Technical English).
+
+## 1. Tests on real hardware
+
+The tests that follow were not done. The software was examined only with `examples/sim_vehicle.rs`, unit tests
+and a simulated bootloader.
+
+### 1.1 Links
+
+1. Connect a USB flight controller (Pixhawk, Cube, Matek or equivalent). Make sure that the link opens
+   automatically.
+2. Disconnect the USB cable during flight data reception. Connect it again. Make sure that the link opens again.
+3. Connect a SiK or RFD radio. Make sure that the link opens at 57600 baud.
+4. Do the steps 1 to 3 on Windows. Make sure that the COM port names and the error messages are correct.
+5. On Linux, start ModemManager or brltty. Make sure that the warning shows in the Connections window.
+6. Remove the user from the `dialout` group. Make sure that the error message tells the user to add it.
+7. Connect two vehicles at the same time. Make sure that each vehicle has its own parameters and mission.
+
+### 1.2 Flight control (PX4 SITL, ArduPilot SITL and a real vehicle)
+
+1. Do a test of arm, disarm, takeoff, land, return and mission start.
+2. Do a test of each flight mode in the mode selector.
+3. Upload a mission. Download it again. Make sure that the two missions are equal.
+4. Do a test of the parameter download on a slow radio link. Make sure that the software gets all the missing
+   parameters.
+
+### 1.3 Sensor calibration
+
+Do each calibration on PX4 and on ArduPilot.
+
+| Sensor | PX4 | ArduPilot | Special risk |
+| --- | --- | --- | --- |
+| Accelerometer | Not tested | Not tested | ArduPilot needs the Next button for each position. |
+| Compass | Not tested | Not tested | The simulator does not send MAG_CAL messages. The ArduPilot flow is not examined. |
+| Gyroscope | Not tested | Not tested | |
+| Level horizon | Not tested | Not tested | |
+| Barometer | Not tested | Not tested | |
+
+For each calibration, make sure that:
+
+- The progress bar and the instruction text change correctly.
+- The orientation chips change to green when a side is complete.
+- Cancel stops the calibration on the vehicle.
+- The vehicle keeps the new values after a reboot.
+
+### 1.4 Radio, flight modes, frame and safety
+
+1. Calibrate a real transmitter. Make sure that the RCn_MIN, RCn_MAX and RCn_TRIM values are correct.
+2. Make sure that the software does not change the channels that you did not move.
+3. On PX4, move the mode switch to each position. Make sure that the correct position shows as ACTIVE.
+   The software uses the ArduPilot PWM limits. The PX4 limits can be different.
+4. Make sure that the PX4 airframe IDs 8001, 13000 and 50000 are correct for the current PX4 release.
+5. Change the ArduPilot frame class and frame type. Reboot. Make sure that the vehicle uses the new frame.
+6. Change each safety parameter. Make sure that the vehicle accepts the value.
+
+### 1.5 Firmware flashing
+
+WARNING: A failed flash can make the board unserviceable until you flash it again. Do these tests on a board that
+you can recover.
+
+1. Do a flash with the procedure "unplug, push Flash, connect". Make sure that the software finds the bootloader.
+2. Do a flash with "Reboot vehicle and flash" on a vehicle that is connected by USB.
+3. Use a file for a different board. Make sure that the software stops before it erases the flash.
+4. Make sure that the CRC check passes on a correct flash.
+5. Make sure that the links open again after the flash.
+6. Do the steps 1 to 5 on Windows.
+
+### 1.6 Motors, power, joystick and logs
+
+WARNING: Remove all propellers before the motor test.
+
+1. Do a test of each motor on ArduPilot and on PX4. Make sure that the correct motor turns.
+2. Measure the battery voltage with a meter. Use "Set" in the Power tab. Make sure that the reported voltage
+   then agrees with the meter.
+3. Connect a gamepad. Enable "Fly with this gamepad". Make sure that the vehicle follows the sticks on ArduPilot.
+   On PX4, set "Stick input" to a value that accepts the gamepad first.
+4. Download a large log (more than 10 MB) over a USB link and over a radio link. Make sure that the file opens in
+   a log viewer.
+5. Connect a vehicle with an ADS-B receiver. Make sure that the traffic shows on the map.
+
+### 1.7 Video and maps
+
+1. Send H.264 RTP video to UDP port 5600. Make sure that the video shows in the AppImage. The plugins in the
+   AppImage decoded a test stream, but the video in the application window was not examined.
+2. Download the offline tiles for a large area. Disconnect the network. Make sure that the map shows the tiles.
+
+### 1.8 Windows
+
+The portable exe was cross-compiled on Linux, but it did not run on Windows. Start the exe on Windows 10 and
+Windows 11. Do the tests 1.1 to 1.6. Make sure that the exe shows its icon and that no console window opens. Under Wine, the exe started only with
+`WGPU_BACKEND=vulkan`, because the Direct3D 12 shader compiler of Wine is not complete.
+
+Send RTP/H.264 video from the camera of a real vehicle to UDP port 5600. Make sure that the video shows. On
+Linux, the openh264 build decoded test streams from x264 (Baseline, Main and High profile, up to 1080p), but the
+video in the application window was not examined. Also make sure that the Windows firewall lets the video in.
+
+### 1.9 AppImage
+
+Start the AppImage on several distributions: for example Ubuntu 22.04, Fedora, Arch and Debian 12, on X11 and
+on Wayland. On a computer without FUSE, start it with `--appimage-extract-and-run`. Make sure that the serial
+ports and the video operate.
+
+## 2. Work that is not done
+
+### 2.1 Missing functions
+
+- Download the firmware from the PX4 and ArduPilot release servers. At this time, the user must select a local file.
+- Survey and corridor mission items. The software ignores these items when it opens a `.plan` file.
+- Geofence and rally point editor.
+- Camera and gimbal control.
+- ESC calibration and PX4 actuator output assignment.
+- PID tuning with live graphs. At this time, the Tuning tab shows the gains as numbers only.
+- Current sensor calibration. At this time, only the voltage divider has a calibration step.
+- Joystick button assignment. At this time, only the sticks are sent.
+- RTK GPS base station.
+- Unit settings (metric and imperial).
+- RTSP and H.265 video in the Windows package. At this time, it receives only RTP/H.264 on UDP.
+
+### 2.2 Known limits
+
+- The bootloader protocol revision 2 is not supported. Revisions 3 to 5 are supported.
+- "Reboot vehicle and flash" does not examine the link type. Use it only when the vehicle is connected by USB.
+- The ArduPilot compass calibration saves the values automatically. There is no step for the user to accept or
+  reject the result.
+- The mode switch position on PX4 uses the ArduPilot PWM limits (refer to 1.4 step 3).
+- egui cannot blur the background. The panels use transparency and a highlight to look like glass.

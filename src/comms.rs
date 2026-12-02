@@ -1,0 +1,613 @@
+//! Byte transports (UDP, TCP, serial) that survive unplugging, timeouts and restarts.
+
+use std::collections::HashMap;
+use std::io::{self, Read, Write};
+use std::net::{SocketAddr, TcpStream, ToSocketAddrs, UdpSocket};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use mavlink::dialects::ardupilotmega::MavMessage;
+use mavlink::error::MessageReadError;
+use mavlink::{MavHeader, MavlinkReader};
+use serde::{Deserialize, Serialize};
+
+const READ_TIMEOUT: Duration = Duration::from_millis(200);
+const REOPEN_DELAY: Duration = Duration::from_secs(1);
+const TCP_CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
+const MAX_UDP_PEERS: usize = 8;
+
+pub const SERIAL_BAUDS: &[u32] = &[
+    9600, 19200, 38400, 57600, 115200, 230400, 460800, 500000, 921600, 1500000, 2000000,
+];
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LinkKind {
+    UdpListen { port: u16 },
+    UdpTo { address: String },
+    Tcp { address: String },
+    Serial { port: String, baud: u32 },
+}
+
+impl LinkKind {
+    pub fn describe(&self) -> String {
+        match self {
+            LinkKind::UdpListen { port } => format!("UDP :{port}"),
+            LinkKind::UdpTo { address } => format!("UDP → {address}"),
+            LinkKind::Tcp { address } => format!("TCP {address}"),
+            LinkKind::Serial { port, baud } => format!("{port} @ {baud}"),
+        }
+    }
+
+    /// Parses the classic mavlink address strings (`udpin:0.0.0.0:14550`, `tcpout:host:port`, `serial:/dev/ttyACM0:57600`).
+    pub fn parse(address: &str) -> Option<Self> {
+        let (scheme, rest) = address.split_once(':')?;
+        match scheme {
+            "udpin" => Some(LinkKind::UdpListen {
+                port: rest.rsplit_once(':')?.1.parse().ok()?,
+            }),
+            "udpout" | "udpbcast" => Some(LinkKind::UdpTo { address: rest.into() }),
+            "tcpout" => Some(LinkKind::Tcp { address: rest.into() }),
+            "serial" => {
+                let (port, baud) = rest.rsplit_once(':')?;
+                Some(LinkKind::Serial {
+                    port: port.into(),
+                    baud: baud.parse().ok()?,
+                })
+            }
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub enum LinkState {
+    #[default]
+    Connecting,
+    Open,
+    Failed(String),
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct LinkInfo {
+    pub state: LinkState,
+    pub rx_bytes: u64,
+    pub tx_bytes: u64,
+    pub rx_msgs: u64,
+    pub lost_msgs: u64,
+    pub last_rx: Option<Instant>,
+}
+
+impl LinkInfo {
+    /// Share of messages lost, from MAVLink sequence gaps.
+    pub fn loss_pct(&self) -> f32 {
+        let total = self.rx_msgs + self.lost_msgs;
+        if total == 0 {
+            0.0
+        } else {
+            self.lost_msgs as f32 * 100.0 / total as f32
+        }
+    }
+}
+
+type Deliver = Box<dyn Fn(MavHeader, MavMessage) -> bool + Send>;
+type Writer = Box<dyn Write + Send>;
+
+pub struct LinkHandle {
+    pub id: u32,
+    pub kind: LinkKind,
+    /// Created by autoconnect rather than by the user.
+    pub auto: bool,
+    pub info: Arc<Mutex<LinkInfo>>,
+    writer: Arc<Mutex<Option<Writer>>>,
+    stop: Arc<AtomicBool>,
+}
+
+impl LinkHandle {
+    pub fn spawn(id: u32, kind: LinkKind, auto: bool, deliver: Deliver) -> Self {
+        let handle = Self {
+            id,
+            kind: kind.clone(),
+            auto,
+            info: Arc::default(),
+            writer: Arc::default(),
+            stop: Arc::default(),
+        };
+        let (info, writer, stop) = (handle.info.clone(), handle.writer.clone(), handle.stop.clone());
+        std::thread::spawn(move || run(kind, info, writer, stop, deliver));
+        handle
+    }
+
+    pub fn send(&self, frame: &[u8]) {
+        let mut slot = self.writer.lock().unwrap();
+        let Some(w) = slot.as_mut() else {
+            return;
+        };
+        // A failed write means the device went away; the reader notices and reopens.
+        if w.write_all(frame).and_then(|_| w.flush()).is_ok() {
+            self.info.lock().unwrap().tx_bytes += frame.len() as u64;
+        }
+    }
+}
+
+impl Drop for LinkHandle {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        self.writer.lock().unwrap().take();
+    }
+}
+
+fn run(
+    kind: LinkKind,
+    info: Arc<Mutex<LinkInfo>>,
+    writer: Arc<Mutex<Option<Writer>>>,
+    stop: Arc<AtomicBool>,
+    deliver: Deliver,
+) {
+    let sleep = |d: Duration| {
+        let until = Instant::now() + d;
+        while Instant::now() < until && !stop.load(Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    while !stop.load(Ordering::Relaxed) {
+        info.lock().unwrap().state = LinkState::Connecting;
+        let (reader, w) = match open(&kind) {
+            Ok(pair) => pair,
+            Err(e) => {
+                info.lock().unwrap().state = LinkState::Failed(explain(&e, &kind));
+                sleep(REOPEN_DELAY * 2);
+                continue;
+            }
+        };
+        *writer.lock().unwrap() = Some(w);
+        info.lock().unwrap().state = LinkState::Open;
+
+        let mut reader = MavlinkReader::new(Counting {
+            inner: reader,
+            info: info.clone(),
+        });
+        let mut last_seq: HashMap<(u32, u8), u8> = HashMap::new();
+        while !stop.load(Ordering::Relaxed) {
+            match reader.read_any_message::<MavMessage>() {
+                Ok((header, msg)) => {
+                    let mut i = info.lock().unwrap();
+                    if let Some(prev) = last_seq.insert((header.system_id, header.component_id), header.sequence) {
+                        i.lost_msgs += header.sequence.wrapping_sub(prev).wrapping_sub(1) as u64;
+                    }
+                    i.rx_msgs += 1;
+                    i.last_rx = Some(Instant::now());
+                    drop(i);
+                    if !deliver(header, msg) {
+                        return;
+                    }
+                }
+                Err(MessageReadError::Io(e)) if is_transient(&e) => {}
+                Err(MessageReadError::Io(e)) => {
+                    info.lock().unwrap().state = LinkState::Failed(explain(&e, &kind));
+                    break;
+                }
+                Err(_) => {} // Corrupt or unknown frames are routine on radio links.
+            }
+        }
+        writer.lock().unwrap().take();
+        sleep(REOPEN_DELAY);
+    }
+}
+
+fn is_transient(e: &io::Error) -> bool {
+    matches!(
+        e.kind(),
+        io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+    )
+}
+
+struct Counting<R> {
+    inner: R,
+    info: Arc<Mutex<LinkInfo>>,
+}
+
+impl<R: Read> Read for Counting<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        self.info.lock().unwrap().rx_bytes += n as u64;
+        Ok(n)
+    }
+}
+
+type Pair = (Box<dyn Read + Send>, Writer);
+
+fn open(kind: &LinkKind) -> io::Result<Pair> {
+    match kind {
+        LinkKind::UdpListen { port } => {
+            let socket = UdpSocket::bind(("0.0.0.0", *port))?;
+            socket.set_read_timeout(Some(READ_TIMEOUT))?;
+            let peers = Arc::new(Mutex::new(Vec::new()));
+            let writer = UdpWriter {
+                socket: socket.try_clone()?,
+                peers: peers.clone(),
+            };
+            Ok((
+                Box::new(UdpReader::new(socket, Some(peers))),
+                Box::new(Buffered::new(writer)),
+            ))
+        }
+        LinkKind::UdpTo { address } => {
+            let socket = UdpSocket::bind("0.0.0.0:0")?;
+            socket.connect(address.as_str())?;
+            socket.set_read_timeout(Some(READ_TIMEOUT))?;
+            let writer = UdpWriter {
+                socket: socket.try_clone()?,
+                peers: Arc::default(),
+            };
+            Ok((Box::new(UdpReader::new(socket, None)), Box::new(Buffered::new(writer))))
+        }
+        LinkKind::Tcp { address } => {
+            let addr = address
+                .to_socket_addrs()?
+                .next()
+                .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "address did not resolve"))?;
+            let stream = TcpStream::connect_timeout(&addr, TCP_CONNECT_TIMEOUT)?;
+            stream.set_read_timeout(Some(READ_TIMEOUT))?;
+            stream.set_nodelay(true)?;
+            Ok((Box::new(stream.try_clone()?), Box::new(stream)))
+        }
+        LinkKind::Serial { port, baud } => {
+            let serial = serialport::new(port, *baud).timeout(READ_TIMEOUT).open()?;
+            let writer = serial.try_clone()?;
+            Ok((Box::new(serial), Box::new(writer)))
+        }
+    }
+}
+
+/// UDP needs whole frames per datagram, so writes are collected and sent on flush.
+struct Buffered<W: Write> {
+    inner: W,
+    buf: Vec<u8>,
+}
+
+impl<W: Write> Buffered<W> {
+    fn new(inner: W) -> Self {
+        Self { inner, buf: Vec::new() }
+    }
+}
+
+impl<W: Write> Write for Buffered<W> {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        self.buf.extend_from_slice(data);
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        let result = self.inner.write(&self.buf).map(|_| ());
+        self.buf.clear();
+        result
+    }
+}
+
+struct UdpWriter {
+    socket: UdpSocket,
+    /// Peers that have sent to a listening socket; empty for a connected one.
+    peers: Arc<Mutex<Vec<SocketAddr>>>,
+}
+
+impl Write for UdpWriter {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        let peers = self.peers.lock().unwrap();
+        if peers.is_empty() {
+            // A connected socket has a fixed peer; a listening one has nobody to talk to yet.
+            return match self.socket.peer_addr() {
+                Ok(_) => self.socket.send(data),
+                Err(_) => Ok(data.len()),
+            };
+        }
+        for peer in peers.iter() {
+            self.socket.send_to(data, peer)?;
+        }
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Reads whole datagrams so frames larger than the caller's buffer are never truncated.
+struct UdpReader {
+    socket: UdpSocket,
+    peers: Option<Arc<Mutex<Vec<SocketAddr>>>>,
+    buf: Vec<u8>,
+    pos: usize,
+    len: usize,
+}
+
+impl UdpReader {
+    fn new(socket: UdpSocket, peers: Option<Arc<Mutex<Vec<SocketAddr>>>>) -> Self {
+        Self {
+            socket,
+            peers,
+            buf: vec![0; 65536],
+            pos: 0,
+            len: 0,
+        }
+    }
+}
+
+impl Read for UdpReader {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        if self.pos == self.len {
+            let (n, from) = match self.socket.recv_from(&mut self.buf) {
+                Ok(r) => r,
+                // ICMP port-unreachable from a peer that is not up yet.
+                Err(e)
+                    if e.kind() == io::ErrorKind::ConnectionRefused || e.kind() == io::ErrorKind::ConnectionReset =>
+                {
+                    return Err(io::Error::new(io::ErrorKind::TimedOut, e));
+                }
+                Err(e) => return Err(e),
+            };
+            if let Some(peers) = &self.peers {
+                let mut peers = peers.lock().unwrap();
+                if !peers.contains(&from) && peers.len() < MAX_UDP_PEERS {
+                    peers.push(from);
+                }
+            }
+            self.pos = 0;
+            self.len = n;
+        }
+        let n = out.len().min(self.len - self.pos);
+        out[..n].copy_from_slice(&self.buf[self.pos..self.pos + n]);
+        self.pos += n;
+        Ok(n)
+    }
+}
+
+/// Turns OS errors into something a pilot can act on.
+pub fn explain(e: &io::Error, kind: &LinkKind) -> String {
+    let text = e.to_string();
+    let lower = text.to_lowercase();
+    match kind {
+        LinkKind::Serial { port, .. } => {
+            if e.kind() == io::ErrorKind::PermissionDenied && cfg!(target_os = "linux") {
+                format!(
+                    "No permission to open {port}. Add yourself to the serial group and log in again: \
+                     sudo usermod -aG dialout $USER (Debian/Ubuntu/Fedora) or uucp (Arch)."
+                )
+            } else if e.kind() == io::ErrorKind::NotFound {
+                format!("{port} is not present. Is the device plugged in?")
+            } else if lower.contains("busy")
+                || lower.contains("access is denied")
+                || e.kind() == io::ErrorKind::PermissionDenied
+            {
+                format!("{port} is in use by another program (another ground station, ModemManager or brltty).")
+            } else {
+                format!("{port}: {text}")
+            }
+        }
+        LinkKind::UdpListen { port } if e.kind() == io::ErrorKind::AddrInUse => {
+            format!("UDP port {port} is already used by another program (QGroundControl, MAVProxy?).")
+        }
+        LinkKind::Tcp { address } if e.kind() == io::ErrorKind::ConnectionRefused => {
+            format!("Nothing is listening at {address}.")
+        }
+        _ => text,
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct PortInfo {
+    pub name: String,
+    pub label: String,
+    /// Baud to autoconnect at, when this looks like a flight controller or telemetry radio.
+    pub autoconnect_baud: Option<u32>,
+    pub bootloader: bool,
+    pub flight_controller: bool,
+}
+
+const FLIGHT_CONTROLLER_VIDS: &[u16] = &[0x26ac, 0x2dae, 0x3162, 0x35a7, 0x3185, 0x1fc9];
+
+fn is_bootloader(product: &str) -> bool {
+    let product = product.to_lowercase();
+    product.contains("bootloader")
+        || product.ends_with("-bl")
+        || product.ends_with(" bl")
+        || product.contains(" bl ")
+        || product.contains("-bl ")
+}
+
+fn is_flight_controller(vid: u16, pid: u16) -> bool {
+    FLIGHT_CONTROLLER_VIDS.contains(&vid) || matches!((vid, pid), (0x1209, 0x5740 | 0x5741) | (0x0483, 0x5740))
+}
+
+fn classify(vid: u16, pid: u16, product: &str) -> Option<u32> {
+    if is_bootloader(product) {
+        return None;
+    }
+    let product = product.to_lowercase();
+    let radio_name = ["radio", "sik", "rfd", "telem"].iter().any(|k| product.contains(k));
+    match (vid, pid) {
+        // Includes ArduPilot ChibiOS and STM32 virtual COM ports.
+        (v, p) if is_flight_controller(v, p) => Some(115200),
+        (0x0403, 0x6015) => Some(57600),
+        (0x0403, 0x6001) | (0x10c4, 0xea60) if radio_name => Some(57600),
+        _ => None,
+    }
+}
+
+pub fn scan_ports() -> Vec<PortInfo> {
+    let Ok(ports) = serialport::available_ports() else {
+        return Vec::new();
+    };
+    ports
+        .into_iter()
+        .map(|p| match p.port_type {
+            serialport::SerialPortType::UsbPort(usb) => {
+                let product = usb.product.clone().unwrap_or_default();
+                let maker = usb.manufacturer.clone().unwrap_or_default();
+                PortInfo {
+                    label: format!("{} {}", maker, product).trim().to_string(),
+                    autoconnect_baud: classify(usb.vid, usb.pid, &product),
+                    bootloader: is_bootloader(&product),
+                    flight_controller: is_flight_controller(usb.vid, usb.pid),
+                    name: p.port_name,
+                }
+            }
+            _ => PortInfo {
+                label: String::new(),
+                autoconnect_baud: None,
+                bootloader: false,
+                flight_controller: false,
+                name: p.port_name,
+            },
+        })
+        .collect()
+}
+
+/// Known troublemakers that grab serial ports on Linux.
+pub fn diagnostics() -> Vec<String> {
+    let mut warnings = Vec::new();
+    if !cfg!(target_os = "linux") {
+        return warnings;
+    }
+    let running = |name: &str| {
+        std::fs::read_dir("/proc")
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|e| std::fs::read_to_string(e.path().join("comm")).is_ok_and(|c| c.trim() == name))
+    };
+    if running("ModemManager") {
+        warnings.push(
+            "ModemManager is running and probes new USB serial devices, which can block flight controllers \
+             for several seconds. Consider: sudo systemctl disable --now ModemManager"
+                .into(),
+        );
+    }
+    if running("brltty") {
+        warnings.push(
+            "brltty is running and may claim USB serial adapters (FTDI/CH340). Consider removing it if radios fail \
+             to connect."
+                .into(),
+        );
+    }
+    warnings
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_legacy_addresses() {
+        assert_eq!(
+            LinkKind::parse("udpin:0.0.0.0:14550"),
+            Some(LinkKind::UdpListen { port: 14550 })
+        );
+        assert_eq!(
+            LinkKind::parse("serial:/dev/ttyACM0:57600"),
+            Some(LinkKind::Serial {
+                port: "/dev/ttyACM0".into(),
+                baud: 57600
+            })
+        );
+        assert_eq!(
+            LinkKind::parse("serial:COM3:115200"),
+            Some(LinkKind::Serial {
+                port: "COM3".into(),
+                baud: 115200
+            })
+        );
+        assert_eq!(
+            LinkKind::parse("tcpout:127.0.0.1:5760"),
+            Some(LinkKind::Tcp {
+                address: "127.0.0.1:5760".into()
+            })
+        );
+        assert_eq!(LinkKind::parse("bogus"), None);
+    }
+
+    #[test]
+    fn autoconnect_skips_bootloaders_and_unknown_adapters() {
+        assert_eq!(classify(0x26ac, 0x0032, "PX4 FMU v5.x"), Some(115200));
+        assert_eq!(classify(0x26ac, 0x0032, "PX4 BL FMU v5.x"), None);
+        assert_eq!(classify(0x2dae, 0x1016, "CubeOrange-BL"), None);
+        assert_eq!(classify(0x0403, 0x6015, "FT231X USB UART"), Some(57600));
+        assert_eq!(classify(0x0403, 0x6001, "FT232R USB UART"), None);
+        assert_eq!(classify(0x10c4, 0xea60, "RFD900x radio"), Some(57600));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn serial_link_receives_and_reports_unplug() {
+        use serialport::SerialPort;
+
+        // A pseudo-terminal pair stands in for a USB flight controller.
+        let (mut device, host) = serialport::TTYPort::pair().unwrap();
+        let path = host.name().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let link = LinkHandle::spawn(
+            1,
+            LinkKind::Serial {
+                port: path.clone(),
+                baud: 57600,
+            },
+            false,
+            Box::new(move |h, m| tx.send((h, m)).is_ok()),
+        );
+
+        let mut frame = Vec::new();
+        let hb = MavMessage::HEARTBEAT(Default::default());
+        mavlink::write_versioned_msg(&mut frame, mavlink::MavlinkVersion::V2, MavHeader::default(), &hb).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            assert!(Instant::now() < deadline, "no message over serial");
+            // Fails until the link has opened its end.
+            let _ = device.write_all(&frame);
+            if rx.recv_timeout(Duration::from_millis(100)).is_ok() {
+                break;
+            }
+        }
+
+        drop(host);
+        drop(device);
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !matches!(link.info.lock().unwrap().state, LinkState::Failed(_)) {
+            assert!(Instant::now() < deadline, "unplug not detected");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn udp_link_reconnects_after_port_frees_up() {
+        // Occupy the port so the first open fails with a clear message, then free it.
+        let blocker = UdpSocket::bind("0.0.0.0:24600").unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let link = LinkHandle::spawn(
+            1,
+            LinkKind::UdpListen { port: 24600 },
+            false,
+            Box::new(move |h, m| tx.send((h, m)).is_ok()),
+        );
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !matches!(link.info.lock().unwrap().state, LinkState::Failed(_)) {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(matches!(&link.info.lock().unwrap().state, LinkState::Failed(m) if m.contains("already used")));
+        drop(blocker);
+
+        let vehicle = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let hb = MavMessage::HEARTBEAT(Default::default());
+        let mut frame = Vec::new();
+        mavlink::write_versioned_msg(&mut frame, mavlink::MavlinkVersion::V2, MavHeader::default(), &hb).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(6);
+        loop {
+            assert!(Instant::now() < deadline, "link never recovered");
+            vehicle.send_to(&frame, "127.0.0.1:24600").unwrap();
+            if rx.recv_timeout(Duration::from_millis(100)).is_ok() {
+                break;
+            }
+        }
+        assert_eq!(link.info.lock().unwrap().state, LinkState::Open);
+    }
+}

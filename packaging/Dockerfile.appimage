@@ -1,0 +1,25 @@
+# The oldest base that still gets security updates: its glibc 2.35 sets the minimum for the AppImage
+# (Ubuntu 22.04, Debian 12, Fedora 36 and newer). The bundled video decoders need those updates.
+FROM ubuntu:22.04
+
+ENV DEBIAN_FRONTEND=noninteractive
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        ca-certificates curl file patchelf build-essential pkg-config cmake \
+        libudev-dev \
+        libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
+        gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-libav \
+    && rm -rf /var/lib/apt/lists/*
+
+ENV RUSTUP_HOME=/opt/rustup CARGO_HOME=/opt/cargo PATH=/opt/cargo/bin:$PATH
+RUN curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable \
+    && chmod -R a+rwX /opt/cargo /opt/rustup
+
+RUN curl -sSfL -o /usr/local/bin/linuxdeploy \
+        https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage \
+    && curl -sSfL -o /usr/local/bin/linuxdeploy-plugin-gstreamer.sh \
+        https://raw.githubusercontent.com/linuxdeploy/linuxdeploy-plugin-gstreamer/master/linuxdeploy-plugin-gstreamer.sh \
+    && chmod +x /usr/local/bin/linuxdeploy /usr/local/bin/linuxdeploy-plugin-gstreamer.sh
+
+# Docker has no FUSE; the AppImage tools unpack themselves instead.
+ENV APPIMAGE_EXTRACT_AND_RUN=1

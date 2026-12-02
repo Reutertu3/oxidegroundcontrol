@@ -1,0 +1,408 @@
+mod fly;
+mod hardware;
+mod inspector;
+mod links;
+mod map;
+mod offline;
+mod params;
+mod plan;
+mod setup;
+mod theme;
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use eframe::egui::{self, Align2, RichText};
+use serde::{Deserialize, Serialize};
+
+use crate::comms::LinkKind;
+use crate::firmware::{Flash, Image};
+use crate::manager::{Command, Manager, Shared, VehicleCmd, VehicleCtx};
+use crate::mission::PlanItem;
+use crate::tiles::{Download, Source};
+use crate::video::Video;
+
+const CONFIRM_WINDOW: Duration = Duration::from_secs(4);
+const SETTINGS_KEY: &str = "oxide-settings";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum View {
+    Fly,
+    Plan,
+    Setup,
+    Params,
+}
+
+/// Actions that move the vehicle need a second click to confirm.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Action {
+    Arm,
+    Disarm,
+    Takeoff,
+    Land,
+    ReturnHome,
+    StartMission,
+}
+
+impl Action {
+    fn label(self) -> &'static str {
+        match self {
+            Action::Arm => "Arm",
+            Action::Disarm => "Disarm",
+            Action::Takeoff => "Takeoff",
+            Action::Land => "Land",
+            Action::ReturnHome => "Return",
+            Action::StartMission => "Start mission",
+        }
+    }
+}
+
+/// What survives a restart.
+#[derive(Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub links: Vec<LinkKind>,
+    pub autoconnect_usb: bool,
+    pub udp_listen: bool,
+    pub satellite: bool,
+    pub takeoff_alt: f32,
+    pub plan_alt: f32,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            links: Vec::new(),
+            autoconnect_usb: true,
+            udp_listen: true,
+            satellite: true,
+            takeoff_alt: 10.0,
+            plan_alt: 30.0,
+        }
+    }
+}
+
+impl Settings {
+    pub fn load(storage: Option<&dyn eframe::Storage>) -> Self {
+        storage
+            .and_then(|s| s.get_string(SETTINGS_KEY))
+            .and_then(|json| serde_json::from_str(&json).ok())
+            .unwrap_or_default()
+    }
+}
+
+pub struct App {
+    manager: Manager,
+    active: Option<u8>,
+    view: View,
+    map: map::MapView,
+    video: Video,
+    video_expanded: bool,
+    plan: Vec<PlanItem>,
+    /// (vehicle, mission revision) the plan was last synced from.
+    plan_rev: (Option<u8>, u64),
+    plan_alt: f32,
+    takeoff_alt: f32,
+    confirm: Option<(Action, Instant)>,
+    param_filter: String,
+    param_edit: Option<(String, String)>,
+    show_links: bool,
+    new_link: links::NewLink,
+    show_offline: bool,
+    offline_max_zoom: u8,
+    download: Option<(Source, Arc<Download>)>,
+    /// Size of the offline store, measured when the dialog needs it.
+    offline_bytes: Option<(Source, u64)>,
+    notice: Option<(String, Instant)>,
+    setup_tab: setup::Tab,
+    /// A number being dragged or typed in Setup, written to the vehicle when the edit ends.
+    setup_edit: Option<(String, f64)>,
+    rc_cal: Option<setup::RcCal>,
+    firmware_file: Option<(String, Image)>,
+    flash: Option<Arc<Flash>>,
+    measured_volts: f32,
+    props_off: bool,
+    motor_throttle: f32,
+    motor_seconds: f32,
+    show_inspector: bool,
+    inspect_sel: Option<(u8, u8, &'static str)>,
+}
+
+impl App {
+    pub fn new(ctx: &egui::Context, manager: Manager, video: Video, settings: &Settings) -> Self {
+        theme::install(ctx);
+        let mut map = map::MapView::new(ctx);
+        map.source = if settings.satellite {
+            Source::Satellite
+        } else {
+            Source::Street
+        };
+        Self {
+            manager,
+            active: None,
+            view: View::Fly,
+            map,
+            video,
+            video_expanded: false,
+            plan: Vec::new(),
+            plan_rev: (None, 0),
+            plan_alt: settings.plan_alt,
+            takeoff_alt: settings.takeoff_alt,
+            confirm: None,
+            param_filter: String::new(),
+            param_edit: None,
+            show_links: false,
+            new_link: links::NewLink::default(),
+            show_offline: false,
+            offline_max_zoom: 18,
+            download: None,
+            offline_bytes: None,
+            notice: None,
+            setup_tab: setup::Tab::default(),
+            setup_edit: None,
+            rc_cal: None,
+            firmware_file: None,
+            flash: None,
+            measured_volts: 0.0,
+            props_off: false,
+            motor_throttle: 10.0,
+            motor_seconds: 2.0,
+            show_inspector: false,
+            inspect_sel: None,
+        }
+    }
+
+    fn cmd(&self, cmd: VehicleCmd) {
+        if let Some(id) = self.active {
+            self.manager.send(Command::Vehicle(id, cmd));
+        }
+    }
+
+    fn notify(&mut self, text: impl Into<String>) {
+        self.notice = Some((text.into(), Instant::now()));
+    }
+
+    fn top_bar(&mut self, ctx: &egui::Context, s: &Shared, vc: &VehicleCtx) {
+        let v = &vc.vehicle;
+        theme::top_bar(ctx, |ui| {
+            ui.label(RichText::new("Oxide").heading());
+            ui.add_space(theme::SPACE_2);
+            for (view, label) in [
+                (View::Fly, "Fly"),
+                (View::Plan, "Plan"),
+                (View::Setup, "Setup"),
+                (View::Params, "Parameters"),
+            ] {
+                ui.selectable_value(&mut self.view, view, label);
+            }
+            ui.separator();
+
+            if s.vehicles.len() > 1 {
+                let current = self
+                    .active
+                    .map_or("No vehicle".to_string(), |id| format!("Vehicle {id}"));
+                egui::ComboBox::from_id_salt("vehicle")
+                    .selected_text(current)
+                    .width(120.0)
+                    .show_ui(ui, |ui| {
+                        for (id, other) in &s.vehicles {
+                            let label = format!("Vehicle {id} ({})", other.vehicle.firmware_name());
+                            ui.selectable_value(&mut self.active, Some(*id), label);
+                        }
+                    });
+            }
+            match (v.connected(), v.armed) {
+                (false, _) if v.target.is_some() => theme::chip(ui, "LINK LOST", theme::WARNING),
+                (false, _) => theme::chip(ui, "NO VEHICLE", theme::MUTED),
+                (true, true) => theme::chip(ui, "ARMED", theme::CAUTION),
+                (true, false) => theme::chip(ui, "DISARMED", theme::ENGAGED),
+            }
+            if v.target.is_some() {
+                let modes = v.modes();
+                ui.add_enabled_ui(!modes.is_empty(), |ui| {
+                    egui::ComboBox::from_id_salt("mode")
+                        .selected_text(v.mode_name())
+                        .width(140.0)
+                        .show_ui(ui, |ui| {
+                            for (name, mode) in modes {
+                                if ui.selectable_label(*mode == v.custom_mode, *name).clicked() {
+                                    self.cmd(VehicleCmd::SetMode(*mode));
+                                }
+                            }
+                        });
+                });
+            }
+
+            if v.target.is_some() {
+                ui.separator();
+                ui.spacing_mut().item_spacing.x = theme::SPACE_4;
+                let gps_color = if v.gps_fix as u8 >= 3 {
+                    theme::TEXT
+                } else {
+                    theme::CAUTION
+                };
+                theme::readout(ui, "GPS", theme::data(v.gps_name()).color(gps_color));
+                theme::readout(ui, "Satellites", theme::data(v.satellites.to_string()));
+                let bat_color = match v.battery_pct {
+                    Some(p) if p < 20 => theme::WARNING,
+                    Some(p) if p < 35 => theme::CAUTION,
+                    _ => theme::TEXT,
+                };
+                let pct = v.battery_pct.map_or("—".into(), |p| format!("{p} %"));
+                theme::readout(ui, "Battery", theme::data(pct).color(bat_color));
+                let volts = v.battery_v.map_or("—".into(), |volt| format!("{volt:.1} V"));
+                theme::readout(ui, "Voltage", theme::data(volts));
+                theme::readout(ui, v.firmware_name(), theme::data(v.type_name()));
+                ui.spacing_mut().item_spacing.x = theme::SPACE_2;
+            }
+
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let follow = ui.add_enabled(!self.map.following(), egui::Button::new("Follow vehicle"));
+                if follow
+                    .on_hover_text("Keep the vehicle in the centre of the map")
+                    .clicked()
+                {
+                    self.map.follow_vehicle();
+                }
+                let imagery = match self.map.source {
+                    Source::Satellite => "Satellite",
+                    Source::Street => "Street map",
+                };
+                ui.menu_button(imagery, |ui| {
+                    ui.selectable_value(&mut self.map.source, Source::Satellite, "Satellite");
+                    ui.selectable_value(&mut self.map.source, Source::Street, "Street map");
+                    ui.separator();
+                    if ui.button("Offline maps…").clicked() {
+                        self.show_offline = true;
+                        ui.close();
+                    }
+                });
+                self.link_button(ui, s);
+            });
+        });
+    }
+
+    /// A button that sends `action` only after a second click within the confirm window.
+    fn action_button(&mut self, ui: &mut egui::Ui, action: Action, enabled: bool) {
+        let armed = self
+            .confirm
+            .is_some_and(|(a, t)| a == action && t.elapsed() < CONFIRM_WINDOW);
+        let size = egui::vec2(ui.available_width(), theme::COMMAND_HEIGHT);
+        let button = if armed {
+            let text = RichText::new(format!("Confirm {}", action.label())).color(egui::Color32::BLACK);
+            egui::Button::new(text).fill(theme::CAUTION)
+        } else {
+            egui::Button::new(action.label())
+        };
+        if !ui.add_enabled(enabled, button.min_size(size)).clicked() {
+            return;
+        }
+        if !armed {
+            self.confirm = Some((action, Instant::now()));
+            return;
+        }
+        self.confirm = None;
+        self.cmd(match action {
+            Action::Arm => VehicleCmd::Arm(true),
+            Action::Disarm => VehicleCmd::Arm(false),
+            Action::Takeoff => VehicleCmd::Takeoff(self.takeoff_alt),
+            Action::Land => VehicleCmd::Land,
+            Action::ReturnHome => VehicleCmd::ReturnHome,
+            Action::StartMission => VehicleCmd::StartMission,
+        });
+    }
+
+    fn notice_card(&mut self, ctx: &egui::Context) {
+        let Some((text, at)) = &self.notice else {
+            return;
+        };
+        if at.elapsed() > Duration::from_secs(6) {
+            self.notice = None;
+            return;
+        }
+        let text = text.clone();
+        theme::card(ctx, "notice", Align2::CENTER_BOTTOM, [0.0, -theme::EDGE], |ui| {
+            ui.label(text)
+        });
+        ctx.request_repaint_after(Duration::from_millis(500));
+    }
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        let shared = Arc::clone(&self.manager.shared);
+        let s = shared.lock().unwrap();
+
+        self.active = self
+            .active
+            .filter(|id| s.vehicles.contains_key(id))
+            .or_else(|| s.vehicles.keys().next().copied());
+        let empty = VehicleCtx::default();
+        let vc = self.active.and_then(|id| s.vehicles.get(&id)).unwrap_or(&empty);
+
+        if (self.active, vc.mission_rev) != self.plan_rev {
+            self.plan = vc.vehicle_mission.clone();
+            self.plan_rev = (self.active, vc.mission_rev);
+        }
+        if self.confirm.is_some_and(|(_, t)| t.elapsed() >= CONFIRM_WINDOW) {
+            self.confirm = None;
+        }
+        if self.confirm.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(250));
+        }
+
+        let markers: Vec<map::VehicleMarker> = s
+            .vehicles
+            .iter()
+            .map(|(id, c)| map::VehicleMarker {
+                vehicle: &c.vehicle,
+                system: *id,
+                active: Some(*id) == self.active,
+            })
+            .collect();
+        let editing = self.view == View::Plan;
+        let mut fly_mission = vc.vehicle_mission.clone();
+        let mission = if editing { &mut self.plan } else { &mut fly_mission };
+        if let Some((lat, lon)) = self.map.show(ui, &markers, &s.traffic, mission, editing) {
+            self.add_plan_item(lat, lon, vc);
+        }
+        if matches!(self.view, View::Params | View::Setup) {
+            ui.painter()
+                .rect_filled(ui.max_rect(), 0, egui::Color32::from_black_alpha(110));
+        }
+
+        self.top_bar(&ctx, &s, vc);
+        match self.view {
+            View::Fly => self.fly(&ctx, vc),
+            View::Plan => self.plan_panel(&ctx, vc),
+            View::Setup => self.setup_panel(&ctx, &s, vc),
+            View::Params => self.params_panel(&ctx, vc),
+        }
+        if self.show_links {
+            self.links_window(&ctx, &s);
+        }
+        if self.show_inspector {
+            self.inspector_window(&ctx, &s);
+        }
+        if self.show_offline {
+            self.offline_window(&ctx);
+        }
+        self.notice_card(&ctx);
+    }
+
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        let s = self.manager.shared.lock().unwrap();
+        let settings = Settings {
+            links: s.links.iter().filter(|l| !l.auto).map(|l| l.kind.clone()).collect(),
+            autoconnect_usb: s.autoconnect_usb,
+            udp_listen: s.udp_listen,
+            satellite: self.map.source == Source::Satellite,
+            takeoff_alt: self.takeoff_alt,
+            plan_alt: self.plan_alt,
+        };
+        if let Ok(json) = serde_json::to_string(&settings) {
+            storage.set_string(SETTINGS_KEY, json);
+        }
+    }
+}

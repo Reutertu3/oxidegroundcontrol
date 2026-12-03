@@ -22,6 +22,7 @@ use mavlink::dialects::ardupilotmega::MavCmd;
 
 use crate::comms::LinkKind;
 use crate::firmware::{Flash, Image};
+use crate::formation;
 use crate::joystick::ButtonAction;
 use crate::manager::{Command, Manager, Shared, VehicleCmd, VehicleCtx};
 use crate::mission::{self, PlanItem};
@@ -55,6 +56,8 @@ enum Action {
     Land,
     ReturnHome,
     StartMission,
+    ArmFormation,
+    StartFormation,
 }
 
 impl Action {
@@ -66,6 +69,8 @@ impl Action {
             Action::Land => "Land",
             Action::ReturnHome => "Return",
             Action::StartMission => "Start mission",
+            Action::ArmFormation => "Arm the formation",
+            Action::StartFormation => "Start the formation",
         }
     }
 }
@@ -147,6 +152,11 @@ pub struct App {
     /// Vertices of the survey area, in the form of an inclusion fence polygon.
     survey_area: Vec<PlanItem>,
     survey: mission::Survey,
+    formation: formation::Settings,
+    /// System IDs of leader, follower 1 and follower 2.
+    formation_vehicles: [Option<u8>; 3],
+    /// Computed while the Formation tab is open.
+    formation_plan: Option<Result<formation::Formation, String>>,
     /// (vehicle, mission revision) the plan was last synced from.
     plan_rev: (Option<u8>, u64),
     plan_alt: f32,
@@ -232,6 +242,9 @@ impl App {
             plan_layer: map::Layer::Mission,
             survey_area: Vec::new(),
             survey: mission::Survey::default(),
+            formation: formation::Settings::default(),
+            formation_vehicles: [None; 3],
+            formation_plan: None,
             plan_rev: (None, 0),
             plan_alt: settings.plan_alt,
             takeoff_alt: settings.takeoff_alt,
@@ -419,6 +432,17 @@ impl App {
             return;
         }
         self.confirm = None;
+        if matches!(action, Action::ArmFormation | Action::StartFormation) {
+            for id in self.formation_vehicles.iter().flatten() {
+                let cmd = if action == Action::ArmFormation {
+                    VehicleCmd::Arm(true)
+                } else {
+                    VehicleCmd::StartMission
+                };
+                self.manager.send(Command::Vehicle(*id, cmd));
+            }
+            return;
+        }
         self.cmd(match action {
             Action::Arm => VehicleCmd::Arm(true),
             Action::Disarm => VehicleCmd::Arm(false),
@@ -426,6 +450,7 @@ impl App {
             Action::Land => VehicleCmd::Land,
             Action::ReturnHome => VehicleCmd::ReturnHome,
             Action::StartMission => VehicleCmd::StartMission,
+            Action::ArmFormation | Action::StartFormation => return,
         });
     }
 
@@ -462,6 +487,11 @@ impl eframe::App for App {
             n.set_position(v.position.map(|(lat, lon)| (lat, lon, v.alt_amsl_m)));
         }
 
+        let formation_mission = matches!(&self.formation_plan, Some(Ok(f)) if f.missions.contains(&vc.vehicle_mission));
+        if (self.active, vc.mission_rev) != self.plan_rev && formation_mission {
+            // The formation missions go to the vehicles; the plan keeps the route they come from.
+            self.plan_rev = (self.active, vc.mission_rev);
+        }
         if (self.active, vc.mission_rev) != self.plan_rev {
             self.plan = vc.vehicle_mission.clone();
             self.fence = vc.vehicle_fence.clone();
@@ -523,6 +553,14 @@ impl eframe::App for App {
         } else {
             Vec::new()
         };
+        self.formation_plan = (editing && self.plan_layer == map::Layer::Formation).then(|| {
+            let start = |id: Option<u8>| id.and_then(|id| s.vehicles.get(&id)?.vehicle.position);
+            formation::plan(&self.plan, self.formation, self.formation_vehicles.map(start))
+        });
+        let followers = match &self.formation_plan {
+            Some(Ok(f)) => f.paths[1..].to_vec(),
+            _ => Vec::new(),
+        };
         let layers = if editing {
             map::Layers {
                 mission: &mut self.plan,
@@ -530,6 +568,7 @@ impl eframe::App for App {
                 rally: &mut self.rally,
                 survey: if surveying { &mut self.survey_area } else { &mut [] },
                 survey_lines: &survey_lines,
+                followers: &followers,
             }
         } else {
             let [mission, fence, rally] = &mut fly;
@@ -539,6 +578,7 @@ impl eframe::App for App {
                 rally,
                 survey: &mut [],
                 survey_lines: &[],
+                followers: &[],
             }
         };
         let edit = editing.then_some(self.plan_layer);
@@ -553,7 +593,7 @@ impl eframe::App for App {
         self.top_bar(&ctx, &s, vc);
         match self.view {
             View::Fly => self.fly(&ctx, vc),
-            View::Plan => self.plan_panel(&ctx, vc),
+            View::Plan => self.plan_panel(&ctx, &s, vc),
             View::Setup => self.setup_panel(&ctx, &s, vc),
             View::Params => self.params_panel(&ctx, vc),
             View::Settings => self.settings_panel(&ctx, &s, vc),

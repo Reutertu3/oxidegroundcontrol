@@ -38,6 +38,8 @@ pub struct Layers<'a> {
     /// The survey area, as fence polygon vertices, and the lines that the survey will fly.
     pub survey: &'a mut [PlanItem],
     pub survey_lines: &'a [PlanItem],
+    /// The routes of the followers in a formation.
+    pub followers: &'a [Vec<(f64, f64)>],
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -46,6 +48,7 @@ pub enum Layer {
     Fence,
     Rally,
     Survey,
+    Formation,
 }
 
 pub struct VehicleMarker<'a> {
@@ -163,6 +166,7 @@ impl MapView {
                     rally,
                     survey,
                     survey_lines,
+                    followers,
                 } = layers;
                 {
                     let edited: &mut [PlanItem] = match edit {
@@ -207,6 +211,28 @@ impl MapView {
                     .map(|it| to_screen(projector, (it.lat, it.lon)))
                     .collect();
                 painter.add(Shape::line(lines, Stroke::new(1.5, theme::DARK.command)));
+                for (k, path) in followers.iter().enumerate() {
+                    let line: Vec<Pos2> = path.iter().map(|&p| to_screen(projector, p)).collect();
+                    let Some(&start) = line.first() else { continue };
+                    painter.add(Shape::line(
+                        line.clone(),
+                        Stroke::new(3.5, Color32::from_black_alpha(160)),
+                    ));
+                    painter.add(Shape::line(line, Stroke::new(1.5, theme::DARK.text)));
+                    painter.circle(
+                        start,
+                        9.0,
+                        Color32::from_black_alpha(200),
+                        Stroke::new(1.5, theme::DARK.text),
+                    );
+                    painter.text(
+                        start,
+                        Align2::CENTER_CENTER,
+                        format!("F{}", k + 1),
+                        FontId::proportional(theme::TYPE_CAPTION),
+                        theme::DARK.text,
+                    );
+                }
                 draw_mission(painter, projector, mission, grabbed(Layer::Mission));
                 draw_rally(painter, projector, rally, grabbed(Layer::Rally));
                 for v in vehicles {

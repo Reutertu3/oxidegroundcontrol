@@ -4,6 +4,7 @@
 mod calibration;
 mod comms;
 mod firmware;
+mod formation;
 mod joystick;
 mod logs;
 mod manager;

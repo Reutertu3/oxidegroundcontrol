@@ -3,7 +3,8 @@ use mavlink::dialects::ardupilotmega::MavCmd;
 
 use super::map::Layer;
 use super::{Action, App, theme, units};
-use crate::manager::{VehicleCmd, VehicleCtx};
+use crate::formation::Shape;
+use crate::manager::{Command, Shared, VehicleCmd, VehicleCtx};
 use crate::mission::{self, FenceShape, Kind, PlanItem};
 use crate::plan_file;
 use crate::vehicle::Firmware;
@@ -48,7 +49,7 @@ enum Edit {
 impl App {
     pub(super) fn add_plan_item(&mut self, lat: f64, lon: f64, s: &VehicleCtx) {
         match self.plan_layer {
-            Layer::Mission => {}
+            Layer::Mission | Layer::Formation => {}
             Layer::Fence | Layer::Survey => return,
             Layer::Rally => return self.rally.push(mission::rally_point(lat, lon, self.plan_alt)),
         }
@@ -143,7 +144,7 @@ impl App {
         }
     }
 
-    pub(super) fn plan_panel(&mut self, ctx: &egui::Context, s: &VehicleCtx) {
+    pub(super) fn plan_panel(&mut self, ctx: &egui::Context, sh: &Shared, s: &VehicleCtx) {
         let max_height = ctx.content_rect().height() - 120.0;
         let (mut open, mut save) = (false, false);
         theme::card(ctx, "plan", Align2::LEFT_TOP, [theme::EDGE, theme::CONTENT_TOP], |ui| {
@@ -170,6 +171,7 @@ impl App {
                     (Layer::Fence, "Geofence"),
                     (Layer::Rally, "Rally points"),
                     (Layer::Survey, "Survey"),
+                    (Layer::Formation, "Formation"),
                 ] {
                     ui.selectable_value(&mut self.plan_layer, layer, name);
                 }
@@ -194,6 +196,10 @@ impl App {
                             .show(ui, |ui| self.param_table(ui, s, "fence_params", super::setup::FENCE));
                     }
                     (Kind::MAV_MISSION_TYPE_FENCE, &mut self.fence, &s.vehicle_fence, "fence")
+                }
+                Layer::Formation => {
+                    self.formation_panel(ui, sh);
+                    return;
                 }
                 Layer::Survey => {
                     self.survey_panel(ui);
@@ -267,6 +273,148 @@ impl App {
         if save {
             self.save_plan(s);
         }
+    }
+
+    fn formation_panel(&mut self, ui: &mut egui::Ui, sh: &Shared) {
+        ui.label(theme::caption(
+            "Three vehicles fly the route of the mission together. In a curve, the outer vehicle flies faster \
+             and the inner vehicle slower, so that the formation keeps its shape.",
+        ));
+        ui.add_space(theme::SPACE_2);
+        let f = &mut self.formation;
+        let roles = f.shape.roles();
+        let slots = &mut self.formation_vehicles;
+        egui::Grid::new("formation")
+            .num_columns(2)
+            .spacing([theme::SPACE_4, theme::SPACE_2])
+            .show(ui, |ui| {
+                ui.label("Shape");
+                ui.horizontal(|ui| {
+                    for shape in Shape::ALL {
+                        ui.selectable_value(&mut f.shape, shape, shape.name());
+                    }
+                });
+                ui.end_row();
+                ui.label("Spacing");
+                ui.add(units::distance_field(&mut f.spacing_m).range(2.0..=200.0));
+                ui.end_row();
+                ui.label("Speed");
+                ui.add(
+                    egui::DragValue::new(&mut f.speed)
+                        .range(0.5..=30.0)
+                        .speed(0.1)
+                        .suffix(" m/s"),
+                );
+                ui.end_row();
+                ui.label("Maximum speed").on_hover_text(
+                    "No vehicle flies faster. In a tight curve, the formation slows down so that the outer vehicle \
+                     keeps this limit.",
+                );
+                f.max_speed = f.max_speed.max(f.speed);
+                ui.add(
+                    egui::DragValue::new(&mut f.max_speed)
+                        .range(f.speed..=30.0)
+                        .speed(0.1)
+                        .suffix(" m/s"),
+                );
+                ui.end_row();
+                let names = [
+                    "Leader".to_string(),
+                    format!("Follower 1 ({})", roles[0]),
+                    format!("Follower 2 ({})", roles[1]),
+                ];
+                for (k, name) in names.iter().enumerate() {
+                    ui.label(name);
+                    let slot = &mut slots[k];
+                    let shown = slot.map_or("Select".to_string(), |id| format!("Vehicle {id}"));
+                    egui::ComboBox::from_id_salt(("formation_vehicle", k))
+                        .selected_text(shown)
+                        .show_ui(ui, |ui| {
+                            for (id, v) in &sh.vehicles {
+                                if v.vehicle.connected() {
+                                    ui.selectable_value(slot, Some(*id), format!("Vehicle {id}"));
+                                }
+                            }
+                        });
+                    ui.end_row();
+                }
+            });
+        ui.separator();
+
+        let f = match &self.formation_plan {
+            None => return,
+            Some(Err(why)) => {
+                ui.label(
+                    RichText::new(format!("⚠ {why}"))
+                        .color(theme::caution())
+                        .size(theme::TYPE_CAPTION),
+                );
+                return;
+            }
+            Some(Ok(f)) => f,
+        };
+        let ids = self.formation_vehicles;
+        let mut on_vehicles = 0;
+        egui::Grid::new("formation_result")
+            .num_columns(3)
+            .spacing([theme::SPACE_4, theme::SPACE_1])
+            .show(ui, |ui| {
+                for k in 0..3 {
+                    ui.label(if k == 0 { "Leader".to_string() } else { format!("F{k}") });
+                    let (lo, hi) = f.speeds[k];
+                    ui.label(theme::data(format!(
+                        "{} to {}, {} items",
+                        units::speed(lo, false),
+                        units::speed(hi, false),
+                        f.missions[k].len()
+                    )));
+                    let state = match ids[k].and_then(|id| sh.vehicles.get(&id)) {
+                        None => "",
+                        Some(c) if c.mission_busy.is_some() => "sending",
+                        Some(c) if c.vehicle_mission == f.missions[k] => {
+                            on_vehicles += 1;
+                            "✓ on the vehicle"
+                        }
+                        Some(_) => "not uploaded",
+                    };
+                    ui.label(theme::caption(state));
+                    ui.end_row();
+                }
+            });
+        ui.label(theme::caption(format!(
+            "The route takes {:.0} s. The vehicles take off where they are, wait at their start points, fly the \
+             route and land at its end.",
+            f.duration_s
+        )));
+        ui.add_space(theme::SPACE_2);
+
+        let distinct = ids.iter().flatten().collect::<std::collections::BTreeSet<_>>().len() == 3;
+        let idle = ids.iter().flatten().all(|id| {
+            sh.vehicles
+                .get(id)
+                .is_some_and(|c| c.vehicle.connected() && c.mission_busy.is_none())
+        });
+        if !distinct {
+            ui.label(theme::caption("Select three different vehicles."));
+        }
+        let size = egui::vec2(ui.available_width(), theme::COMMAND_HEIGHT);
+        if ui
+            .add_enabled(
+                distinct && idle,
+                theme::primary("Upload to the 3 vehicles").min_size(size),
+            )
+            .clicked()
+        {
+            for (id, m) in ids.iter().zip(&f.missions) {
+                if let Some(id) = id {
+                    let upload = VehicleCmd::Upload(Kind::MAV_MISSION_TYPE_MISSION, m.clone());
+                    self.manager.send(Command::Vehicle(*id, upload));
+                }
+            }
+        }
+        let ready = distinct && idle && on_vehicles == 3;
+        self.action_button(ui, Action::ArmFormation, ready);
+        self.action_button(ui, Action::StartFormation, ready);
     }
 
     fn spline_toggle(&mut self, ui: &mut egui::Ui, s: &VehicleCtx) {

@@ -30,6 +30,10 @@ and a simulated bootloader.
 5. Turn on "Smooth path" in Plan. Fly the mission in ArduCopter SITL: make sure that the vehicle flies the curve
    on the map. Fly it in PX4 SITL: make sure that the upload has one waypoint each 10 m and that the vehicle
    flies the curve without a stop at each waypoint.
+6. Formation (Plan, Formation) with three PX4 SITL vehicles and with three ArduCopter SITL vehicles. Upload, arm
+   and start the formation. Make sure that the vehicles start the route together, that the outer vehicle flies
+   faster in a curve, and measure how far the formation drifts from its shape. The synchronisation is open
+   loop. If the drift is too large, add live speed corrections from the ground station.
 
 ### 1.3 Sensor calibration
 

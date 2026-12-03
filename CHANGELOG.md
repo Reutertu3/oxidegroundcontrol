@@ -4,7 +4,7 @@ All important changes to OxideGroundControl are in this file. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version numbers follow
 [Semantic Versioning](https://semver.org/). The text follows ASD-STE100 (Simplified Technical English).
 
-## [Unreleased]
+## [0.1.6] - 2026-12-03
 
 ### Added
 
@@ -20,6 +20,7 @@ All important changes to OxideGroundControl are in this file. The format follows
 - **Parameters:** Changes wait until "Write N changes". "Discard" and "Undo" remove them. A note tells when the
   vehicle must reboot.
 - **Parameters:** The groups are in two columns. The search also finds names and descriptions of the documentation.
+- **Views:** Escape goes back to the Fly view, when no text field or list is open.
 
 ## [0.1.5] - 2026-12-03
 

@@ -3,6 +3,9 @@ use std::collections::BTreeMap;
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Shape, Stroke, Vec2};
 use walkers::{Map, MapMemory, Projector, Tiles, lat_lon};
 
+/// The map centre while no vehicle sends a position.
+const DEFAULT_POSITION: (f64, f64) = (51.493_689_362_5, 7.420_122_207_9);
+
 use super::{theme, units};
 use crate::manager::Traffic;
 use crate::mission::{self, FenceShape, PlanItem};
@@ -10,7 +13,8 @@ use crate::tiles::{MapTiles, Source};
 use crate::vehicle::Vehicle;
 
 const VEHICLE_ZOOM: f64 = 17.0;
-const WORLD_ZOOM: f64 = 3.0;
+/// The zoom at the default position, before a vehicle sends its position.
+const DEFAULT_ZOOM: f64 = 15.0;
 const GRAB_RADIUS: f32 = 14.0;
 
 pub struct MapView {
@@ -53,7 +57,7 @@ pub struct VehicleMarker<'a> {
 impl MapView {
     pub fn new(ctx: &egui::Context) -> Self {
         let mut memory = MapMemory::default();
-        let _ = memory.set_zoom(WORLD_ZOOM);
+        let _ = memory.set_zoom(DEFAULT_ZOOM);
         Self {
             memory,
             satellite: MapTiles::new(Source::Satellite, ctx),
@@ -129,7 +133,7 @@ impl MapView {
         }
         let dragging = self.dragging;
 
-        let (lat, lon) = position.unwrap_or((0.0, 0.0));
+        let (lat, lon) = position.unwrap_or(DEFAULT_POSITION);
         let tiles = match self.source {
             Source::Satellite => &mut self.satellite,
             Source::Street => &mut self.street,

@@ -12,6 +12,10 @@ All important changes to OxideGroundControl are in this file. The format follows
   GPS_RTCM_DATA, sends the vehicle position as GGA, filters message types and shows the received types. The
   RTCM annunciator in the top bar shows when the corrections stop. The client connects again after a fault and
   stops with the list of mountpoints when the mountpoint is not known.
+- **Fly:** The video and the messages panels have a Hide button. A hidden messages panel still shows the newest
+  message for 20 s. The messages panel keeps all messages of the vehicle in a scroll list.
+- **Simulation:** `sim_vehicle --count N` simulates N vehicles (PX4 and ArduPilot in turn) to test vehicle
+  switching. Each simulated vehicle answers only the messages for its system ID.
 
 ## [0.1.0] - 2026-12-03
 

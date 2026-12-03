@@ -1,12 +1,15 @@
 //! A minimal simulated multicopter for exercising the ground station without SITL.
 //!
-//! cargo run --example sim_vehicle [-- --ardupilot] [--sysid N] [ADDRESS]   (default udpout:127.0.0.1:14550)
+//! cargo run --example sim_vehicle [-- --ardupilot] [--sysid N] [--count N] [ADDRESS]
+//!
+//! The default address is udpout:127.0.0.1:14550. `--count N` simulates N vehicles with the system IDs
+//! from `--sysid` up; they alternate between PX4 and ArduPilot and stand next to each other.
 
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-use mavlink::MavConnection;
 use mavlink::dialects::ardupilotmega::{self as apm, MavCmd, MavMessage, MavParamType};
+use mavlink::{MavConnection, Message};
 
 const HOME: (f64, f64) = (47.397742, 8.545594);
 const HOME_AMSL: f32 = 488.0;
@@ -521,18 +524,35 @@ fn adsb(icao: u32, callsign: &str, angle: f32, radius: f64, above: f32) -> MavMe
 fn main() -> std::io::Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let ardupilot = args.iter().any(|a| a == "--ardupilot");
-    let sysid: u32 = args
-        .iter()
-        .position(|a| a == "--sysid")
-        .and_then(|i| args.get(i + 1)?.parse().ok())
-        .unwrap_or(1);
+    let value = |flag: &str| {
+        args.iter()
+            .position(|a| a == flag)
+            .and_then(|i| args.get(i + 1)?.parse::<u32>().ok())
+    };
+    let first = value("--sysid").unwrap_or(1);
+    let count = value("--count").unwrap_or(1).max(1);
     let address = args
         .iter()
         .enumerate()
-        .find(|(i, a)| !a.starts_with("--") && (*i == 0 || args[i - 1] != "--sysid"))
+        .find(|(i, a)| !a.starts_with("--") && (*i == 0 || !matches!(args[i - 1].as_str(), "--sysid" | "--count")))
         .map(|(_, a)| a.clone())
         .unwrap_or("udpout:127.0.0.1:14550".into());
-    let conn = mavlink::connect::<MavMessage>(&address)?;
+
+    let vehicles: Vec<_> = (0..count)
+        .map(|i| {
+            let address = address.clone();
+            std::thread::spawn(move || run(&address, first + i, ardupilot ^ (i % 2 == 1)))
+        })
+        .collect();
+    for v in vehicles {
+        v.join().unwrap_or(Ok(()))?;
+    }
+    Ok(())
+}
+
+/// One vehicle with its own connection.
+fn run(address: &str, sysid: u32, ardupilot: bool) -> std::io::Result<()> {
+    let conn = mavlink::connect::<MavMessage>(address)?;
     let mut header = mavlink::MavHeader {
         system_id: sysid,
         component_id: 1,
@@ -542,15 +562,20 @@ fn main() -> std::io::Result<()> {
     // Spread extra vehicles out so they do not overlap on the map.
     sim.pos.1 += (sysid as f64 - 1.0) * 0.0008;
     println!(
-        "simulating {} quad on {address}",
+        "simulating {} quad, system {sysid}, on {address}",
         if ardupilot { "ArduPilot" } else { "PX4" }
     );
 
     let start = Instant::now();
     let mut last_hb = Instant::now() - Duration::from_secs(1);
     let mut last_tick = Instant::now();
+    let mut greeted = false;
     loop {
         while let Ok((_, msg)) = conn.try_recv() {
+            // The ground station sends to all vehicles; each one answers only its own messages.
+            if msg.target_system_id().is_some_and(|t| t != 0 && t as u32 != sysid) {
+                continue;
+            }
             for reply in sim.handle(msg) {
                 let _ = conn.send(&header, &reply);
                 header.sequence = header.sequence.wrapping_add(1);
@@ -563,6 +588,11 @@ fn main() -> std::io::Result<()> {
         if last_hb.elapsed() >= Duration::from_secs(1) {
             last_hb = Instant::now();
             out.push(sim.heartbeat());
+            if start.elapsed() > Duration::from_secs(2) && !greeted {
+                greeted = true;
+                let firmware = if ardupilot { "ArduPilot" } else { "PX4" };
+                out.push(sim.text(&format!("System {sysid} ready ({firmware})")));
+            }
             out.extend(sim.cal_script.pop_front());
             out.push(MavMessage::HOME_POSITION(apm::HOME_POSITION_DATA {
                 latitude: (HOME.0 * 1e7) as i32,

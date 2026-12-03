@@ -69,6 +69,8 @@ pub struct Settings {
     pub satellite: bool,
     pub takeoff_alt: f32,
     pub plan_alt: f32,
+    pub video_collapsed: bool,
+    pub messages_collapsed: bool,
     pub ntrip: ntrip::Config,
     /// The NTRIP client ran when the software stopped, so it starts again.
     pub ntrip_on: bool,
@@ -83,6 +85,8 @@ impl Default for Settings {
             satellite: true,
             takeoff_alt: 10.0,
             plan_alt: 30.0,
+            video_collapsed: false,
+            messages_collapsed: false,
             ntrip: ntrip::Config::default(),
             ntrip_on: false,
         }
@@ -105,6 +109,8 @@ pub struct App {
     map: map::MapView,
     video: Video,
     video_expanded: bool,
+    video_collapsed: bool,
+    messages_collapsed: bool,
     plan: Vec<PlanItem>,
     /// (vehicle, mission revision) the plan was last synced from.
     plan_rev: (Option<u8>, u64),
@@ -153,6 +159,8 @@ impl App {
             map,
             video,
             video_expanded: false,
+            video_collapsed: settings.video_collapsed,
+            messages_collapsed: settings.messages_collapsed,
             plan: Vec::new(),
             plan_rev: (None, 0),
             plan_alt: settings.plan_alt,
@@ -420,6 +428,8 @@ impl eframe::App for App {
             satellite: self.map.source == Source::Satellite,
             takeoff_alt: self.takeoff_alt,
             plan_alt: self.plan_alt,
+            video_collapsed: self.video_collapsed,
+            messages_collapsed: self.messages_collapsed,
             ntrip: self.ntrip_config.clone(),
             ntrip_on: self.ntrip.is_some(),
         };

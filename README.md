@@ -61,6 +61,7 @@ On Linux, add your user to the `dialout` group (`uucp` on Arch) for USB devices.
 cargo run --release                                 # USB and UDP 14550 connect automatically
 cargo run --release -- tcpout:127.0.0.1:5760        # more links, for example serial:/dev/ttyACM0:57600
 cargo run --example sim_vehicle                     # a simulated vehicle, for operation without hardware
+cargo run --example sim_vehicle -- --count 3        # three vehicles (PX4 and ArduPilot) to test vehicle switching
 ```
 
 The default build uses GStreamer for video. Install its development packages first, or build with

@@ -5,9 +5,13 @@ use eframe::egui::{self, Align2, Color32, Pos2, RichText, Sense, Shape, Stroke, 
 use super::theme;
 use super::{Action, App};
 use crate::manager::VehicleCtx;
+use crate::vehicle::{Message, Vehicle};
 
+/// How long the newest message stays in a hidden messages card.
 const MESSAGE_TTL: Duration = Duration::from_secs(20);
-const MESSAGES_SHOWN: usize = 6;
+const MESSAGES_WIDTH: f32 = 460.0;
+const MESSAGES_HEIGHT: f32 = 180.0;
+const VIDEO_WIDTH: f32 = 320.0;
 const INSTRUMENT_WIDTH: f32 = 232.0;
 const COMMAND_WIDTH: f32 = 200.0;
 const SKY: Color32 = Color32::from_rgb(40, 110, 190);
@@ -64,56 +68,80 @@ impl App {
             self.action_button(ui, Action::StartMission, connected && !s.vehicle_mission.is_empty());
         });
 
-        let recent: Vec<_> = v
-            .messages
-            .iter()
-            .rev()
-            .filter(|m| m.at.elapsed() < MESSAGE_TTL)
-            .take(MESSAGES_SHOWN)
-            .collect();
-        if !recent.is_empty() {
-            theme::card(
-                ctx,
-                "messages",
-                Align2::LEFT_BOTTOM,
-                [theme::EDGE, -theme::EDGE],
-                |ui| {
-                    ui.set_max_width(460.0);
-                    ui.spacing_mut().item_spacing.y = theme::SPACE_1;
-                    for m in recent.into_iter().rev() {
-                        let fade = 1.0 - (m.at.elapsed().as_secs_f32() / MESSAGE_TTL.as_secs_f32()).powi(3);
-                        let color = theme::severity_color(m.severity).gamma_multiply(fade.max(0.2));
-                        let text = format!("{}{}", theme::severity_prefix(m.severity), m.text);
-                        ui.label(RichText::new(text).color(color));
-                    }
-                },
-            );
-            ctx.request_repaint_after(Duration::from_millis(500));
-        }
-
+        self.messages_card(ctx, v);
         self.video_card(ctx);
+    }
+
+    /// The vehicle messages. Hidden, the card keeps only its title and the newest message for a short time,
+    /// so that a warning is never hidden.
+    fn messages_card(&mut self, ctx: &egui::Context, v: &Vehicle) {
+        if v.messages.is_empty() {
+            return;
+        }
+        let collapsed = &mut self.messages_collapsed;
+        theme::card(
+            ctx,
+            "messages",
+            Align2::LEFT_BOTTOM,
+            [theme::EDGE, -theme::EDGE],
+            |ui| {
+                ui.set_width(MESSAGES_WIDTH);
+                ui.horizontal(|ui| {
+                    ui.label("Messages");
+                    ui.label(theme::caption(v.messages.len().to_string()));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        hide_button(ui, collapsed);
+                    });
+                });
+                if *collapsed {
+                    if let Some(m) = v.messages.back().filter(|m| m.at.elapsed() < MESSAGE_TTL) {
+                        let fade = 1.0 - (m.at.elapsed().as_secs_f32() / MESSAGE_TTL.as_secs_f32()).powi(3);
+                        message_label(ui, m, fade.max(0.2));
+                        ui.ctx().request_repaint_after(Duration::from_millis(500));
+                    }
+                    return;
+                }
+                egui::ScrollArea::vertical()
+                    .max_height(MESSAGES_HEIGHT)
+                    .stick_to_bottom(true)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = theme::SPACE_1;
+                        for m in &v.messages {
+                            message_label(ui, m, 1.0);
+                        }
+                    });
+            },
+        );
     }
 
     fn video_card(&mut self, ctx: &egui::Context) {
         let screen = ctx.content_rect();
-        let width = if self.video_expanded {
+        let width = if self.video_expanded && !self.video_collapsed {
             screen.width() * 0.6
         } else {
-            320.0
+            VIDEO_WIDTH
         };
         let video = &mut self.video;
         let expanded = &mut self.video_expanded;
+        let collapsed = &mut self.video_collapsed;
         theme::card(ctx, "video", Align2::RIGHT_BOTTOM, [-theme::EDGE, -theme::EDGE], |ui| {
             ui.set_width(width);
             ui.horizontal(|ui| {
                 ui.label("Video");
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let label = if *expanded { "Shrink" } else { "Expand" };
-                    if ui.button(label).clicked() {
-                        *expanded = !*expanded;
+                    hide_button(ui, collapsed);
+                    if !*collapsed {
+                        let label = if *expanded { "Shrink" } else { "Expand" };
+                        if ui.button(label).clicked() {
+                            *expanded = !*expanded;
+                        }
                     }
                 });
             });
+            if *collapsed {
+                return;
+            }
             if let Some(texture) = video.texture(ui.ctx()) {
                 let size = texture.size_vec2();
                 let height = width * size.y / size.x.max(1.0);
@@ -137,6 +165,22 @@ impl App {
             }
         });
     }
+}
+
+fn hide_button(ui: &mut egui::Ui, collapsed: &mut bool) {
+    let (label, hint) = if *collapsed {
+        ("Show", "Show the content of this panel")
+    } else {
+        ("Hide", "Keep only the title of this panel")
+    };
+    if ui.button(label).on_hover_text(hint).clicked() {
+        *collapsed = !*collapsed;
+    }
+}
+
+fn message_label(ui: &mut egui::Ui, m: &Message, opacity: f32) {
+    let color = theme::severity_color(m.severity).gamma_multiply(opacity);
+    ui.label(RichText::new(format!("{}{}", theme::severity_prefix(m.severity), m.text)).color(color));
 }
 
 /// Keeps the part of `poly` on the side of the line through `point` that `normal` points to.

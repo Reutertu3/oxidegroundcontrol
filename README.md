@@ -23,9 +23,9 @@
 
 |  |  |
 | --- | --- |
-| **Fly** | Map, attitude, telemetry, flight modes, video. Each vehicle command needs a confirm click. |
-| **Plan** | Click to add mission items, geofence shapes and rally points. Opens and saves QGC `.plan` and Mission Planner `.waypoints` files. |
-| **Setup** | Sensor and radio calibration, flight modes, frame, power, motor test, safety, tuning, gamepad, logs, firmware flashing. |
+| **Fly** | Map, attitude, telemetry, flight modes, video, camera and gimbal. Each vehicle command needs a confirm click. |
+| **Plan** | Click to add mission items, geofence shapes and rally points. Survey areas. Opens and saves QGC `.plan` and Mission Planner `.waypoints` files. |
+| **Setup** | Sensor and radio calibration, flight modes, frame, power, motor test, safety, tuning with live rate graphs, gamepad sticks and buttons, logs, firmware download and flashing. |
 | **Parameters** | Complete download with retry, search, and changes that the vehicle confirms. |
 | **Connections** | USB and SiK/RFD radios connect automatically and reconnect after a fault. Serial, UDP and TCP links. Many vehicles at a time. |
 | **RTK** | NTRIP client with GGA for VRS casters, and a u-blox base station with survey-in or a fixed position. |

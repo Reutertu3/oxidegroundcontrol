@@ -101,6 +101,7 @@ pub struct LinkHandle {
     pub info: Arc<Mutex<LinkInfo>>,
     writer: Arc<Mutex<Option<Writer>>>,
     stop: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl LinkHandle {
@@ -112,10 +113,21 @@ impl LinkHandle {
             info: Arc::default(),
             writer: Arc::default(),
             stop: Arc::default(),
+            thread: None,
         };
+        let mut handle = handle;
         let (info, writer, stop) = (handle.info.clone(), handle.writer.clone(), handle.stop.clone());
-        std::thread::spawn(move || run(kind, info, writer, stop, deliver));
+        handle.thread = Some(std::thread::spawn(move || run(kind, info, writer, stop, deliver)));
         handle
+    }
+
+    /// Closes the link and waits until its thread has closed the port or socket.
+    pub fn close(mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        self.writer.lock().unwrap().take();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
     }
 
     pub fn send(&self, frame: &[u8]) {

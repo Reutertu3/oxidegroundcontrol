@@ -30,6 +30,8 @@ All important changes to OxideGroundControl are in this file. The format follows
 
 ### Fixed
 
+- **Connections:** When the app closes, it closes all links and waits until their serial ports and sockets are
+  closed (at most 2 s). Thus, another program can open the USB port of the vehicle at once.
 - **Vehicles:** A new vehicle with the system ID of a lost vehicle (another firmware, vehicle type or link) got the
   parameters, mission and messages of the lost vehicle, and the app did not download its parameters. Now it gets a
   new entry, and the app forgets the plan, formation and speech state of the lost vehicle.

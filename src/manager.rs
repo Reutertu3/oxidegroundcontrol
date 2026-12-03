@@ -81,6 +81,8 @@ pub enum Command {
     Rtcm(Vec<u8>),
     /// Removes a vehicle and everything known about it.
     Forget(u8),
+    /// Closes all links and ends the manager. The sender is dropped when all ports are closed.
+    Shutdown(Sender<()>),
 }
 
 /// Everything known about one vehicle.
@@ -262,6 +264,13 @@ impl Manager {
         let _ = self.tx.send(Event::Ui(cmd));
     }
 
+    /// Closes all links, so that serial ports are free for other programs. Waits at most `timeout`.
+    pub fn shutdown(&self, timeout: Duration) {
+        let (done, wait) = mpsc::channel();
+        self.send(Command::Shutdown(done));
+        let _ = wait.recv_timeout(timeout);
+    }
+
     /// A sender for other threads.
     pub fn sender(&self) -> CommandSender {
         CommandSender(self.tx.clone())
@@ -344,6 +353,13 @@ impl Worker {
                     if self.links.iter().any(|l| l.id == link) {
                         self.on_mav(link, &header, &msg)
                     }
+                }
+                Ok(Event::Ui(Command::Shutdown(done))) => {
+                    for link in self.links.drain(..) {
+                        link.close();
+                    }
+                    drop(done);
+                    return;
                 }
                 Ok(Event::Ui(cmd)) => self.on_command(cmd),
                 Err(RecvTimeoutError::Timeout) => {}
@@ -485,6 +501,8 @@ impl Worker {
         match cmd {
             Command::AddLink(kind) => self.add_link(kind, false),
             Command::Forget(id) => forget(&mut self.shared.lock().unwrap(), &[id]),
+            // `run` handles it before this.
+            Command::Shutdown(_) => {}
             Command::RemoveLink(id) => {
                 for l in self.links.iter().filter(|l| l.id == id && l.auto) {
                     if let LinkKind::Serial { port, .. } = &l.kind {
@@ -890,6 +908,33 @@ mod tests {
             mavtype: apm::MavType::MAV_TYPE_QUADROTOR,
             ..Default::default()
         })
+    }
+
+    #[test]
+    fn shutdown_frees_the_ports_of_the_links() {
+        let port = std::net::UdpSocket::bind("0.0.0.0:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let manager = Manager::start(
+            egui::Context::default(),
+            LinkSettings {
+                autoconnect_usb: false,
+                udp_listen: false,
+                manual: vec![LinkKind::UdpListen { port }],
+            },
+        );
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while std::net::UdpSocket::bind(("0.0.0.0", port)).is_ok() {
+            assert!(Instant::now() < deadline, "the link did not open its port");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        manager.shutdown(Duration::from_secs(2));
+        assert!(
+            std::net::UdpSocket::bind(("0.0.0.0", port)).is_ok(),
+            "the port is still open"
+        );
     }
 
     #[test]

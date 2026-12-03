@@ -861,6 +861,11 @@ impl eframe::App for App {
         self.notice_card(&ctx);
     }
 
+    /// Closes all links before the app ends, so that the serial ports are free for other programs at once.
+    fn on_exit(&mut self) {
+        self.manager.shutdown(std::time::Duration::from_secs(2));
+    }
+
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         let s = self.manager.shared.lock().unwrap();
         let settings = Settings {

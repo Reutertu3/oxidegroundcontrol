@@ -13,6 +13,8 @@ use serde::{Deserialize, Serialize};
 const MESSAGE_TTL: Duration = Duration::from_secs(20);
 const MESSAGES_WIDTH: f32 = 460.0;
 const MESSAGES_HEIGHT: f32 = 180.0;
+/// The expanded message list takes this part of the window height.
+const MESSAGES_EXPANDED: f32 = 0.6;
 const VIDEO_WIDTH: f32 = 320.0;
 const INSTRUMENT_WIDTH: f32 = 232.0;
 const COMMAND_WIDTH: f32 = 200.0;
@@ -156,18 +158,34 @@ impl App {
             return;
         }
         let collapsed = &mut self.messages_collapsed;
+        let expanded = &mut self.messages_expanded;
+        let screen = ctx.content_rect();
+        let (width, height) = if *expanded {
+            (
+                (screen.width() * 0.5).max(MESSAGES_WIDTH),
+                screen.height() * MESSAGES_EXPANDED,
+            )
+        } else {
+            (MESSAGES_WIDTH, MESSAGES_HEIGHT)
+        };
         theme::card(
             ctx,
             "messages",
             Align2::LEFT_BOTTOM,
             [theme::EDGE, -theme::EDGE],
             |ui| {
-                ui.set_width(MESSAGES_WIDTH);
+                ui.set_width(width);
                 ui.horizontal(|ui| {
                     ui.label("Messages");
                     ui.label(theme::caption(v.messages.len().to_string()));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         hide_button(ui, collapsed);
+                        if !*collapsed {
+                            let label = if *expanded { "Shrink" } else { "Expand" };
+                            if ui.button(label).clicked() {
+                                *expanded = !*expanded;
+                            }
+                        }
                     });
                 });
                 if *collapsed {
@@ -179,8 +197,11 @@ impl App {
                     return;
                 }
                 egui::ScrollArea::vertical()
-                    .max_height(MESSAGES_HEIGHT)
+                    .max_height(height)
+                    // The card is anchored to the bottom edge and would otherwise keep the height of a short list.
+                    .min_scrolled_height(height)
                     .stick_to_bottom(true)
+                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
                         ui.spacing_mut().item_spacing.y = theme::SPACE_1;
@@ -369,9 +390,25 @@ fn hide_button(ui: &mut egui::Ui, collapsed: &mut bool) {
     }
 }
 
+/// A message in the colour of its level. Warnings and errors also get a tinted row and their level word.
 fn message_label(ui: &mut egui::Ui, m: &Message, opacity: f32) {
     let color = theme::severity_color(m.severity).gamma_multiply(opacity);
-    ui.label(RichText::new(format!("{}{}", theme::severity_prefix(m.severity), m.text)).color(color));
+    let Some(word) = theme::severity_word(m.severity) else {
+        ui.label(RichText::new(&m.text).color(color));
+        return;
+    };
+    egui::Frame::new()
+        .fill(color.gamma_multiply(0.15))
+        .corner_radius(theme::RADIUS_CONTROL)
+        .inner_margin(egui::Margin::symmetric(theme::SPACE_2 as i8, theme::SPACE_1 as i8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(
+                RichText::new(format!("{}{word}  {}", theme::severity_prefix(m.severity), m.text))
+                    .color(color)
+                    .strong(),
+            );
+        });
 }
 
 /// Keeps the part of `poly` on the side of the line through `point` that `normal` points to.

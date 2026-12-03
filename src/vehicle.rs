@@ -5,7 +5,7 @@ use mavlink::MavHeader;
 use mavlink::dialects::ardupilotmega::{self as apm, MavMessage};
 
 const TRAIL_MAX: usize = 2000;
-const MESSAGES_MAX: usize = 100;
+const MESSAGES_MAX: usize = 500;
 const LINK_TIMEOUT: Duration = Duration::from_secs(3);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]

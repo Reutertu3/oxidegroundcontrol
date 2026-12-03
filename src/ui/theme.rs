@@ -355,7 +355,20 @@ pub fn severity_color(severity: MavSeverity) -> Color32 {
         | MavSeverity::MAV_SEVERITY_CRITICAL
         | MavSeverity::MAV_SEVERITY_ERROR => warning(),
         MavSeverity::MAV_SEVERITY_WARNING => caution(),
+        MavSeverity::MAV_SEVERITY_DEBUG => muted(),
         _ => text(),
+    }
+}
+
+/// The level word of a message that needs attention, for the message list.
+pub fn severity_word(severity: MavSeverity) -> Option<&'static str> {
+    match severity {
+        MavSeverity::MAV_SEVERITY_EMERGENCY => Some("EMERGENCY"),
+        MavSeverity::MAV_SEVERITY_ALERT => Some("ALERT"),
+        MavSeverity::MAV_SEVERITY_CRITICAL => Some("CRITICAL"),
+        MavSeverity::MAV_SEVERITY_ERROR => Some("ERROR"),
+        MavSeverity::MAV_SEVERITY_WARNING => Some("WARNING"),
+        _ => None,
     }
 }
 

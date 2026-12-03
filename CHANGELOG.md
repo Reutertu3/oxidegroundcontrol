@@ -10,6 +10,10 @@ All important changes to OxideGroundControl are in this file. The format follows
 
 - **Top bar:** A "SIMULATION" chip with a Stop button shows while the simulated vehicles of the app run.
 
+- **Fly:** The message card has "Expand" (half the window width, 60 % of its height) and always shows its scroll
+  bar. Warnings and errors have a tinted row and their level word; debug messages are muted. The list keeps 500
+  messages, not 100.
+
 ### Fixed
 
 - **Settings:** "Stop the simulation" removes the simulated vehicles. Before, they stayed in the list and on the

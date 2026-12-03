@@ -99,7 +99,13 @@ Measured contrast pairs (on the opaque surface value):
 The palette olive (#6B7A4F) and rust (#B34C2A) are too dark for text or thin lines on charcoal, and too light on
 cream. Thus, text and lines use tints. Rust is used as a fill only.
 
-A state never uses colour alone. Annunciators have words. Messages at warning level or higher start with ⚠.
+A state never uses colour alone. Annunciators have words. Messages at warning level or higher start with ⚠ and
+their level word (WARNING, ERROR, CRITICAL) on a row tinted in their colour at 15 %: caution for warnings, warning
+for errors. Debug messages use muted.
+
+The message card is 460 wide with a list 180 high (`MESSAGES_WIDTH`, `MESSAGES_HEIGHT`). "Expand" makes it half
+the window width (at least 460) and the list 60 % of the window height (`MESSAGES_EXPANDED`). The list keeps 500
+messages and always shows its scroll bar.
 
 ## Spacing
 

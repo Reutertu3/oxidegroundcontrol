@@ -187,7 +187,6 @@ pub struct App {
     /// Width of the view tabs, the vehicle state, the readouts and the map controls in the top bar, from the last
     /// frame.
     bar_widths: [f32; 4],
-    sim: settings::Simulation,
     /// The source table of the NTRIP caster, while or after it is fetched.
     mounts: Option<rtk::MountList>,
     /// The GPS tab asked the vehicle for GPS_STATUS.
@@ -293,7 +292,6 @@ impl App {
             fast_rates: false,
             settings_tab: settings::Tab::default(),
             bar_widths: [0.0; 4],
-            sim: settings::Simulation::default(),
             mounts: None,
             gps_status_rate: false,
             setup_edit: None,
@@ -413,35 +411,6 @@ impl App {
         }
     }
 
-    /// Clears everything the app keeps of these vehicles: the plan copied from them, the formation that uses
-    /// them and the active vehicle.
-    fn forget_vehicles(&mut self, ids: &[u8]) {
-        let gone = |id: &Option<u8>| id.is_some_and(|id| ids.contains(&id));
-        if gone(&self.plan_rev.0) {
-            self.plan.clear();
-            self.fence.clear();
-            self.rally.clear();
-            self.plan_rev = (None, 0);
-        }
-        if gone(&self.active) {
-            self.active = None;
-        }
-        for v in &mut self.formation_vehicles {
-            if gone(v) {
-                *v = None;
-            }
-        }
-        if self
-            .formation_flight
-            .as_ref()
-            .is_some_and(|f| f.ids.iter().any(|id| ids.contains(id)))
-        {
-            self.formation_flight = None;
-        }
-        self.formation_uploaded = None;
-        self.formation_plan = None;
-    }
-
     fn bar_rows([views, status, readouts, controls]: [f32; 4], width: f32) -> BarRows {
         let gaps = 3.0 * theme::SPACE_4;
         if views + status + readouts + controls + gaps <= width {
@@ -491,7 +460,6 @@ impl App {
             (true, false) => theme::chip(ui, "DISARMED", theme::engaged()),
         }
         self.formation_chip(ui);
-        self.simulation_chip(ui);
         if v.target.is_some() {
             let modes = v.modes();
             ui.add_enabled_ui(!modes.is_empty(), |ui| {

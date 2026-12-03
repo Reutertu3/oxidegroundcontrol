@@ -24,8 +24,6 @@ const PORT_SCAN_PERIOD: Duration = Duration::from_secs(1);
 /// A port must exist this long before autoconnect opens it, so a booting board can leave its bootloader.
 const PORT_SETTLE: Duration = Duration::from_millis(1500);
 const UDP_DEFAULT_PORT: u16 = 14550;
-/// The simulated vehicles of Settings, Simulation send to this local UDP port.
-pub const SIM_PORT: u16 = 14580;
 const ARDUPILOT_STREAM_HZ: u16 = 4;
 const GCS_SYSTEM_ID: u8 = 255;
 const GCS_COMPONENT_ID: u8 = 190;
@@ -78,10 +76,6 @@ pub enum Command {
     JoystickButtons(Vec<ButtonAction>),
     /// One RTCM3 frame for the GPS of every vehicle.
     Rtcm(Vec<u8>),
-    /// Opens or closes the link to the simulated vehicles. It is not kept in the settings.
-    SimLink(bool),
-    /// Removes these vehicles and everything known about them, for example the simulated vehicles when they stop.
-    Forget(Vec<u8>),
 }
 
 /// Everything known about one vehicle.
@@ -453,20 +447,6 @@ impl Worker {
     fn on_command(&mut self, cmd: Command) {
         match cmd {
             Command::AddLink(kind) => self.add_link(kind, false),
-            Command::Forget(ids) => {
-                let mut s = self.shared.lock().unwrap();
-                s.vehicles.retain(|id, _| !ids.contains(id));
-                if s.joystick_target.is_some_and(|id| ids.contains(&id)) {
-                    s.joystick_target = None;
-                }
-            }
-            Command::SimLink(open) => {
-                let kind = LinkKind::UdpListen { port: SIM_PORT };
-                self.links.retain(|l| l.kind != kind);
-                if open {
-                    self.add_link(kind, true);
-                }
-            }
             Command::RemoveLink(id) => {
                 for l in self.links.iter().filter(|l| l.id == id && l.auto) {
                     if let LinkKind::Serial { port, .. } = &l.kind {
@@ -898,42 +878,5 @@ mod tests {
         targets.sort();
         targets.dedup();
         assert_eq!(targets, vec![1, 2]);
-    }
-
-    #[test]
-    fn stopped_simulation_leaves_no_vehicles() {
-        let manager = Manager::start(
-            egui::Context::default(),
-            LinkSettings {
-                autoconnect_usb: false,
-                udp_listen: false,
-                manual: Vec::new(),
-            },
-        );
-        manager.send(Command::SimLink(true));
-        let sim = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
-        let mut frame = Vec::new();
-        let header = MavHeader {
-            system_id: 9,
-            component_id: 1,
-            sequence: 0,
-        };
-        let hb = heartbeat(apm::MavAutopilot::MAV_AUTOPILOT_PX4);
-        mavlink::write_versioned_msg(&mut frame, MavlinkVersion::V2, header, &hb).unwrap();
-        let send = || sim.send_to(&frame, ("127.0.0.1", SIM_PORT)).map(|_| ());
-
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !manager.shared.lock().unwrap().vehicles.contains_key(&9) {
-            assert!(Instant::now() < deadline, "simulated vehicle not discovered");
-            let _ = send();
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        manager.send(Command::SimLink(false));
-        manager.send(Command::Forget(vec![9]));
-        for _ in 0..6 {
-            let _ = send();
-            std::thread::sleep(Duration::from_millis(50));
-        }
-        assert!(!manager.shared.lock().unwrap().vehicles.contains_key(&9));
     }
 }

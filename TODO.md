@@ -6,8 +6,8 @@ The text follows ASD-STE100 (Simplified Technical English).
 
 ## 1. Tests on real hardware
 
-The tests that follow were not done. The software was examined only with `examples/sim_vehicle.rs`, unit tests
-and a simulated bootloader.
+The tests that follow were not done. The software was examined only with simulated vehicles (now in OxideSim), unit
+tests and a simulated bootloader.
 
 ### 1.1 Links
 
@@ -35,8 +35,7 @@ and a simulated bootloader.
    faster in a curve, and measure how far the formation drifts from its shape. While the formation flies, the
    ground station corrects the speed of the followers 2 times each second (the "FORMATION" chip in the top bar).
    Make sure that the chip shows less than 1 s of lag, also with a strong wind. Click "Stop" on the chip and make
-   sure that the vehicles fly on with their missions. In the simulator, `--speed-error 0.1` makes each follower
-   10 % slower.
+   sure that the vehicles fly on with their missions.
 
 ### 1.3 Sensor calibration
 
@@ -215,5 +214,5 @@ ArduPilot mode needs these Mission Planner functions:
 - All ArduPilot setup pages: servo outputs, compass priority, optional hardware (rangefinder, airspeed, optical
   flow, OSD) and MAVLink signing.
 - Mission items of ArduPilot only (DO_JUMP and the conditional commands), splines, and the auto grid.
-- The ArduPilot SITL simulator started from the application.
+- OxideSim started from the application (refer to the TODO.md of OxideSim).
 

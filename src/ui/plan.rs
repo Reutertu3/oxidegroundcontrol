@@ -52,7 +52,7 @@ const SYNC_INTERVAL: std::time::Duration = std::time::Duration::from_millis(500)
 /// A formation in flight: the ground station keeps the followers on the leader's timetable.
 pub(super) struct FormationFlight {
     formation: formation::Formation,
-    pub(super) ids: [u8; 3],
+    ids: [u8; 3],
     max_speed: f32,
     last: std::time::Instant,
     /// Seconds each follower is behind the leader (negative: ahead), from the last correction.

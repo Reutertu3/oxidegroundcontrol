@@ -30,7 +30,7 @@
 | **Connections** | USB and SiK/RFD radios connect automatically and reconnect after a fault. Serial, UDP and TCP links. Many vehicles at a time. |
 | **RTK** | NTRIP client with a mountpoint list and GGA for VRS casters, a u-blox base station with survey-in or a fixed position, and satellite signal bars. |
 | **Tools** | MAVLink inspector, ADS-B traffic, offline satellite maps. |
-| **Settings** | Bright and dark theme, units, video source, map imagery, autoconnect and flight defaults. Simulated vehicles (Holybro X500 with PX4 or ArduCopter parameters) to use the app without hardware. Spoken announcements (speech-dispatcher or eSpeak NG on Linux, the Windows speech engine, `say` on macOS). |
+| **Settings** | Bright and dark theme, units, video source, map imagery, autoconnect and flight defaults. Spoken announcements (speech-dispatcher or eSpeak NG on Linux, the Windows speech engine, `say` on macOS). |
 
 ## Screenshots
 
@@ -61,9 +61,10 @@ On Linux, add your user to the `dialout` group (`uucp` on Arch) for USB devices.
 ```sh
 cargo run --release                                 # USB and UDP 14550 connect automatically
 cargo run --release -- tcpout:127.0.0.1:5760        # more links, for example serial:/dev/ttyACM0:57600
-cargo run --example sim_vehicle                     # a simulated vehicle, for operation without hardware
-cargo run --example sim_vehicle -- --count 3        # three vehicles (PX4 and ArduPilot) to test vehicle switching
 ```
+
+For operation without hardware, use [OxideSim](https://github.com/Reutertu3/oxidesim). It sends simulated
+vehicles (ArduCopter SITL or protocol-level vehicles) to UDP port 14550.
 
 The default build uses GStreamer for video. Install its development packages first, or build with
 `--no-default-features --features openh264` for the openh264 decoder (RTP/H.264 on UDP port 5600 only).

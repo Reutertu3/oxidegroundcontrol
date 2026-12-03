@@ -15,7 +15,8 @@ The text follows ASD-STE100 (Simplified Technical English).
 - Write all documentation in ASD-STE100 style.
 - Format with `cargo fmt` (120 columns). Keep `cargo clippy --all-targets` free of warnings, also with
   `--no-default-features --features openh264`.
-- Add a test for each protocol or parser change. Use `examples/sim_vehicle.rs` to examine UI changes.
+- Add a test for each protocol or parser change. Use [OxideSim](https://github.com/Reutertu3/oxidesim)
+  (`../OxideSim`) to examine UI changes.
 - Write comments only for intent that the code cannot show.
 - Do not use `unwrap` on data from a vehicle or a file.
 
@@ -24,7 +25,6 @@ The text follows ASD-STE100 (Simplified Technical English).
 ```sh
 cargo test && cargo clippy --all-targets
 cargo test --no-default-features --features openh264    # the video path of the Windows package
-cargo run --example sim_vehicle                      # a simulated vehicle on UDP 14550
 cargo run                                            # the ground station
 ```
 

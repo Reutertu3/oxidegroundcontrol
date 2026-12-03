@@ -53,7 +53,10 @@ impl App {
             Layer::Fence | Layer::Survey => return,
             Layer::Rally => return self.rally.push(mission::rally_point(lat, lon, self.plan_alt)),
         }
-        let first_is_takeoff = self.plan.is_empty() && (s.vehicle.is_copter() || s.vehicle.target.is_none());
+        // A formation route has no takeoff item: each vehicle gets its own.
+        let first_is_takeoff = self.plan.is_empty()
+            && self.plan_layer != Layer::Formation
+            && (s.vehicle.is_copter() || s.vehicle.target.is_none());
         let cmd = if first_is_takeoff {
             MavCmd::MAV_CMD_NAV_TAKEOFF
         } else {
@@ -276,6 +279,10 @@ impl App {
     }
 
     fn formation_panel(&mut self, ui: &mut egui::Ui, sh: &Shared) {
+        ui.horizontal(|ui| {
+            theme::chip(ui, "EXPERIMENTAL", theme::caution());
+            ui.label(theme::caption("Not tested on real vehicles yet. Fly it in SITL first."));
+        });
         ui.label(theme::caption(
             "Three vehicles fly the route of the mission together. In a curve, the outer vehicle flies faster \
              and the inner vehicle slower, so that the formation keeps its shape.",
@@ -294,6 +301,15 @@ impl App {
                         ui.selectable_value(&mut f.shape, shape, shape.name());
                     }
                 });
+                ui.end_row();
+                ui.label("Path");
+                ui.checkbox(&mut f.smooth, "Smooth curve through the waypoints");
+                ui.end_row();
+                ui.label("Curve factor").on_hover_text(
+                    "How round the curves are. 0 gives sharp corners, 1 wide curves. Wide curves let the formation \
+                     keep its shape.",
+                );
+                ui.add_enabled(f.smooth, egui::Slider::new(&mut f.curve, 0.0..=1.0).step_by(0.05));
                 ui.end_row();
                 ui.label("Spacing");
                 ui.add(units::distance_field(&mut f.spacing_m).range(2.0..=200.0));
@@ -360,6 +376,12 @@ impl App {
             }
             Some(Ok(f)) => f,
         };
+        if f.missions[0].is_empty() {
+            ui.label(theme::caption(
+                "Click the map to put down the next waypoint of the route.",
+            ));
+            return;
+        }
         let ids = self.formation_vehicles;
         let mut on_vehicles = 0;
         egui::Grid::new("formation_result")

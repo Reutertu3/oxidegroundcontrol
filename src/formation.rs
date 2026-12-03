@@ -26,18 +26,15 @@ pub enum Shape {
     Line,
     /// The followers behind the leader, to the left and to the right.
     Vee,
-    /// One behind the other.
-    Column,
 }
 
 impl Shape {
-    pub const ALL: [Shape; 3] = [Shape::Line, Shape::Vee, Shape::Column];
+    pub const ALL: [Shape; 2] = [Shape::Line, Shape::Vee];
 
     pub fn name(self) -> &'static str {
         match self {
             Shape::Line => "Line abreast",
             Shape::Vee => "V",
-            Shape::Column => "Column",
         }
     }
 
@@ -46,7 +43,6 @@ impl Shape {
         match self {
             Shape::Line => ["left", "right"],
             Shape::Vee => ["behind left", "behind right"],
-            Shape::Column => ["behind", "last"],
         }
     }
 
@@ -55,7 +51,6 @@ impl Shape {
         match self {
             Shape::Line => [(0.0, 0.0), (0.0, -d), (0.0, d)],
             Shape::Vee => [(0.0, 0.0), (-d, -d), (-d, d)],
-            Shape::Column => [(0.0, 0.0), (-d, 0.0), (-2.0 * d, 0.0)],
         }
     }
 }
@@ -68,6 +63,10 @@ pub struct Settings {
     pub speed: f32,
     /// No vehicle flies faster. In a curve, the formation slows down so that the outer vehicle keeps this limit.
     pub max_speed: f32,
+    /// The formation flies a smooth curve through the waypoints, not straight legs.
+    pub smooth: bool,
+    /// Roundness of the curve: 0 gives sharp corners, 1 a curve through the waypoints like Catmull-Rom.
+    pub curve: f32,
     /// Height of follower 1 and follower 2 above (+) or below (−) the leader.
     pub heights: [f32; 2],
 }
@@ -79,6 +78,8 @@ impl Default for Settings {
             spacing_m: 10.0,
             speed: 5.0,
             max_speed: 8.0,
+            smooth: true,
+            curve: 1.0,
             heights: [0.0; 2],
         }
     }
@@ -96,21 +97,41 @@ pub struct Formation {
     pub duration_s: f32,
 }
 
-/// `starts` are the present positions of the vehicles, if known. They make the start holds equal the transit times.
-pub fn plan(items: &[PlanItem], s: Settings, starts: [Option<(f64, f64)>; 3]) -> Result<Formation, String> {
+/// The route samples of the leader (lat, lon, alt, index of the route point they end on), and the index in
+/// `items` of each route point.
+pub fn leader_path(items: &[PlanItem], s: Settings) -> (Vec<usize>, Vec<mission::PathPoint>) {
     // Index in `items` of each route point, for the messages.
     let index: Vec<usize> = (0..items.len())
         .filter(|&i| {
             matches!(
                 items[i].command,
-                MavCmd::MAV_CMD_NAV_WAYPOINT | MavCmd::MAV_CMD_NAV_SPLINE_WAYPOINT
+                MavCmd::MAV_CMD_NAV_TAKEOFF | MavCmd::MAV_CMD_NAV_WAYPOINT | MavCmd::MAV_CMD_NAV_SPLINE_WAYPOINT
             ) && items[i].has_position()
         })
         .collect();
-    let route: Vec<PlanItem> = index.iter().map(|&i| items[i].clone()).collect();
-    let samples = mission::smooth_path(&route, mission::SPLINE_STEP_M);
-    if samples.len() < 2 {
-        return Err("The formation needs a mission with two or more waypoints.".into());
+    // The formation has its own curve settings; the commands of the mission items do not matter.
+    // Factor 0 is straight legs; sampling them densely only crowds the samples at the corners.
+    let command = if s.smooth && s.curve > 0.0 {
+        MavCmd::MAV_CMD_NAV_SPLINE_WAYPOINT
+    } else {
+        MavCmd::MAV_CMD_NAV_WAYPOINT
+    };
+    let route: Vec<PlanItem> = index
+        .iter()
+        .map(|&i| PlanItem {
+            command,
+            ..items[i].clone()
+        })
+        .collect();
+    let samples = mission::smooth_path(&route, mission::SPLINE_STEP_M, s.curve as f64);
+    (index, samples)
+}
+
+/// `starts` are the present positions of the vehicles, if known. They make the start holds equal the transit times.
+pub fn plan(items: &[PlanItem], s: Settings, starts: [Option<(f64, f64)>; 3]) -> Result<Formation, String> {
+    let (index, samples) = leader_path(items, s);
+    if samples.is_empty() {
+        return Err("Click the map to put down the waypoints of the formation route.".into());
     }
     let (lat0, lon0) = (samples[0].0, samples[0].1);
     let east_per_deg = METRES_PER_DEG * lat0.to_radians().cos().max(0.01);
@@ -156,6 +177,16 @@ pub fn plan(items: &[PlanItem], s: Settings, starts: [Option<(f64, f64)>; 3]) ->
         }
     }
 
+    if n == 1 {
+        // One waypoint: the formation layout only, so that it shows from the first click.
+        return Ok(Formation {
+            missions: Default::default(),
+            paths: pos.map(|p| p.into_iter().map(to_global).collect()),
+            speeds: [(0.0, 0.0); 3],
+            duration_s: 0.0,
+        });
+    }
+
     // Equal time per leg for all vehicles; the slowest leg time of the leader and of the speed limit wins.
     let length = |a: (f64, f64), b: (f64, f64)| (b.0 - a.0).hypot(b.1 - a.1);
     let mut speed = [vec![0.0f32; n], vec![0.0f32; n], vec![0.0f32; n]];
@@ -172,7 +203,7 @@ pub fn plan(items: &[PlanItem], s: Settings, starts: [Option<(f64, f64)>; 3]) ->
             if forward <= 0.0 {
                 return Err(format!(
                     "The turn at waypoint {} is too tight for this formation: a follower would fly backwards. \
-                     Make the turn wider, the spacing smaller, or use \"Smooth path\".",
+                     Make the turn wider, the spacing smaller or the curve factor larger.",
                     index[samples[i].3] + 1
                 ));
             }
@@ -261,22 +292,31 @@ fn change_speed(v: f32) -> PlanItem {
 mod tests {
     use super::*;
 
-    fn route(points: &[(f64, f64)], spline: bool) -> Vec<PlanItem> {
+    fn route(points: &[(f64, f64)]) -> Vec<PlanItem> {
         let (lat, lon) = (51.0f64, 7.0f64);
         let east = METRES_PER_DEG * lat.to_radians().cos();
-        let cmd = if spline {
-            MavCmd::MAV_CMD_NAV_SPLINE_WAYPOINT
-        } else {
-            MavCmd::MAV_CMD_NAV_WAYPOINT
-        };
-        let mut items = vec![PlanItem::new(MavCmd::MAV_CMD_NAV_TAKEOFF, lat, lon, 20.0)];
-        items.extend(
-            points
-                .iter()
-                .map(|&(e, n)| PlanItem::new(cmd, lat + n / METRES_PER_DEG, lon + e / east, 20.0)),
-        );
-        items
+        points
+            .iter()
+            .map(|&(e, n)| {
+                PlanItem::new(
+                    MavCmd::MAV_CMD_NAV_WAYPOINT,
+                    lat + n / METRES_PER_DEG,
+                    lon + e / east,
+                    20.0,
+                )
+            })
+            .collect()
     }
+
+    const STRAIGHT: Settings = Settings {
+        shape: Shape::Line,
+        spacing_m: 10.0,
+        speed: 5.0,
+        max_speed: 8.0,
+        smooth: false,
+        curve: 1.0,
+        heights: [0.0; 2],
+    };
 
     fn speeds_of(m: &[PlanItem]) -> Vec<f32> {
         m.iter()
@@ -287,8 +327,8 @@ mod tests {
 
     #[test]
     fn straight_line_abreast_keeps_one_speed() {
-        let items = route(&[(0.0, 0.0), (0.0, 200.0)], false);
-        let s = Settings::default();
+        let items = route(&[(0.0, 0.0), (0.0, 200.0)]);
+        let s = STRAIGHT;
         let f = plan(&items, s, [None; 3]).unwrap();
         for (k, m) in f.missions.iter().enumerate() {
             assert_eq!(speeds_of(m), vec![5.0], "vehicle {k}");
@@ -303,7 +343,7 @@ mod tests {
     /// A right turn on a curve: the left (outer) follower is faster than the leader, the right one slower.
     #[test]
     fn outer_vehicle_speeds_up_and_inner_slows_down() {
-        let items = route(&[(0.0, 0.0), (0.0, 100.0), (100.0, 200.0), (200.0, 200.0)], true);
+        let items = route(&[(0.0, 0.0), (0.0, 100.0), (100.0, 200.0), (200.0, 200.0)]);
         let s = Settings {
             max_speed: 20.0,
             ..Settings::default()
@@ -323,21 +363,21 @@ mod tests {
     #[test]
     fn a_too_tight_corner_is_refused() {
         // A 170° turn with 10 m legs and 20 m spacing.
-        let items = route(&[(0.0, 0.0), (0.0, 10.0), (2.0, 0.0)], false);
+        let items = route(&[(0.0, 0.0), (0.0, 10.0), (2.0, 0.0)]);
         let s = Settings {
             spacing_m: 20.0,
-            ..Settings::default()
+            ..STRAIGHT
         };
-        assert!(plan(&items, s, [None; 3]).unwrap_err().contains("waypoint 3"));
-        assert!(plan(&route(&[(0.0, 0.0)], false), s, [None; 3]).is_err());
+        assert!(plan(&items, s, [None; 3]).unwrap_err().contains("waypoint 2"));
+        assert!(plan(&[], s, [None; 3]).is_err());
     }
 
     #[test]
     fn followers_keep_their_height_offset() {
-        let items = route(&[(0.0, 0.0), (0.0, 100.0)], false);
+        let items = route(&[(0.0, 0.0), (0.0, 100.0)]);
         let s = Settings {
             heights: [5.0, -3.0],
-            ..Settings::default()
+            ..STRAIGHT
         };
         let f = plan(&items, s, [None; 3]).unwrap();
         let alts = |k: usize| -> Vec<f32> {
@@ -352,20 +392,85 @@ mod tests {
         assert!(alts(2).iter().all(|&a| a == 17.0));
         let low = Settings {
             heights: [0.0, -19.0],
-            ..Settings::default()
+            ..STRAIGHT
         };
         assert!(plan(&items, low, [None; 3]).unwrap_err().starts_with("Follower 2"));
     }
 
     #[test]
     fn start_holds_make_up_for_the_transit() {
-        let items = route(&[(0.0, 0.0), (0.0, 100.0)], false);
-        let s = Settings::default();
-        let leader_start = (items[1].lat, items[1].lon);
-        let far = (items[1].lat - 50.0 / METRES_PER_DEG, items[1].lon);
+        let items = route(&[(0.0, 0.0), (0.0, 100.0)]);
+        let s = STRAIGHT;
+        let leader_start = (items[0].lat, items[0].lon);
+        let far = (items[0].lat - 50.0 / METRES_PER_DEG, items[0].lon);
         let f = plan(&items, s, [Some(leader_start), Some(far), None]).unwrap();
         let hold = |k: usize| f.missions[k][2].params[0];
         // Follower 1 needs about 10 s more to its start point, so the others wait about 10 s longer.
         assert!(hold(0) > hold(1) + 9.0 && hold(1) >= START_HOLD_S - 0.01);
+    }
+
+    /// One waypoint shows the formation layout; a takeoff item is a route point too.
+    #[test]
+    fn one_point_gives_the_layout_and_takeoff_counts() {
+        let mut items = route(&[(0.0, 0.0)]);
+        let f = plan(&items, STRAIGHT, [None; 3]).unwrap();
+        assert!(f.missions.iter().all(|m| m.is_empty()));
+        assert!(f.paths.iter().all(|p| p.len() == 1));
+        items[0].command = MavCmd::MAV_CMD_NAV_TAKEOFF;
+        items.extend(route(&[(0.0, 100.0)]));
+        assert_eq!(plan(&items, STRAIGHT, [None; 3]).unwrap().paths[0].len(), 2);
+    }
+
+    /// Curve factor 0 keeps the corner; 1 cuts it.
+    #[test]
+    fn curve_factor_sets_the_roundness() {
+        let items = route(&[(0.0, 0.0), (0.0, 100.0), (100.0, 100.0)]);
+        let corner = |curve: f32| {
+            let f = plan(
+                &items,
+                Settings {
+                    smooth: true,
+                    curve,
+                    spacing_m: 2.0,
+                    ..STRAIGHT
+                },
+                [None; 3],
+            )
+            .unwrap();
+            // The closest point of the leader route to the corner, in metres.
+            f.paths[0]
+                .iter()
+                .map(|&(lat, lon)| {
+                    let n = (lat - items[1].lat) * METRES_PER_DEG;
+                    let e = (lon - items[1].lon) * METRES_PER_DEG * 51f64.to_radians().cos();
+                    e.hypot(n)
+                })
+                .fold(f64::MAX, f64::min)
+        };
+        assert!(
+            corner(0.0) < 0.01 && corner(1.0) < 0.01,
+            "both pass through the waypoint"
+        );
+        let bulge = |curve: f32| {
+            let f = plan(
+                &items,
+                Settings {
+                    smooth: true,
+                    curve,
+                    spacing_m: 2.0,
+                    ..STRAIGHT
+                },
+                [None; 3],
+            )
+            .unwrap();
+            // Largest distance east of the first leg (x = 0), up to 10 m before the corner.
+            f.paths[0]
+                .iter()
+                .filter(|&&(lat, _)| lat < items[1].lat - 10.0 / METRES_PER_DEG)
+                .map(|&(_, lon)| ((lon - items[0].lon) * METRES_PER_DEG * 51f64.to_radians().cos()).abs())
+                .fold(0.0, f64::max)
+        };
+        assert!(bulge(0.0) < 0.01, "straight legs with factor 0");
+        assert!(bulge(1.0) > bulge(0.5) && bulge(0.5) > 0.1);
     }
 }

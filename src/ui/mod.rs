@@ -557,9 +557,14 @@ impl eframe::App for App {
             let start = |id: Option<u8>| id.and_then(|id| s.vehicles.get(&id)?.vehicle.position);
             formation::plan(&self.plan, self.formation, self.formation_vehicles.map(start))
         });
-        let followers = match &self.formation_plan {
-            Some(Ok(f)) => f.paths[1..].to_vec(),
-            _ => Vec::new(),
+        let formation_paths = match &self.formation_plan {
+            Some(Ok(f)) => f.paths.to_vec(),
+            // A refused route still shows with the curve of the formation.
+            Some(Err(_)) => {
+                let (_, samples) = formation::leader_path(&self.plan, self.formation);
+                vec![samples.into_iter().map(|p| (p.0, p.1)).collect()]
+            }
+            None => Vec::new(),
         };
         let layers = if editing {
             map::Layers {
@@ -568,7 +573,7 @@ impl eframe::App for App {
                 rally: &mut self.rally,
                 survey: if surveying { &mut self.survey_area } else { &mut [] },
                 survey_lines: &survey_lines,
-                followers: &followers,
+                formation: &formation_paths,
             }
         } else {
             let [mission, fence, rally] = &mut fly;
@@ -578,7 +583,7 @@ impl eframe::App for App {
                 rally,
                 survey: &mut [],
                 survey_lines: &[],
-                followers: &[],
+                formation: &[],
             }
         };
         let edit = editing.then_some(self.plan_layer);

@@ -513,7 +513,11 @@ pub const SPLINE_STEP_M: f64 = 10.0;
 /// The points of a curve through the positions of `items`: a uniform Catmull-Rom spline on the legs that end
 /// on a spline waypoint, straight lines elsewhere. Each point is (lat, lon, alt, index of the item it ends on).
 /// ponytail: uniform Catmull-Rom can overshoot where leg lengths differ a lot; use centripetal if that matters.
-pub fn smooth_path(items: &[PlanItem], step_m: f64) -> Vec<(f64, f64, f32, usize)> {
+/// A point of a sampled path: latitude, longitude, altitude and the index of the item it ends on.
+pub type PathPoint = (f64, f64, f32, usize);
+
+/// `curve` scales the tangents at the waypoints: 0 gives sharp corners, 1 a Catmull-Rom curve.
+pub fn smooth_path(items: &[PlanItem], step_m: f64, curve: f64) -> Vec<PathPoint> {
     let at: Vec<usize> = (0..items.len()).filter(|&i| items[i].has_position()).collect();
     let Some(&first) = at.first() else { return Vec::new() };
     let (lat0, lon0) = (items[first].lat, items[first].lon);
@@ -540,11 +544,14 @@ pub fn smooth_path(items: &[PlanItem], step_m: f64) -> Vec<(f64, f64, f32, usize
         for j in 1..=n {
             let t = j as f64 / n as f64;
             let (e, north) = if spline {
+                // Cubic Hermite with Catmull-Rom tangents, scaled by `curve`.
+                let (t2, t3) = (t * t, t * t * t);
                 let c = |x0: f64, x1: f64, x2: f64, x3: f64| {
-                    0.5 * (2.0 * x1
-                        + (x2 - x0) * t
-                        + (2.0 * x0 - 5.0 * x1 + 4.0 * x2 - x3) * t * t
-                        + (3.0 * x1 - x0 - 3.0 * x2 + x3) * t * t * t)
+                    let (m1, m2) = (curve * (x2 - x0) / 2.0, curve * (x3 - x1) / 2.0);
+                    (2.0 * t3 - 3.0 * t2 + 1.0) * x1
+                        + (t3 - 2.0 * t2 + t) * m1
+                        + (3.0 * t2 - 2.0 * t3) * x2
+                        + (t3 - t2) * m2
                 };
                 (c(p0.0, p1.0, p2.0, p3.0), c(p0.1, p1.1, p2.1, p3.1))
             } else {
@@ -559,7 +566,7 @@ pub fn smooth_path(items: &[PlanItem], step_m: f64) -> Vec<(f64, f64, f32, usize
 
 /// For autopilots without spline waypoints (PX4): each spline waypoint becomes the waypoints of its sampled leg.
 pub fn expand_splines(items: &[PlanItem], step_m: f64) -> Vec<PlanItem> {
-    let path = smooth_path(items, step_m);
+    let path = smooth_path(items, step_m, 1.0);
     let mut out = Vec::new();
     for (i, item) in items.iter().enumerate() {
         if item.command != MavCmd::MAV_CMD_NAV_SPLINE_WAYPOINT || !item.has_position() {
@@ -609,7 +616,7 @@ mod tests {
         assert_eq!(items[0].command, MavCmd::MAV_CMD_NAV_TAKEOFF);
         assert_eq!(items[2].command, MavCmd::MAV_CMD_NAV_SPLINE_WAYPOINT);
 
-        let path = smooth_path(&items, 10.0);
+        let path = smooth_path(&items, 10.0, 1.0);
         // Two legs of 100 m in 10 m steps, plus the start.
         assert_eq!(path.len(), 21);
         for i in [1, 2] {

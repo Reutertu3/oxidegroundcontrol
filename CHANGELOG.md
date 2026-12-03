@@ -12,10 +12,12 @@ All important changes to OxideGroundControl are in this file. The format follows
   ArduCopter and ArduSub fly spline waypoints themselves. For PX4, ArduPlane and Rover, the upload sends the
   curve as waypoints 10 m apart.
 
-- **Plan:** Formation tab. Three vehicles fly the mission route together in a line abreast, a V or a column,
-  with a set spacing and a height offset (+ or −) for each follower. All vehicles reach each route sample at the same time, so the outer vehicle in a curve flies
-  faster and the inner vehicle slower. A maximum speed slows the formation in tight curves. Each vehicle gets its
-  own mission with speed changes (works on PX4 and ArduPilot). The method follows Rosewick (2024),
+- **Plan:** Formation tab (experimental). Three vehicles fly the mission route together in a line abreast or a V,
+  with a set spacing and a height offset (+ or −) for each follower. The tab has its own curve settings: a smooth
+  path and a curve factor from sharp corners (0) to wide curves (1). A click on the map in this tab always adds a
+  route waypoint, and the formation shows from the first point. All vehicles reach each route sample at the same
+  time, so the outer vehicle in a curve flies faster and the inner vehicle slower. A maximum speed slows the
+  formation in tight curves. Each vehicle gets its own mission with speed changes (works on PX4 and ArduPilot). The method follows Rosewick (2024),
   "Optimierte Bewegungsplanung und Formationskontrolle für ein Multi-UAV-System".
 
 ### Changed

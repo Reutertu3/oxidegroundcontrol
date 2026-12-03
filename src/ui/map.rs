@@ -38,8 +38,8 @@ pub struct Layers<'a> {
     /// The survey area, as fence polygon vertices, and the lines that the survey will fly.
     pub survey: &'a mut [PlanItem],
     pub survey_lines: &'a [PlanItem],
-    /// The routes of the followers in a formation.
-    pub followers: &'a [Vec<(f64, f64)>],
+    /// The routes of leader and followers in a formation. The leader route replaces the mission line.
+    pub formation: &'a [Vec<(f64, f64)>],
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -166,7 +166,7 @@ impl MapView {
                     rally,
                     survey,
                     survey_lines,
-                    followers,
+                    formation,
                 } = layers;
                 {
                     let edited: &mut [PlanItem] = match edit {
@@ -211,7 +211,7 @@ impl MapView {
                     .map(|it| to_screen(projector, (it.lat, it.lon)))
                     .collect();
                 painter.add(Shape::line(lines, Stroke::new(1.5, theme::DARK.command)));
-                for (k, path) in followers.iter().enumerate() {
+                for (k, path) in formation.iter().enumerate().skip(1) {
                     let line: Vec<Pos2> = path.iter().map(|&p| to_screen(projector, p)).collect();
                     let Some(&start) = line.first() else { continue };
                     painter.add(Shape::line(
@@ -228,12 +228,22 @@ impl MapView {
                     painter.text(
                         start,
                         Align2::CENTER_CENTER,
-                        format!("F{}", k + 1),
+                        format!("F{k}"),
                         FontId::proportional(theme::TYPE_CAPTION),
                         theme::DARK.text,
                     );
                 }
-                draw_mission(painter, projector, mission, grabbed(Layer::Mission));
+                if let Some(leader) = formation.first() {
+                    let line: Vec<Pos2> = leader.iter().map(|&p| to_screen(projector, p)).collect();
+                    route_line(painter, line);
+                }
+                draw_mission(
+                    painter,
+                    projector,
+                    mission,
+                    grabbed(Layer::Mission),
+                    formation.is_empty(),
+                );
                 draw_rally(painter, projector, rally, grabbed(Layer::Rally));
                 for v in vehicles {
                     draw_trail(painter, projector, v.vehicle, v.active);
@@ -363,24 +373,34 @@ fn draw_vehicle(painter: &egui::Painter, at: Pos2, vehicle: &Vehicle, active: bo
     }
 }
 
-fn draw_mission(painter: &egui::Painter, projector: &Projector, mission: &[PlanItem], dragging: Option<usize>) {
+/// A dark edge keeps the rust route readable over bright imagery.
+fn route_line(painter: &egui::Painter, line: Vec<Pos2>) {
+    painter.add(Shape::line(
+        line.clone(),
+        Stroke::new(4.0, Color32::from_black_alpha(160)),
+    ));
+    painter.add(Shape::line(line, Stroke::new(2.0, theme::DARK.command)));
+}
+
+fn draw_mission(
+    painter: &egui::Painter,
+    projector: &Projector,
+    mission: &[PlanItem],
+    dragging: Option<usize>,
+    line: bool,
+) {
     let points: Vec<(usize, Pos2)> = mission
         .iter()
         .enumerate()
         .filter(|(_, it)| it.has_position())
         .map(|(i, it)| (i, to_screen(projector, (it.lat, it.lon))))
         .collect();
-    if points.len() > 1 {
-        let line: Vec<Pos2> = mission::smooth_path(mission, mission::SPLINE_STEP_M / 2.0)
+    if line && points.len() > 1 {
+        let line = mission::smooth_path(mission, mission::SPLINE_STEP_M / 2.0, 1.0)
             .into_iter()
             .map(|(lat, lon, _, _)| to_screen(projector, (lat, lon)))
             .collect();
-        // A dark edge keeps the rust route readable over bright imagery.
-        painter.add(Shape::line(
-            line.clone(),
-            Stroke::new(4.0, Color32::from_black_alpha(160)),
-        ));
-        painter.add(Shape::line(line, Stroke::new(2.0, theme::DARK.command)));
+        route_line(painter, line);
     }
     for &(i, p) in &points {
         let radius = if dragging == Some(i) { 14.0 } else { 11.0 };

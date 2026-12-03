@@ -34,6 +34,7 @@ All important changes to OxideGroundControl are in this file. The format follows
 - **RTK:** Base station on a serial port: a u-blox receiver (M8P or F9P) does a survey-in or uses a fixed position,
   then its RTCM3 goes to every vehicle. The status shows the survey time and accuracy, and the RTCM annunciator
   shows SURVEY-IN until the corrections start. The settings are in Settings and in the Connections window.
+- **RTK:** The NTRIP client can connect with TLS, for casters that need an encrypted connection.
 - **Simulation:** `sim_vehicle --count N` simulates N vehicles (PX4 and ArduPilot in turn) to test vehicle
   switching. Each simulated vehicle answers only the messages for its system ID.
 

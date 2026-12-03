@@ -3465,6 +3465,8 @@ dependencies = [
  "openh264",
  "reqwest",
  "rfd",
+ "rustls",
+ "rustls-platform-verifier",
  "serde",
  "serde_json",
  "serialport",
@@ -4265,6 +4267,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4ac0e747c10d93d873fd4c50b26ef47ad92d1bfb48f6922003bb514070f6e88c"
 dependencies = [
  "aws-lc-rs",
+ "log",
  "once_cell",
  "rustls-pki-types",
  "rustls-webpki",

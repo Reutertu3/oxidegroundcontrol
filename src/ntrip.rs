@@ -29,6 +29,8 @@ pub struct Config {
     pub whitelist: String,
     /// Sends the vehicle position as NMEA GGA, which casters with virtual reference stations need.
     pub send_gga: bool,
+    /// The caster wants TLS (NTRIP over HTTPS, often port 443).
+    pub tls: bool,
 }
 
 impl Default for Config {
@@ -41,6 +43,7 @@ impl Default for Config {
             password: String::new(),
             whitelist: String::new(),
             send_gga: true,
+            tls: false,
         }
     }
 }
@@ -148,16 +151,10 @@ fn session(
     position: &Mutex<Option<(f64, f64, f32)>>,
     ctx: &egui::Context,
 ) -> Result<(), Error> {
-    let address = (config.host.trim(), config.port)
-        .to_socket_addrs()?
-        .next()
-        .ok_or_else(|| Error::Retry("The host name has no address".into()))?;
-    let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(10))?;
-    stream.set_read_timeout(Some(Duration::from_secs(1)))?;
-    stream.set_write_timeout(Some(Duration::from_secs(5)))?;
+    let mut stream = connect(config)?;
     stream.write_all(request(config).as_bytes())?;
 
-    let mut pending = read_header(&mut stream, stop)?;
+    let mut pending = read_header(&mut *stream, stop)?;
     let allowed = config.allowed();
     let mut framer = Framer::default();
     let mut last_gga: Option<Instant> = None;
@@ -210,6 +207,29 @@ fn session(
     Ok(())
 }
 
+trait Stream: Read + Write + Send {}
+impl<T: Read + Write + Send> Stream for T {}
+
+fn connect(config: &Config) -> Result<Box<dyn Stream>, Error> {
+    let host = config.host.trim();
+    let address = (host, config.port)
+        .to_socket_addrs()?
+        .next()
+        .ok_or_else(|| Error::Retry("The host name has no address".into()))?;
+    let tcp = TcpStream::connect_timeout(&address, Duration::from_secs(10))?;
+    tcp.set_read_timeout(Some(Duration::from_secs(1)))?;
+    tcp.set_write_timeout(Some(Duration::from_secs(5)))?;
+    if !config.tls {
+        return Ok(Box::new(tcp));
+    }
+    use rustls_platform_verifier::ConfigVerifierExt;
+    let tls = rustls::ClientConfig::with_platform_verifier().map_err(|e| Error::Stop(format!("TLS: {e}")))?;
+    let name = rustls::pki_types::ServerName::try_from(host.to_string())
+        .map_err(|_| Error::Stop("The host name is not valid for TLS".into()))?;
+    let session = rustls::ClientConnection::new(Arc::new(tls), name).map_err(|e| Error::Stop(format!("TLS: {e}")))?;
+    Ok(Box::new(rustls::StreamOwned::new(session, tcp)))
+}
+
 /// An NTRIP 1.0 request, which all casters accept. NTRIP 2.0 casters answer it without chunked encoding.
 fn request(config: &Config) -> String {
     let auth = if config.user.is_empty() {
@@ -226,7 +246,7 @@ fn request(config: &Config) -> String {
 }
 
 /// Reads the reply up to the start of the data and returns the data received with it.
-fn read_header(stream: &mut TcpStream, stop: &AtomicBool) -> Result<Vec<u8>, Error> {
+fn read_header(stream: &mut dyn Stream, stop: &AtomicBool) -> Result<Vec<u8>, Error> {
     let started = Instant::now();
     let mut reply = Vec::new();
     let mut buf = [0; 1024];
@@ -597,5 +617,24 @@ mod tests {
             "only the whitelisted frame is forwarded"
         );
         assert_eq!(client.status.lock().unwrap().messages.get(&1005), Some(&1));
+    }
+
+    #[test]
+    #[ignore = "needs the network"]
+    fn tls_handshake_and_request() {
+        let config = Config {
+            host: "www.rust-lang.org".into(),
+            port: 443,
+            tls: true,
+            ..Config::default()
+        };
+        let mut stream = connect(&config).unwrap_or_else(|_| panic!("no TLS connection"));
+        stream.write_all(request(&config).as_bytes()).unwrap();
+        // A web server is not a caster; any HTTP reply shows that TLS works.
+        match read_header(&mut *stream, &AtomicBool::new(false)) {
+            Ok(_) => {}
+            Err(Error::Retry(why)) => assert!(why.contains("replied: HTTP/"), "{why}"),
+            Err(Error::Stop(why)) => panic!("{why}"),
+        }
     }
 }

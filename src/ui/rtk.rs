@@ -263,6 +263,11 @@ impl App {
                     ui.checkbox(&mut c.send_gga, "Send the vehicle position (GGA)")
                         .on_hover_text("Casters with virtual reference stations need the position of the vehicle");
                     ui.end_row();
+
+                    ui.label("");
+                    ui.checkbox(&mut c.tls, "Use TLS")
+                        .on_hover_text("For casters that need an encrypted connection");
+                    ui.end_row();
                 });
         });
 

@@ -136,6 +136,7 @@ against a simulated u-blox receiver on a pseudo-terminal only.
    "RTK fixed".
 8. Do step 7 with a u-blox M8P (legacy configuration messages).
 9. Start the F9P base with a fixed position. Make sure that the RTCM output starts at once.
+10. Connect to a caster that needs TLS, with "Use TLS". Make sure that the corrections arrive.
 
 ## 2. Work that is not done
 
@@ -152,7 +153,8 @@ against a simulated u-blox receiver on a pseudo-terminal only.
 - Joystick button assignment. At this time, only the sticks are sent.
 - RTK base station: keep the survey result as the fixed position, and other receivers than u-blox (Septentrio,
   Trimble, Quectel).
-- NTRIP over TLS, and NTRIP 2.0 with chunked transfer encoding.
+- NTRIP 2.0 requests (HTTP/1.1 with chunked transfer encoding). At this time, the client sends NTRIP 1.0, which
+  NTRIP 2.0 casters also accept.
 - RTSP and H.265 video in the Windows package. At this time, it receives only RTP/H.264 on UDP.
 
 ### 2.2 Known limits

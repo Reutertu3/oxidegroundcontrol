@@ -16,18 +16,20 @@
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/fly.jpg" alt="Fly view with telemetry, flight commands and video">
+  <img src="docs/screenshots/fly.jpg" alt="Fly view: an ArduCopter SITL quadcopter armed in Guided mode at 20 m, with attitude, compass, telemetry, flight commands and messages">
 </p>
+
+<p align="center"><sub>Three Holybro X500 in ArduCopter SITL from <a href="https://github.com/Reutertu3/oxidesim">OxideSim</a>. Vehicle 1 hovers at 20 m.</sub></p>
 
 ## Features
 
 |  |  |
 | --- | --- |
-| **Fly** | Map, attitude with roll scale and compass (right-click to change), telemetry, flight modes, video, camera and gimbal. Each vehicle command needs a confirm click. |
+| **Fly** | Satellite or street map, attitude with roll scale and compass (right-click to change), telemetry, flight modes, video, camera and gimbal. Vehicle messages with coloured warnings and errors. Each vehicle command needs a confirm click. |
 | **Plan** | Click to add mission items, geofence shapes and rally points. Drag them to move them. Smooth paths with spline waypoints. Formation flight of three vehicles (experimental). Survey areas. Opens and saves QGC `.plan` and Mission Planner `.waypoints` files. |
 | **Setup** | Sensor and radio calibration, flight modes, frame, power, motor test, output assignment, safety, tuning with live rate graphs, gamepad sticks and buttons, logs, firmware download and flashing. |
 | **Parameters** | Complete download with retry, groups by function or the full list, search, and changes that the vehicle confirms. |
-| **Connections** | USB and SiK/RFD radios connect automatically and reconnect after a fault. Serial, UDP and TCP links. Many vehicles at a time. |
+| **Connections** | USB and SiK/RFD radios connect automatically and reconnect after a fault. Serial, UDP and TCP links. Many vehicles at a time: a vehicle that loses its link stays marked on the map, and the vehicle list shows how long ago. |
 | **RTK** | NTRIP client with a mountpoint list and GGA for VRS casters, a u-blox base station with survey-in or a fixed position, and satellite signal bars. |
 | **Tools** | MAVLink inspector, ADS-B traffic, offline satellite maps. |
 | **Settings** | Bright and dark theme, units, video source, map imagery, autoconnect and flight defaults. Spoken announcements (speech-dispatcher or eSpeak NG on Linux, the Windows speech engine, `say` on macOS). |
@@ -36,11 +38,11 @@
 
 <table>
   <tr>
-    <td><img src="docs/screenshots/sensors.jpg" alt="Sensor calibration"></td>
-    <td><img src="docs/screenshots/params.jpg" alt="Parameter editor"></td>
+    <td><img src="docs/screenshots/sensors.jpg" alt="Setup: sensor calibration"></td>
+    <td><img src="docs/screenshots/params.jpg" alt="Parameters in groups by function"></td>
   </tr>
   <tr>
-    <td><img src="docs/screenshots/links.jpg" alt="Connections window"></td>
+    <td><img src="docs/screenshots/links.jpg" alt="Connections: links, NTRIP and RTK base station"></td>
     <td><img src="docs/screenshots/inspector.jpg" alt="MAVLink inspector"></td>
   </tr>
 </table>

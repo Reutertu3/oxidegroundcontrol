@@ -30,7 +30,7 @@
 | **Connections** | USB and SiK/RFD radios connect automatically and reconnect after a fault. Serial, UDP and TCP links. Many vehicles at a time. |
 | **RTK** | NTRIP client with a mountpoint list and GGA for VRS casters, a u-blox base station with survey-in or a fixed position, and satellite signal bars. |
 | **Tools** | MAVLink inspector, ADS-B traffic, offline satellite maps. |
-| **Settings** | Bright and dark theme, units, video source, map imagery, autoconnect and flight defaults. |
+| **Settings** | Bright and dark theme, units, video source, map imagery, autoconnect and flight defaults. Simulated vehicles (Holybro X500 with PX4 or ArduCopter parameters) to use the app without hardware. |
 
 ## Screenshots
 

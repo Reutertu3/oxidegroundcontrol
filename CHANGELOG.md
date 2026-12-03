@@ -25,12 +25,20 @@ All important changes to OxideGroundControl are in this file. The format follows
   new speed (50 % to 150 % of the planned speed, at most the maximum speed). The "FORMATION" chip in the top bar
   shows the largest lag. "Stop" on the chip stops the corrections. The speed control stops at the end of the route.
 
+- **Settings:** Simulation tab. It starts 1 to 5 simulated vehicles in the app (PX4, ArduPilot or both in turn)
+  with a first system ID. They connect on UDP port 14580. This link is not kept in the settings.
+
 - **Simulator:** `--speed-error E` makes vehicle i fly (1 − i × E) of the commanded speed. The simulated vehicles
   obey speed changes, waypoint hold times and MISSION_CURRENT.
 
 ### Changed
 
 - **Plan:** The plan panel is on the left, below the Plan button.
+
+- **Simulator:** The simulated vehicles are Holybro X500 quadcopters with the default parameters of PX4 (airframe
+  4019) or ArduCopter, with the correct type of each parameter. They stand 5 m apart in a row on a field at
+  51.49335° N, 7.42453° E, facing north, and each vehicle returns to its own start point. The simulator code is
+  in `src/sim.rs`; `examples/sim_vehicle.rs` still starts it alone.
 
 ### Fixed
 

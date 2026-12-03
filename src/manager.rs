@@ -24,6 +24,8 @@ const PORT_SCAN_PERIOD: Duration = Duration::from_secs(1);
 /// A port must exist this long before autoconnect opens it, so a booting board can leave its bootloader.
 const PORT_SETTLE: Duration = Duration::from_millis(1500);
 const UDP_DEFAULT_PORT: u16 = 14550;
+/// The simulated vehicles of Settings, Simulation send to this local UDP port.
+pub const SIM_PORT: u16 = 14580;
 const ARDUPILOT_STREAM_HZ: u16 = 4;
 const GCS_SYSTEM_ID: u8 = 255;
 const GCS_COMPONENT_ID: u8 = 190;
@@ -76,6 +78,8 @@ pub enum Command {
     JoystickButtons(Vec<ButtonAction>),
     /// One RTCM3 frame for the GPS of every vehicle.
     Rtcm(Vec<u8>),
+    /// Opens or closes the link to the simulated vehicles. It is not kept in the settings.
+    SimLink(bool),
 }
 
 /// Everything known about one vehicle.
@@ -440,6 +444,13 @@ impl Worker {
     fn on_command(&mut self, cmd: Command) {
         match cmd {
             Command::AddLink(kind) => self.add_link(kind, false),
+            Command::SimLink(open) => {
+                let kind = LinkKind::UdpListen { port: SIM_PORT };
+                self.links.retain(|l| l.kind != kind);
+                if open {
+                    self.add_link(kind, true);
+                }
+            }
             Command::RemoveLink(id) => {
                 for l in self.links.iter().filter(|l| l.id == id && l.auto) {
                     if let LinkKind::Serial { port, .. } = &l.kind {
@@ -513,7 +524,7 @@ impl Worker {
         // Autoconnected serial links go away with their port, or when autoconnect is switched off.
         self.links.retain(|l| match &l.kind {
             LinkKind::Serial { port, .. } if l.auto => usb && ports.iter().any(|p| &p.name == port),
-            LinkKind::UdpListen { port } if l.auto => udp && *port == UDP_DEFAULT_PORT,
+            LinkKind::UdpListen { port } if l.auto && *port == UDP_DEFAULT_PORT => udp,
             _ => true,
         });
 

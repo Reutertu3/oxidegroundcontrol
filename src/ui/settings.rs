@@ -1,8 +1,11 @@
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use eframe::egui::{self, Align2};
 
 use super::units::{self, Distance, Speed};
 use super::{App, theme};
-use crate::manager::{Command, Shared, VehicleCtx};
+use crate::manager::{Command, SIM_PORT, Shared, VehicleCtx};
 use crate::tiles::Source;
 use crate::video::{self, Video};
 
@@ -22,9 +25,10 @@ pub enum Tab {
     Ntrip,
     Base,
     Gps,
+    Simulation,
 }
 
-const TABS: [(Tab, &str); 8] = [
+const TABS: [(Tab, &str); 9] = [
     (Tab::General, "General"),
     (Tab::Map, "Map"),
     (Tab::Video, "Video"),
@@ -33,7 +37,35 @@ const TABS: [(Tab, &str); 8] = [
     (Tab::Ntrip, "NTRIP"),
     (Tab::Base, "RTK base station"),
     (Tab::Gps, "GPS"),
+    (Tab::Simulation, "Simulation"),
 ];
+
+#[derive(Clone, Copy, PartialEq)]
+enum Autopilot {
+    Px4,
+    ArduPilot,
+    Both,
+}
+
+/// Simulated vehicles that run in the app.
+pub struct Simulation {
+    count: u32,
+    autopilot: Autopilot,
+    first_id: u32,
+    /// Set while the vehicles run; setting the flag stops them.
+    stop: Option<Arc<AtomicBool>>,
+}
+
+impl Default for Simulation {
+    fn default() -> Self {
+        Self {
+            count: 3,
+            autopilot: Autopilot::Px4,
+            first_id: 1,
+            stop: None,
+        }
+    }
+}
 
 impl App {
     pub(super) fn settings_panel(&mut self, ctx: &egui::Context, s: &Shared, vc: &VehicleCtx) {
@@ -159,7 +191,76 @@ impl App {
             Tab::Ntrip => self.ntrip_section(ui),
             Tab::Base => self.base_section(ui),
             Tab::Gps => self.gps_section(ui, &vc.vehicle),
+            Tab::Simulation => self.simulation_section(ui),
         }
+    }
+}
+
+impl App {
+    pub(super) fn start_simulation(&mut self) {
+        let sim = &self.sim;
+        let ardupilot: Vec<bool> = (0..sim.count)
+            .map(|i| match sim.autopilot {
+                Autopilot::Px4 => false,
+                Autopilot::ArduPilot => true,
+                Autopilot::Both => i % 2 == 1,
+            })
+            .collect();
+        let stop = Arc::new(AtomicBool::new(false));
+        crate::sim::start(
+            &format!("udpout:127.0.0.1:{SIM_PORT}"),
+            sim.first_id,
+            &ardupilot,
+            0.0,
+            &stop,
+        );
+        self.sim.stop = Some(stop);
+        self.manager.send(Command::SimLink(true));
+    }
+
+    fn simulation_section(&mut self, ui: &mut egui::Ui) {
+        let running = self.sim.stop.is_some();
+        section(ui, "Simulation", |ui| {
+            let sim = &mut self.sim;
+            ui.label("Vehicles");
+            ui.add_enabled(!running, egui::Slider::new(&mut sim.count, 1..=5));
+            ui.end_row();
+            ui.label("Autopilot");
+            ui.add_enabled_ui(!running, |ui| {
+                ui.horizontal(|ui| {
+                    for (a, name) in [
+                        (Autopilot::Px4, "PX4"),
+                        (Autopilot::ArduPilot, "ArduPilot"),
+                        (Autopilot::Both, "Both in turn"),
+                    ] {
+                        ui.selectable_value(&mut sim.autopilot, a, name);
+                    }
+                });
+            });
+            ui.end_row();
+            ui.label("First system ID");
+            ui.add_enabled(!running, egui::DragValue::new(&mut sim.first_id).range(1..=250));
+            ui.end_row();
+        });
+        let size = egui::vec2(LABEL_WIDTH, theme::COMMAND_HEIGHT);
+        if let Some(stop) = &self.sim.stop {
+            if ui
+                .add(egui::Button::new("Stop the simulation").min_size(size))
+                .clicked()
+            {
+                stop.store(true, Ordering::Relaxed);
+                self.sim.stop = None;
+                self.manager.send(Command::SimLink(false));
+            }
+        } else if ui.add(theme::primary("Start the simulation").min_size(size)).clicked() {
+            self.start_simulation();
+        }
+        ui.add_space(theme::SPACE_2);
+        ui.label(theme::caption(format!(
+            "Simulated Holybro X500 quadcopters with the default parameters of PX4 or ArduCopter. They stand 5 m \
+             apart in a row on the field at 51.49335° N, 7.42453° E, facing north, and connect on UDP port \
+             {SIM_PORT}. The system IDs must not be the same as those of real vehicles."
+        )));
     }
 }
 

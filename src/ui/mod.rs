@@ -178,6 +178,7 @@ pub struct App {
     notice: Option<(String, Instant)>,
     setup_tab: setup::Tab,
     settings_tab: settings::Tab,
+    sim: settings::Simulation,
     /// The source table of the NTRIP caster, while or after it is fetched.
     mounts: Option<rtk::MountList>,
     /// The GPS tab asked the vehicle for GPS_STATUS.
@@ -268,6 +269,7 @@ impl App {
             tuning_axis: 0,
             fast_rates: false,
             settings_tab: settings::Tab::default(),
+            sim: settings::Simulation::default(),
             mounts: None,
             gps_status_rate: false,
             setup_edit: None,

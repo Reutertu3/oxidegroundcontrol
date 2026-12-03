@@ -1,6 +1,7 @@
 //! Design tokens and shared widgets. The values and their roles are documented in DESIGN.md.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use eframe::egui::{
     self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Frame, Margin, RichText, Shadow,
@@ -12,20 +13,90 @@ const fn hex(rgb: u32) -> Color32 {
     Color32::from_rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
 }
 
-// Colour roles.
-pub const SURFACE: Color32 = Color32::from_rgba_premultiplied(39, 39, 32, 235);
-pub const RAISED: Color32 = hex(0x36352D);
-pub const HOVER: Color32 = hex(0x424137);
-pub const PRESSED: Color32 = hex(0x4E4C41);
-pub const HAIRLINE: Color32 = hex(0x3D3C33);
-pub const CONTROL_STROKE: Color32 = hex(0x8C8778);
-pub const TEXT: Color32 = hex(0xF7EDDC);
-pub const MUTED: Color32 = hex(0xB8AE9C);
-pub const COMMAND: Color32 = hex(0xF29C72);
-pub const COMMAND_FILL: Color32 = hex(0xB34C2A);
-pub const ENGAGED: Color32 = hex(0xABBD86);
-pub const CAUTION: Color32 = hex(0xF0B24A);
-pub const WARNING: Color32 = hex(0xFF7370);
+/// The colour roles of one theme. DESIGN.md gives the values and the measured contrast.
+pub struct Palette {
+    pub surface: Color32,
+    pub raised: Color32,
+    pub hover: Color32,
+    pub pressed: Color32,
+    pub hairline: Color32,
+    pub control_stroke: Color32,
+    pub text: Color32,
+    pub muted: Color32,
+    pub command: Color32,
+    pub command_fill: Color32,
+    pub on_command: Color32,
+    pub engaged: Color32,
+    pub caution: Color32,
+    pub warning: Color32,
+    pub field: Color32,
+}
+
+pub const DARK: Palette = Palette {
+    surface: Color32::from_rgba_premultiplied(39, 39, 32, 235),
+    raised: hex(0x36352D),
+    hover: hex(0x424137),
+    pressed: hex(0x4E4C41),
+    hairline: hex(0x3D3C33),
+    control_stroke: hex(0x8C8778),
+    text: hex(0xF7EDDC),
+    muted: hex(0xB8AE9C),
+    command: hex(0xF29C72),
+    command_fill: hex(0xB34C2A),
+    on_command: hex(0xF7EDDC),
+    engaged: hex(0xABBD86),
+    caution: hex(0xF0B24A),
+    warning: hex(0xFF7370),
+    field: hex(0x0B0F13),
+};
+
+pub const LIGHT: Palette = Palette {
+    surface: Color32::from_rgba_premultiplied(227, 218, 203, 235),
+    raised: hex(0xEDE1CA),
+    hover: hex(0xE4D6BC),
+    pressed: hex(0xD9C9AC),
+    hairline: hex(0xDCCFB7),
+    control_stroke: hex(0x7A7465),
+    text: hex(0x2A2A23),
+    muted: hex(0x5C574B),
+    command: hex(0x9A3B1C),
+    command_fill: hex(0xB34C2A),
+    on_command: hex(0xF7EDDC),
+    engaged: hex(0x4E5B33),
+    caution: hex(0x8A5700),
+    warning: hex(0xB0241D),
+    field: hex(0xFFFAF1),
+};
+
+static LIGHT_THEME: AtomicBool = AtomicBool::new(false);
+
+pub fn palette() -> &'static Palette {
+    if LIGHT_THEME.load(Ordering::Relaxed) {
+        &LIGHT
+    } else {
+        &DARK
+    }
+}
+
+macro_rules! roles {
+    ($($role:ident),*) => {
+        $(pub fn $role() -> Color32 {
+            palette().$role
+        })*
+    };
+}
+roles!(
+    surface,
+    hairline,
+    text,
+    muted,
+    command,
+    command_fill,
+    on_command,
+    engaged,
+    caution,
+    warning
+);
 
 // Spacing.
 pub const SPACE_1: f32 = 4.0;
@@ -80,7 +151,6 @@ fn install_fonts(ctx: &egui::Context) {
 
 pub fn install(ctx: &egui::Context) {
     install_fonts(ctx);
-    ctx.set_theme(egui::Theme::Dark);
     ctx.all_styles_mut(|style| {
         style.text_styles = [
             (TextStyle::Small, FontId::proportional(TYPE_CAPTION)),
@@ -103,11 +173,20 @@ pub fn install(ctx: &egui::Context) {
         s.menu_margin = Margin::same(SPACE_2 as i8);
         s.indent = SPACE_4;
         s.scroll = egui::style::ScrollStyle::thin();
+    });
+    set_light(ctx, LIGHT_THEME.load(Ordering::Relaxed));
+}
 
+/// Selects the light or the dark palette for all panels and widgets.
+pub fn set_light(ctx: &egui::Context, light: bool) {
+    LIGHT_THEME.store(light, Ordering::Relaxed);
+    let p = palette();
+    ctx.all_styles_mut(|style| {
+        style.visuals.dark_mode = !light;
         let v = &mut style.visuals;
-        v.panel_fill = SURFACE;
-        v.window_fill = SURFACE;
-        v.window_stroke = Stroke::new(1.0, HAIRLINE);
+        v.panel_fill = p.surface;
+        v.window_fill = p.surface;
+        v.window_stroke = Stroke::new(1.0, p.hairline);
         v.window_corner_radius = CornerRadius::same(RADIUS_PANEL);
         v.menu_corner_radius = CornerRadius::same(RADIUS_PANEL);
         v.window_shadow = panel_shadow();
@@ -117,28 +196,28 @@ pub fn install(ctx: &egui::Context) {
             spread: 0,
             color: Color32::from_black_alpha(100),
         };
-        v.extreme_bg_color = hex(0x0B0F13);
-        v.faint_bg_color = RAISED;
-        v.selection.bg_fill = COMMAND_FILL;
-        v.selection.stroke = Stroke::new(1.0, TEXT);
-        v.hyperlink_color = COMMAND;
-        v.text_cursor.stroke = Stroke::new(2.0, COMMAND);
+        v.extreme_bg_color = p.field;
+        v.faint_bg_color = p.raised;
+        v.selection.bg_fill = p.command_fill;
+        v.selection.stroke = Stroke::new(1.0, p.on_command);
+        v.hyperlink_color = p.command;
+        v.text_cursor.stroke = Stroke::new(2.0, p.command);
 
         let w = &mut v.widgets;
-        w.noninteractive.bg_stroke = Stroke::new(1.0, HAIRLINE);
-        w.noninteractive.fg_stroke = Stroke::new(1.0, TEXT);
+        w.noninteractive.bg_stroke = Stroke::new(1.0, p.hairline);
+        w.noninteractive.fg_stroke = Stroke::new(1.0, p.text);
         w.noninteractive.corner_radius = CornerRadius::same(RADIUS_CONTROL);
         for (state, fill, stroke) in [
-            (&mut w.inactive, RAISED, CONTROL_STROKE),
-            (&mut w.hovered, HOVER, MUTED),
-            (&mut w.active, PRESSED, TEXT),
-            (&mut w.open, HOVER, MUTED),
+            (&mut w.inactive, p.raised, p.control_stroke),
+            (&mut w.hovered, p.hover, p.muted),
+            (&mut w.active, p.pressed, p.text),
+            (&mut w.open, p.hover, p.muted),
         ] {
             state.corner_radius = CornerRadius::same(RADIUS_CONTROL);
             state.weak_bg_fill = fill;
             state.bg_fill = fill;
             state.bg_stroke = Stroke::new(1.0, stroke);
-            state.fg_stroke = Stroke::new(1.0, TEXT);
+            state.fg_stroke = Stroke::new(1.0, p.text);
             state.expansion = 0.0;
         }
     });
@@ -155,8 +234,8 @@ fn panel_shadow() -> Shadow {
 
 pub fn panel() -> Frame {
     Frame::new()
-        .fill(SURFACE)
-        .stroke(Stroke::new(1.0, HAIRLINE))
+        .fill(surface())
+        .stroke(Stroke::new(1.0, hairline()))
         .corner_radius(RADIUS_PANEL)
         .inner_margin(Margin::same(SPACE_4 as i8))
         .shadow(panel_shadow())
@@ -183,7 +262,7 @@ pub fn top_bar(ctx: &egui::Context, add: impl FnOnce(&mut egui::Ui)) {
         .fixed_pos([0.0, 0.0])
         .show(ctx, |ui| {
             Frame::new()
-                .fill(SURFACE)
+                .fill(surface())
                 .inner_margin(Margin::symmetric(SPACE_4 as i8, 0))
                 .show(ui, |ui| {
                     ui.set_width(width - 2.0 * SPACE_4);
@@ -192,7 +271,7 @@ pub fn top_bar(ctx: &egui::Context, add: impl FnOnce(&mut egui::Ui)) {
                 });
             let r = ui.min_rect();
             ui.painter()
-                .hline(r.x_range(), r.bottom() - 0.5, Stroke::new(1.0, HAIRLINE));
+                .hline(r.x_range(), r.bottom() - 0.5, Stroke::new(1.0, hairline()));
         });
 }
 
@@ -201,7 +280,7 @@ pub fn title(ui: &mut egui::Ui, text: &str) {
 }
 
 pub fn caption(text: impl Into<String>) -> RichText {
-    RichText::new(text).size(TYPE_CAPTION).color(MUTED)
+    RichText::new(text).size(TYPE_CAPTION).color(muted())
 }
 
 /// A number or measurement. B612 figures are tabular.
@@ -215,7 +294,7 @@ pub fn big(text: impl Into<String>) -> RichText {
 }
 
 pub fn primary(text: &str) -> egui::Button<'_> {
-    egui::Button::new(RichText::new(text).color(TEXT)).fill(COMMAND_FILL)
+    egui::Button::new(RichText::new(text).color(on_command())).fill(command_fill())
 }
 
 /// A state annunciator: coloured text in a frame of the same colour, sized to its text.
@@ -254,9 +333,9 @@ pub fn severity_color(severity: MavSeverity) -> Color32 {
         MavSeverity::MAV_SEVERITY_EMERGENCY
         | MavSeverity::MAV_SEVERITY_ALERT
         | MavSeverity::MAV_SEVERITY_CRITICAL
-        | MavSeverity::MAV_SEVERITY_ERROR => WARNING,
-        MavSeverity::MAV_SEVERITY_WARNING => CAUTION,
-        _ => TEXT,
+        | MavSeverity::MAV_SEVERITY_ERROR => warning(),
+        MavSeverity::MAV_SEVERITY_WARNING => caution(),
+        _ => text(),
     }
 }
 
@@ -272,5 +351,5 @@ pub fn severity_prefix(severity: MavSeverity) -> &'static str {
 pub fn bar(progress: f32) -> egui::ProgressBar {
     egui::ProgressBar::new(progress)
         .corner_radius(RADIUS_CONTROL)
-        .fill(COMMAND_FILL)
+        .fill(command_fill())
 }

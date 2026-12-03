@@ -30,6 +30,7 @@
 | **Connections** | USB and SiK/RFD radios connect automatically and reconnect after a fault. Serial, UDP and TCP links. Many vehicles at a time. |
 | **RTK** | NTRIP client: RTCM3 corrections from a caster go to every vehicle, with GGA position for VRS casters. |
 | **Tools** | MAVLink inspector, ADS-B traffic, offline satellite maps. |
+| **Settings** | Bright and dark theme, units, video source, map imagery, autoconnect and flight defaults. |
 
 ## Screenshots
 

@@ -160,7 +160,7 @@ impl App {
                             .spacing([theme::SPACE_2, theme::SPACE_2])
                             .show(ui, |ui| {
                                 for (i, item) in self.plan.iter_mut().enumerate() {
-                                    ui.label(theme::data(format!("{:>2}", i + 1)).color(theme::COMMAND));
+                                    ui.label(theme::data(format!("{:>2}", i + 1)).color(theme::command()));
                                     egui::ComboBox::from_id_salt(("kind", i))
                                         .selected_text(kind_name(item.command))
                                         .width(112.0)
@@ -227,7 +227,7 @@ impl App {
                 if unsynced {
                     ui.label(
                         RichText::new("⚠ The plan is different from the mission on the vehicle. Upload it to fly it.")
-                            .color(theme::CAUTION)
+                            .color(theme::caution())
                             .size(theme::TYPE_CAPTION),
                     );
                 }

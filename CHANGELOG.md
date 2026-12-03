@@ -14,6 +14,9 @@ All important changes to OxideGroundControl are in this file. The format follows
   stops with the list of mountpoints when the mountpoint is not known.
 - **Fly:** The video and the messages panels have a Hide button. A hidden messages panel still shows the newest
   message for 20 s. The messages panel keeps all messages of the vehicle in a scroll list.
+- **Settings:** Application settings view: bright and dark theme, units for distance and speed, map imagery and
+  offline maps, video source, autoconnect, takeoff and mission altitudes, and RTK corrections. The settings stay
+  after a restart. A `--video` source on the command line is used for that run only.
 - **Simulation:** `sim_vehicle --count N` simulates N vehicles (PX4 and ArduPilot in turn) to test vehicle
   switching. Each simulated vehicle answers only the messages for its system ID.
 

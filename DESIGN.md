@@ -25,7 +25,7 @@ Updated: 2026-12-03
 
 | Platform | File | Naming |
 | --- | --- | --- |
-| egui (Linux, Windows) | `src/ui/theme.rs` | `COMMAND`, `SPACE_4`, `RADIUS_PANEL`, `TYPE_BODY` |
+| egui (Linux, Windows) | `src/ui/theme.rs` | `command()`, `SPACE_4`, `RADIUS_PANEL`, `TYPE_BODY` |
 
 Units are egui points. One point is one pixel at 100 % scale.
 
@@ -53,39 +53,51 @@ Captions use sentence case. Only state annunciators use capitals.
 
 ## Colour
 
-| Role | Token | Value | Usage |
-| --- | --- | --- | --- |
-| surface | `SURFACE` | #2A2A23 (charcoal) at 92 % | Panels, top bar, windows |
-| raised | `RAISED` | #36352D | Controls at rest |
-| hover | `HOVER` | #424137 | Controls under the pointer |
-| pressed | `PRESSED` | #4E4C41 | Controls while pressed |
-| hairline | `HAIRLINE` | #3D3C33 | Panel frames and separators (decorative) |
-| control stroke | `CONTROL_STROKE` | #8C8778 | Outline that identifies a control |
-| text | `TEXT` | #F7EDDC (cream) | Main text and current values |
-| muted | `MUTED` | #B8AE9C | Captions, secondary text |
-| command | `COMMAND` | #F29C72 (rust, light tint) | Route, selection outline, pilot-commanded values |
-| command fill | `COMMAND_FILL` | #B34C2A (rust) | Selected view, selected item, primary button |
-| engaged | `ENGAGED` | #ABBD86 (olive, light tint) | Normal or engaged state |
-| caution | `CAUTION` | #F0B24A (amber) | Caution, confirm step of a vehicle command |
-| warning | `WARNING` | #FF7370 | Warning, failure. Not from the palette: red must stay different from rust. |
+There are two themes: dark (the default) and bright. The user selects the theme in Settings. The code reads the
+roles from `theme::palette()`, or with the accessor of the role (`theme::text()`). The light values come from the
+same palette: cream surfaces, charcoal text, and dark tints of rust, olive and amber.
+
+| Role | Accessor | Dark | Bright | Usage |
+| --- | --- | --- | --- | --- |
+| surface | `surface()` | #2A2A23 (charcoal) at 92 % | #F7EDDC (cream) at 92 % | Panels, top bar, windows |
+| raised | `raised` | #36352D | #EDE1CA | Controls at rest |
+| hover | `hover` | #424137 | #E4D6BC | Controls under the pointer |
+| pressed | `pressed` | #4E4C41 | #D9C9AC | Controls while pressed |
+| hairline | `hairline()` | #3D3C33 | #DCCFB7 | Panel frames and separators (decorative) |
+| control stroke | `control_stroke` | #8C8778 | #7A7465 | Outline that identifies a control |
+| text | `text()` | #F7EDDC (cream) | #2A2A23 (charcoal) | Main text and current values |
+| muted | `muted()` | #B8AE9C | #5C574B | Captions, secondary text |
+| command | `command()` | #F29C72 (rust, light tint) | #9A3B1C (rust, dark tint) | Route, selection outline, pilot-commanded values |
+| command fill | `command_fill()` | #B34C2A (rust) | #B34C2A (rust) | Selected view, selected item, primary button |
+| on command | `on_command()` | #F7EDDC | #F7EDDC | Text on the command fill |
+| engaged | `engaged()` | #ABBD86 (olive, light tint) | #4E5B33 (olive, dark tint) | Normal or engaged state |
+| caution | `caution()` | #F0B24A (amber) | #8A5700 (amber, dark tint) | Caution |
+| warning | `warning()` | #FF7370 | #B0241D | Warning, failure. Not from the palette: red must stay different from rust. |
+| field | `field` | #0B0F13 | #FFFAF1 | Text fields, empty video |
+
+The confirm step of a vehicle command uses the dark caution value (#F0B24A) with black text in both themes. The
+map overlays use the dark palette in both themes (refer to TODO.md, section 2.2).
 
 Measured contrast pairs (on the opaque surface value):
 
-| Pair | Ratio | Requirement |
-| --- | --- | --- |
-| text / surface | 12.5 | 4.5 |
-| muted / surface | 6.6 | 4.5 |
-| muted / raised | 5.6 | 4.5 |
-| text / command fill | 4.54 | 4.5 |
-| command / surface | 6.7 | 4.5 |
-| engaged / surface | 7.1 | 4.5 |
-| warning / surface | 5.5 | 4.5 |
-| black / caution | 11.2 | 4.5 |
-| control stroke / surface | 4.0 | 3 (non-text) |
-| chip text / chip fill (lowest: warning) | 4.7 | 4.5 |
+| Pair | Dark | Bright | Requirement |
+| --- | --- | --- | --- |
+| text / surface | 12.5 | 12.5 | 4.5 |
+| muted / surface | 6.6 | 6.2 | 4.5 |
+| muted / raised | 5.6 | 5.6 | 4.5 |
+| muted / field | 8.8 | 6.9 | 4.5 |
+| on command / command fill | 4.54 | 4.54 | 4.5 |
+| command / surface | 6.7 | 6.0 | 4.5 |
+| engaged / surface | 7.1 | 6.3 | 4.5 |
+| caution / surface | 7.7 | 5.3 | 4.5 |
+| warning / surface | 5.5 | 5.8 | 4.5 |
+| black / confirm amber | 11.2 | 11.2 | 4.5 |
+| control stroke / surface | 4.0 | 4.0 | 3 (non-text) |
+| control stroke / raised | 3.4 | 3.6 | 3 (non-text) |
+| chip text / chip fill (lowest) | 4.7 (warning) | 4.6 (caution) | 4.5 |
 
-The palette olive (#6B7A4F) and rust (#B34C2A) are too dark for text or thin lines on charcoal. Thus, text and lines
-use the light tints. Rust is used as a fill only.
+The palette olive (#6B7A4F) and rust (#B34C2A) are too dark for text or thin lines on charcoal, and too light on
+cream. Thus, text and lines use tints. Rust is used as a fill only.
 
 A state never uses colour alone. Annunciators have words. Messages at warning level or higher start with ⚠.
 
@@ -118,16 +130,16 @@ No pill shapes. Inner radius is never larger than the outer radius.
 
 ## Borders and depth
 
-- Panels: 1 pt `HAIRLINE` frame and one shadow (offset 0, 6; blur 20; black at 40 %).
-- Controls: 1 pt `CONTROL_STROKE` frame. There is no shadow on a control.
+- Panels: 1 pt hairline frame and one shadow (offset 0, 6; blur 20; black at 40 %).
+- Controls: 1 pt control stroke frame. There is no shadow on a control.
 - No glow and no highlight lines.
 
 ## Components
 
 | Component | Height | Padding | Notes |
 | --- | --- | --- | --- |
-| Button | 28 | 12 × 4 | `RAISED` fill. Primary: `COMMAND_FILL`. |
-| Vehicle command button | 32 | 12 × 4 | Full panel width. Second click inside 4 s confirms (`CAUTION` fill). |
+| Button | 28 | 12 × 4 | Raised fill. Primary: command fill. |
+| Vehicle command button | 32 | 12 × 4 | Full panel width. Second click inside 4 s confirms (confirm amber fill). |
 | Field, combo box | 28 | 8 × 4 | |
 | Chip / annunciator (`CHIP_HEIGHT`) | 22 | 8 × 0, text centred | Colour at 10 % fill, 1 pt frame in the same colour |
 | Progress bar | 8 | — | `RADIUS_CONTROL` |
@@ -138,7 +150,7 @@ No pill shapes. Inner radius is never larger than the outer radius.
 - Fly: instruments on the left, vehicle commands on the right, messages at the bottom left, video at the bottom
   right.
 - Plan: mission panel on the right (380 wide).
-- Setup and Parameters: one centred panel, maximum 900 wide. The map behind it is dimmed.
+- Setup, Parameters and Settings: one centred panel, maximum 900 wide. The map behind it is dimmed.
 - The minimum window is 1024 × 640.
 
 ## Motion

@@ -2,6 +2,12 @@
 pub const DEFAULT_SOURCE: &str = "udpsrc port=5600 caps=application/x-rtp,media=video,clock-rate=90000,encoding-name=H264 ! rtph264depay ! decodebin";
 
 #[cfg(feature = "video")]
+pub const SOURCE_HELP: &str =
+    "A gst-launch description that gives raw video, for example rtspsrc location=rtsp://host/stream ! decodebin";
+#[cfg(not(feature = "video"))]
+pub const SOURCE_HELP: &str = "This build receives RTP/H.264 on UDP only. Only port=N of the source is used.";
+
+#[cfg(feature = "video")]
 mod imp {
     use std::sync::{Arc, Mutex};
 
@@ -110,7 +116,9 @@ mod imp {
 #[cfg(all(feature = "openh264", not(feature = "video")))]
 mod imp {
     use std::net::UdpSocket;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex, mpsc};
+    use std::time::Duration;
 
     use eframe::egui;
     use openh264::decoder::Decoder;
@@ -120,10 +128,34 @@ mod imp {
 
     type Shared = Arc<Mutex<(Option<egui::ColorImage>, Option<String>)>>;
 
+    /// How often the receiver looks for a stop request.
+    const POLL: Duration = Duration::from_millis(200);
+
+    /// A receiver of the previous source can hold the port for one more poll.
+    fn bind(port: u16) -> std::io::Result<UdpSocket> {
+        let mut tries = 0;
+        loop {
+            match UdpSocket::bind(("0.0.0.0", port)) {
+                Err(e) if e.kind() == std::io::ErrorKind::AddrInUse && tries < 5 => {
+                    tries += 1;
+                    std::thread::sleep(POLL);
+                }
+                result => return result,
+            }
+        }
+    }
+
     pub struct Video {
         shared: Shared,
+        stop: Arc<AtomicBool>,
         texture: Option<egui::TextureHandle>,
         pub error: Option<String>,
+    }
+
+    impl Drop for Video {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::Relaxed);
+        }
     }
 
     impl Video {
@@ -136,21 +168,37 @@ mod imp {
             let shared = Shared::default();
             let (tx, rx) = mpsc::channel();
 
+            let stop = Arc::new(AtomicBool::new(false));
+
             let s = shared.clone();
             let c = ctx.clone();
+            let halt = stop.clone();
             std::thread::spawn(move || {
                 // A separate receiver keeps the socket drained while a picture decodes.
-                let result = UdpSocket::bind(("0.0.0.0", port)).and_then(|socket| {
+                let result = bind(port).and_then(|socket| {
+                    socket.set_read_timeout(Some(POLL))?;
                     let mut rtp = H264Depacketizer::default();
                     let mut buf = vec![0; 65536];
-                    loop {
-                        let n = socket.recv(&mut buf)?;
+                    while !halt.load(Ordering::Relaxed) {
+                        let n = match socket.recv(&mut buf) {
+                            Ok(n) => n,
+                            Err(e)
+                                if matches!(
+                                    e.kind(),
+                                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                                ) =>
+                            {
+                                continue;
+                            }
+                            Err(e) => return Err(e),
+                        };
                         if let Some(unit) = rtp.push(&buf[..n])
                             && tx.send(unit).is_err()
                         {
                             return Ok(());
                         }
                     }
+                    Ok(())
                 });
                 if let Err(e) = result {
                     s.lock().unwrap().1 = Some(format!("UDP port {port}: {e}"));
@@ -179,6 +227,7 @@ mod imp {
 
             Self {
                 shared,
+                stop,
                 texture: None,
                 error: None,
             }

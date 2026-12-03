@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Shape, Stroke, Vec2};
 use walkers::{Map, MapMemory, Projector, Tiles, lat_lon};
 
-use super::theme;
+use super::{theme, units};
 use crate::manager::Traffic;
 use crate::mission::PlanItem;
 use crate::tiles::{MapTiles, Source};
@@ -139,13 +139,18 @@ impl MapView {
                 }
                 if let Some(home) = active.and_then(|v| v.home) {
                     let p = to_screen(projector, home);
-                    painter.circle(p, 10.0, Color32::from_black_alpha(190), Stroke::new(2.0, theme::TEXT));
+                    painter.circle(
+                        p,
+                        10.0,
+                        Color32::from_black_alpha(190),
+                        Stroke::new(2.0, theme::DARK.text),
+                    );
                     painter.text(
                         p,
                         Align2::CENTER_CENTER,
                         "H",
                         FontId::proportional(theme::TYPE_CAPTION),
-                        theme::TEXT,
+                        theme::DARK.text,
                     );
                 }
                 for t in traffic.values() {
@@ -163,7 +168,7 @@ impl MapView {
                     Align2::CENTER_BOTTOM,
                     attribution,
                     FontId::proportional(theme::TYPE_CAPTION),
-                    theme::MUTED,
+                    theme::DARK.muted,
                 );
 
                 if editable && dragging.is_none() && response.clicked() {
@@ -193,11 +198,11 @@ fn draw_traffic(painter: &egui::Painter, at: Pos2, t: &Traffic, own: Option<&Veh
             let de = (t.lon - lon) * 111_320.0 * lat.to_radians().cos();
             let dz = t.alt_m - v.alt_amsl_m;
             let close = (dn * dn + de * de).sqrt() < ADVISORY_M.0 && dz.abs() < ADVISORY_M.1;
-            (close, format!("{} {:+.0} m", t.callsign, dz))
+            (close, format!("{} {}", t.callsign, units::distance(dz, 0, true)))
         }
-        None => (false, format!("{} {:.0} m", t.callsign, t.alt_m)),
+        None => (false, format!("{} {}", t.callsign, units::distance(t.alt_m, 0, false))),
     };
-    let color = if close { theme::CAUTION } else { theme::TEXT };
+    let color = if close { theme::DARK.caution } else { theme::DARK.text };
     let r = 7.0;
     let diamond = vec![
         at + Vec2::new(0.0, -r),
@@ -221,7 +226,7 @@ fn draw_traffic(painter: &egui::Painter, at: Pos2, t: &Traffic, own: Option<&Veh
 
 fn draw_trail(painter: &egui::Painter, projector: &Projector, vehicle: &Vehicle, active: bool) {
     let points: Vec<Pos2> = vehicle.trail.iter().map(|p| to_screen(projector, *p)).collect();
-    let color = if active { theme::TEXT } else { theme::MUTED };
+    let color = if active { theme::DARK.text } else { theme::DARK.muted };
     if points.len() > 1 {
         painter.add(Shape::line(points, Stroke::new(2.0, color.gamma_multiply(0.5))));
     }
@@ -229,9 +234,9 @@ fn draw_trail(painter: &egui::Painter, projector: &Projector, vehicle: &Vehicle,
 
 fn draw_vehicle(painter: &egui::Painter, at: Pos2, vehicle: &Vehicle, active: bool, label: Option<u8>) {
     let color = match (vehicle.connected(), active) {
-        (false, _) => theme::WARNING,
-        (true, true) => theme::TEXT,
-        (true, false) => theme::MUTED,
+        (false, _) => theme::DARK.warning,
+        (true, true) => theme::DARK.text,
+        (true, false) => theme::DARK.muted,
     };
     let rot = egui::emath::Rot2::from_angle(vehicle.heading_deg.to_radians());
     let shape = [
@@ -276,7 +281,7 @@ fn draw_mission(
             line.clone(),
             Stroke::new(4.0, Color32::from_black_alpha(160)),
         ));
-        painter.add(Shape::line(line, Stroke::new(2.0, theme::COMMAND)));
+        painter.add(Shape::line(line, Stroke::new(2.0, theme::DARK.command)));
     }
     for &(i, p) in &points {
         let radius = if dragging == Some(i) { 14.0 } else { 11.0 };
@@ -284,14 +289,14 @@ fn draw_mission(
             p,
             radius,
             Color32::from_black_alpha(200),
-            Stroke::new(2.0, theme::COMMAND),
+            Stroke::new(2.0, theme::DARK.command),
         );
         painter.text(
             p,
             Align2::CENTER_CENTER,
             (i + 1).to_string(),
             FontId::proportional(theme::TYPE_CAPTION),
-            theme::TEXT,
+            theme::DARK.text,
         );
     }
     points

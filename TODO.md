@@ -131,7 +131,8 @@ The client was tested against a local test caster and the simulated vehicle only
 - Joystick button assignment. At this time, only the sticks are sent.
 - RTK GPS base station on a serial port (survey-in, fixed position). The NTRIP client is done.
 - NTRIP over TLS, and NTRIP 2.0 with chunked transfer encoding.
-- Unit settings (metric and imperial).
+- Units for the input fields. At this time, the units setting changes the shown values only. Altitude fields stay
+  in metres.
 - RTSP and H.265 video in the Windows package. At this time, it receives only RTP/H.264 on UDP.
 
 ### 2.2 Known limits
@@ -141,4 +142,24 @@ The client was tested against a local test caster and the simulated vehicle only
 - The ArduPilot compass calibration saves the values automatically. There is no step for the user to accept or
   reject the result.
 - The mode switch position on PX4 uses the ArduPilot PWM limits (refer to 1.4 step 3).
+- The map overlays (vehicle, route, traffic labels) use the dark palette in both themes. They have black outlines
+  for contrast on the map imagery.
 - egui cannot blur the background. The panels use transparency and a highlight to look like glass.
+
+## 3. Future work
+
+### 3.1 PX4 mode and ArduPilot mode
+
+OxideGroundControl must replace ArduPilot's Mission Planner for ArduPilot users. Thus, add a dedicated mode for
+each autopilot. The mode selects the setup pages, the parameter groups, the flight modes and the mission items of
+that autopilot. QGroundControl is the reference for PX4 mode. Mission Planner is the reference for ArduPilot mode.
+
+ArduPilot mode needs these Mission Planner functions:
+
+- Full parameter list with the ArduPilot parameter documentation, and compare and load of `.param` files.
+- DataFlash log download, graphs and analysis.
+- All ArduPilot setup pages: servo outputs, compass priority, optional hardware (rangefinder, airspeed, optical
+  flow, OSD) and MAVLink signing.
+- Mission items of ArduPilot only (DO_JUMP and the conditional commands), splines, and the auto grid.
+- The ArduPilot SITL simulator started from the application.
+

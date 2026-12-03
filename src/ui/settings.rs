@@ -1,0 +1,152 @@
+use eframe::egui::{self, Align2};
+
+use super::units::{self, Distance, Speed};
+use super::{App, theme};
+use crate::manager::{Command, Shared};
+use crate::tiles::Source;
+use crate::video::{self, Video};
+
+const PANEL_WIDTH: f32 = 900.0;
+const LABEL_WIDTH: f32 = 200.0;
+const FIELD_WIDTH: f32 = 480.0;
+
+impl App {
+    pub(super) fn settings_panel(&mut self, ctx: &egui::Context, s: &Shared) {
+        let screen = ctx.content_rect();
+        let size = egui::vec2(
+            (screen.width() - 2.0 * (theme::EDGE + theme::SPACE_4)).min(PANEL_WIDTH),
+            screen.height() - theme::CONTENT_TOP - theme::EDGE - 2.0 * theme::SPACE_4,
+        );
+        theme::card(ctx, "settings", Align2::CENTER_TOP, [0.0, theme::CONTENT_TOP], |ui| {
+            ui.set_width(size.x);
+            ui.set_height(size.y);
+            theme::title(ui, "Application settings");
+            ui.separator();
+            egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                section(ui, "General", |ui| {
+                    ui.label("Theme");
+                    ui.horizontal(|ui| {
+                        for (light, name) in [(false, "Dark"), (true, "Bright")] {
+                            if ui.selectable_label(self.light == light, name).clicked() && self.light != light {
+                                self.light = light;
+                                theme::set_light(ctx, light);
+                            }
+                        }
+                    });
+                    ui.end_row();
+                    ui.label("Distance and altitude");
+                    let mut changed = combo(ui, "distance", &mut self.distance, &Distance::ALL, |d| d.name());
+                    ui.end_row();
+                    ui.label("Speed");
+                    changed |= combo(ui, "speed", &mut self.speed, &Speed::ALL, |s| s.name());
+                    ui.end_row();
+                    if changed {
+                        units::set(self.distance, self.speed);
+                    }
+                });
+
+                section(ui, "Map", |ui| {
+                    ui.label("Imagery");
+                    ui.horizontal(|ui| {
+                        ui.selectable_value(&mut self.map.source, Source::Satellite, "Satellite");
+                        ui.selectable_value(&mut self.map.source, Source::Street, "Street map");
+                    });
+                    ui.end_row();
+                    ui.label("Offline maps");
+                    if ui.button("Download or delete…").clicked() {
+                        self.show_offline = true;
+                    }
+                    ui.end_row();
+                });
+
+                section(ui, "Video", |ui| {
+                    ui.label("Source");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.video_source)
+                            .font(egui::TextStyle::Monospace)
+                            .desired_width(FIELD_WIDTH),
+                    );
+                    ui.end_row();
+                    ui.label("");
+                    ui.horizontal(|ui| {
+                        if ui.button("Apply").clicked() {
+                            self.video = Video::start(&self.video_source, ctx.clone());
+                        }
+                        if ui.button("Default").clicked() {
+                            self.video_source = video::DEFAULT_SOURCE.into();
+                        }
+                    });
+                    ui.end_row();
+                    ui.label("");
+                    ui.label(theme::caption(video::SOURCE_HELP));
+                    ui.end_row();
+                });
+
+                section(ui, "Connections", |ui| {
+                    let (mut usb, mut udp) = (s.autoconnect_usb, s.udp_listen);
+                    ui.label("Autoconnect");
+                    ui.vertical(|ui| {
+                        let a = ui.checkbox(&mut usb, "USB flight controllers and radios");
+                        let b = ui.checkbox(&mut udp, "UDP port 14550");
+                        if a.changed() || b.changed() {
+                            self.manager.send(Command::SetAutoconnect { usb, udp });
+                        }
+                    });
+                    ui.end_row();
+                    ui.label("Links");
+                    if ui.button("Connections…").clicked() {
+                        self.show_links = true;
+                    }
+                    ui.end_row();
+                });
+
+                section(ui, "Fly and Plan", |ui| {
+                    ui.label("Takeoff altitude");
+                    ui.add(altitude(&mut self.takeoff_alt, 500.0));
+                    ui.end_row();
+                    ui.label("Altitude of new mission items");
+                    ui.add(altitude(&mut self.plan_alt, 1000.0));
+                    ui.end_row();
+                });
+
+                self.ntrip_section(ui);
+            });
+        });
+    }
+}
+
+fn section(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui)) {
+    ui.add_space(theme::SPACE_2);
+    ui.label(egui::RichText::new(title).heading());
+    ui.add_space(theme::SPACE_1);
+    egui::Grid::new(title)
+        .num_columns(2)
+        .min_col_width(LABEL_WIDTH)
+        .spacing([theme::SPACE_4, theme::SPACE_2])
+        .show(ui, add);
+    ui.add_space(theme::SPACE_4);
+}
+
+fn combo<T: Copy + PartialEq>(
+    ui: &mut egui::Ui,
+    id: &str,
+    value: &mut T,
+    all: &[T],
+    name: impl Fn(T) -> &'static str,
+) -> bool {
+    let before = *value;
+    egui::ComboBox::from_id_salt(id)
+        .selected_text(name(*value))
+        .width(160.0)
+        .show_ui(ui, |ui| {
+            for v in all {
+                ui.selectable_value(value, *v, name(*v));
+            }
+        });
+    *value != before
+}
+
+/// Altitudes are stored and sent in metres.
+fn altitude(value: &mut f32, max: f32) -> egui::DragValue<'_> {
+    egui::DragValue::new(value).range(1.0..=max).speed(0.5).suffix(" m")
+}

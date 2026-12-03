@@ -7,8 +7,10 @@ mod offline;
 mod params;
 mod plan;
 mod rtk;
+mod settings;
 mod setup;
 mod theme;
+mod units;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -33,6 +35,7 @@ enum View {
     Plan,
     Setup,
     Params,
+    Settings,
 }
 
 /// Actions that move the vehicle need a second click to confirm.
@@ -74,6 +77,11 @@ pub struct Settings {
     pub ntrip: ntrip::Config,
     /// The NTRIP client ran when the software stopped, so it starts again.
     pub ntrip_on: bool,
+    pub light: bool,
+    pub distance: units::Distance,
+    pub speed: units::Speed,
+    /// Empty: the default source.
+    pub video_source: String,
 }
 
 impl Default for Settings {
@@ -89,6 +97,10 @@ impl Default for Settings {
             messages_collapsed: false,
             ntrip: ntrip::Config::default(),
             ntrip_on: false,
+            light: false,
+            distance: units::Distance::Metres,
+            speed: units::Speed::MetresPerSecond,
+            video_source: String::new(),
         }
     }
 }
@@ -141,11 +153,24 @@ pub struct App {
     inspect_sel: Option<(u8, u8, &'static str)>,
     ntrip_config: ntrip::Config,
     ntrip: Option<Ntrip>,
+    light: bool,
+    distance: units::Distance,
+    speed: units::Speed,
+    video_source: String,
+    /// The source came from the command line, so it is not saved.
+    video_source_from_args: bool,
 }
 
 impl App {
-    pub fn new(ctx: &egui::Context, manager: Manager, video: Video, settings: &Settings) -> Self {
+    pub fn new(ctx: &egui::Context, manager: Manager, video_arg: Option<String>, settings: &Settings) -> Self {
         theme::install(ctx);
+        theme::set_light(ctx, settings.light);
+        units::set(settings.distance, settings.speed);
+        let video_source_from_args = video_arg.is_some();
+        let video_source = video_arg
+            .or_else(|| Some(settings.video_source.clone()).filter(|s| !s.trim().is_empty()))
+            .unwrap_or_else(|| crate::video::DEFAULT_SOURCE.into());
+        let video = Video::start(&video_source, ctx.clone());
         let mut map = map::MapView::new(ctx);
         map.source = if settings.satellite {
             Source::Satellite
@@ -188,6 +213,11 @@ impl App {
             inspect_sel: None,
             ntrip_config: settings.ntrip.clone(),
             ntrip: None,
+            light: settings.light,
+            distance: settings.distance,
+            speed: settings.speed,
+            video_source,
+            video_source_from_args,
         };
         if settings.ntrip_on {
             app.start_ntrip(ctx);
@@ -215,6 +245,7 @@ impl App {
                 (View::Plan, "Plan"),
                 (View::Setup, "Setup"),
                 (View::Params, "Parameters"),
+                (View::Settings, "Settings"),
             ] {
                 ui.selectable_value(&mut self.view, view, label);
             }
@@ -235,10 +266,10 @@ impl App {
                     });
             }
             match (v.connected(), v.armed) {
-                (false, _) if v.target.is_some() => theme::chip(ui, "LINK LOST", theme::WARNING),
-                (false, _) => theme::chip(ui, "NO VEHICLE", theme::MUTED),
-                (true, true) => theme::chip(ui, "ARMED", theme::CAUTION),
-                (true, false) => theme::chip(ui, "DISARMED", theme::ENGAGED),
+                (false, _) if v.target.is_some() => theme::chip(ui, "LINK LOST", theme::warning()),
+                (false, _) => theme::chip(ui, "NO VEHICLE", theme::muted()),
+                (true, true) => theme::chip(ui, "ARMED", theme::caution()),
+                (true, false) => theme::chip(ui, "DISARMED", theme::engaged()),
             }
             if v.target.is_some() {
                 let modes = v.modes();
@@ -260,16 +291,16 @@ impl App {
                 ui.separator();
                 ui.spacing_mut().item_spacing.x = theme::SPACE_4;
                 let gps_color = if v.gps_fix as u8 >= 3 {
-                    theme::TEXT
+                    theme::text()
                 } else {
-                    theme::CAUTION
+                    theme::caution()
                 };
                 theme::readout(ui, "GPS", theme::data(v.gps_name()).color(gps_color));
                 theme::readout(ui, "Satellites", theme::data(v.satellites.to_string()));
                 let bat_color = match v.battery_pct {
-                    Some(p) if p < 20 => theme::WARNING,
-                    Some(p) if p < 35 => theme::CAUTION,
-                    _ => theme::TEXT,
+                    Some(p) if p < 20 => theme::warning(),
+                    Some(p) if p < 35 => theme::caution(),
+                    _ => theme::text(),
                 };
                 let pct = v.battery_pct.map_or("—".into(), |p| format!("{p} %"));
                 theme::readout(ui, "Battery", theme::data(pct).color(bat_color));
@@ -314,7 +345,7 @@ impl App {
         let size = egui::vec2(ui.available_width(), theme::COMMAND_HEIGHT);
         let button = if armed {
             let text = RichText::new(format!("Confirm {}", action.label())).color(egui::Color32::BLACK);
-            egui::Button::new(text).fill(theme::CAUTION)
+            egui::Button::new(text).fill(theme::DARK.caution)
         } else {
             egui::Button::new(action.label())
         };
@@ -395,7 +426,7 @@ impl eframe::App for App {
         if let Some((lat, lon)) = self.map.show(ui, &markers, &s.traffic, mission, editing) {
             self.add_plan_item(lat, lon, vc);
         }
-        if matches!(self.view, View::Params | View::Setup) {
+        if matches!(self.view, View::Params | View::Setup | View::Settings) {
             ui.painter()
                 .rect_filled(ui.max_rect(), 0, egui::Color32::from_black_alpha(110));
         }
@@ -406,6 +437,7 @@ impl eframe::App for App {
             View::Plan => self.plan_panel(&ctx, vc),
             View::Setup => self.setup_panel(&ctx, &s, vc),
             View::Params => self.params_panel(&ctx, vc),
+            View::Settings => self.settings_panel(&ctx, &s),
         }
         if self.show_links {
             self.links_window(&ctx, &s);
@@ -432,6 +464,14 @@ impl eframe::App for App {
             messages_collapsed: self.messages_collapsed,
             ntrip: self.ntrip_config.clone(),
             ntrip_on: self.ntrip.is_some(),
+            light: self.light,
+            distance: self.distance,
+            speed: self.speed,
+            video_source: if self.video_source_from_args || self.video_source == crate::video::DEFAULT_SOURCE {
+                String::new()
+            } else {
+                self.video_source.clone()
+            },
         };
         if let Ok(json) = serde_json::to_string(&settings) {
             storage.set_string(SETTINGS_KEY, json);

@@ -25,9 +25,9 @@ impl App {
         let s = n.status.lock().unwrap();
         let fresh = s.last_rx.is_some_and(|t| t.elapsed() < STALE);
         let (text, color) = match &s.state {
-            State::Connected if fresh => ("RTCM", theme::ENGAGED),
-            State::Stopped(_) => ("RTCM FAILED", theme::WARNING),
-            _ => ("RTCM LOST", theme::CAUTION),
+            State::Connected if fresh => ("RTCM", theme::engaged()),
+            State::Stopped(_) => ("RTCM FAILED", theme::warning()),
+            _ => ("RTCM LOST", theme::caution()),
         };
         theme::chip(ui, text, color);
         ui.ctx().request_repaint_after(Duration::from_secs(1));
@@ -103,18 +103,18 @@ impl App {
                 let s = n.status.lock().unwrap();
                 let fresh = s.last_rx.is_some_and(|t| t.elapsed() < STALE);
                 let (state, color) = match &s.state {
-                    State::Connecting => ("Connecting", theme::MUTED),
-                    State::Connected if fresh => ("Receiving", theme::ENGAGED),
-                    State::Connected => ("Connected, no data", theme::CAUTION),
-                    State::Retrying(_) => ("Retrying", theme::WARNING),
-                    State::Stopped(_) => ("Stopped", theme::WARNING),
+                    State::Connecting => ("Connecting", theme::muted()),
+                    State::Connected if fresh => ("Receiving", theme::engaged()),
+                    State::Connected => ("Connected, no data", theme::caution()),
+                    State::Retrying(_) => ("Retrying", theme::warning()),
+                    State::Stopped(_) => ("Stopped", theme::warning()),
                 };
                 theme::chip(ui, state, color);
                 let total: u32 = s.messages.values().sum();
                 ui.label(
                     theme::data(format!("{} kB  {total} messages", s.bytes / 1024))
                         .size(theme::TYPE_CAPTION)
-                        .color(theme::MUTED),
+                        .color(theme::muted()),
                 );
             }
         });
@@ -125,7 +125,7 @@ impl App {
             ui.label(
                 RichText::new(format!("⚠ {why}"))
                     .size(theme::TYPE_CAPTION)
-                    .color(theme::WARNING),
+                    .color(theme::warning()),
             );
         }
         if !s.messages.is_empty() {
@@ -133,7 +133,7 @@ impl App {
             ui.label(
                 theme::data(types.join("   "))
                     .size(theme::TYPE_CAPTION)
-                    .color(theme::MUTED),
+                    .color(theme::muted()),
             );
         }
         if s.dropped > 0 {

@@ -2,8 +2,8 @@ use std::time::Duration;
 
 use eframe::egui::{self, Align2, Color32, Pos2, RichText, Sense, Shape, Stroke, Vec2};
 
-use super::theme;
 use super::{Action, App};
+use super::{theme, units};
 use crate::manager::VehicleCtx;
 use crate::vehicle::{Message, Vehicle};
 
@@ -31,10 +31,10 @@ impl App {
                 .min_col_width((INSTRUMENT_WIDTH - theme::SPACE_4) / 2.0)
                 .spacing([theme::SPACE_4, theme::SPACE_3])
                 .show(ui, |ui| {
-                    theme::readout(ui, "Altitude", theme::big(format!("{:.1} m", v.alt_rel_m)));
-                    theme::readout(ui, "Ground speed", theme::big(format!("{:.1} m/s", v.ground_speed)));
+                    theme::readout(ui, "Altitude", theme::big(units::distance(v.alt_rel_m, 1, false)));
+                    theme::readout(ui, "Ground speed", theme::big(units::speed(v.ground_speed, false)));
                     ui.end_row();
-                    theme::readout(ui, "Climb", theme::big(format!("{:+.1} m/s", v.climb_rate)));
+                    theme::readout(ui, "Climb", theme::big(units::speed(v.climb_rate, true)));
                     theme::readout(ui, "Heading", theme::big(format!("{:03.0}°", v.heading_deg)));
                     ui.end_row();
                 });
@@ -152,15 +152,15 @@ impl App {
                 );
             } else {
                 let (rect, _) = ui.allocate_exact_size(Vec2::new(width, width * 9.0 / 16.0), Sense::hover());
-                ui.painter()
-                    .rect_filled(rect, theme::RADIUS_CONTROL, egui::Color32::from_black_alpha(120));
+                let fill = ui.visuals().extreme_bg_color;
+                ui.painter().rect_filled(rect, theme::RADIUS_CONTROL, fill);
                 let text = video.error.as_deref().unwrap_or("No video on UDP 5600");
                 ui.painter().text(
                     rect.center(),
                     Align2::CENTER_CENTER,
                     text,
                     egui::FontId::proportional(theme::TYPE_CAPTION),
-                    theme::MUTED,
+                    theme::muted(),
                 );
             }
         });
@@ -245,7 +245,7 @@ fn attitude_indicator(ui: &mut egui::Ui, roll_deg: f32, pitch_deg: f32, size: Ve
     painter.rect_stroke(
         rect,
         theme::RADIUS_CONTROL,
-        Stroke::new(1.0, theme::HAIRLINE),
+        Stroke::new(1.0, theme::hairline()),
         egui::StrokeKind::Inside,
     );
 }

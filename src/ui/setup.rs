@@ -438,7 +438,7 @@ impl App {
         let running = s.calibration.as_ref().is_some_and(|c| c.running());
         let idle = !running && !s.vehicle.armed;
         if s.vehicle.armed {
-            ui.label(RichText::new("⚠ Disarm the vehicle to calibrate.").color(theme::CAUTION));
+            ui.label(RichText::new("⚠ Disarm the vehicle to calibrate.").color(theme::caution()));
         }
         egui::Grid::new("sensors").num_columns(3).spacing(GRID).show(ui, |ui| {
             for sensor in Sensor::ALL {
@@ -457,9 +457,9 @@ impl App {
         ui.add_space(theme::SPACE_2);
         theme::title(ui, c.sensor.name());
         let (status, color) = match &c.state {
-            CalState::Running => ("In progress".to_string(), theme::COMMAND),
-            CalState::Done => ("Done".to_string(), theme::ENGAGED),
-            CalState::Failed(why) => (why.clone(), theme::WARNING),
+            CalState::Running => ("In progress".to_string(), theme::command()),
+            CalState::Done => ("Done".to_string(), theme::engaged()),
+            CalState::Failed(why) => (why.clone(), theme::warning()),
         };
         theme::chip(ui, &status, color);
         ui.add(theme::bar(c.progress as f32 / 100.0).show_percentage());
@@ -468,9 +468,9 @@ impl App {
             ui.horizontal_wrapped(|ui| {
                 for (i, ((name, _), done)) in SIDES.iter().zip(sides).enumerate() {
                     let color = match (done, c.current_side == Some(i)) {
-                        (_, true) => theme::COMMAND,
-                        (true, _) => theme::ENGAGED,
-                        _ => theme::MUTED,
+                        (_, true) => theme::command(),
+                        (true, _) => theme::engaged(),
+                        _ => theme::muted(),
                     };
                     theme::chip(ui, name, color);
                 }
@@ -489,7 +489,7 @@ impl App {
     fn radio_tab(&mut self, ui: &mut egui::Ui, s: &VehicleCtx) {
         let rc = &s.vehicle.rc;
         if rc.is_empty() {
-            ui.label(RichText::new("⚠ No RC input. Switch on the transmitter.").color(theme::CAUTION));
+            ui.label(RichText::new("⚠ No RC input. Switch on the transmitter.").color(theme::caution()));
             return;
         }
         if let Some(cal) = &mut self.rc_cal {
@@ -510,7 +510,7 @@ impl App {
                     let bar = theme::bar(frac.clamp(0.0, 1.0))
                         .desired_width(320.0)
                         .desired_height(10.0)
-                        .fill(theme::MUTED);
+                        .fill(theme::muted());
                     ui.add(bar);
                     let range = match &self.rc_cal {
                         Some(c) if c.max[i] >= c.min[i] => format!("  {}–{}", c.min[i], c.max[i]),
@@ -623,7 +623,7 @@ impl App {
                             }
                         });
                     if active == Some(slot) {
-                        theme::chip(ui, "Selected by the switch", theme::ENGAGED);
+                        theme::chip(ui, "Selected by the switch", theme::engaged());
                     }
                 });
                 ui.end_row();
@@ -706,7 +706,7 @@ impl App {
                         img.data.len() / 1024,
                         img.description
                     ))
-                    .color(theme::MUTED),
+                    .color(theme::muted()),
                 );
             }
         });
@@ -740,14 +740,18 @@ impl App {
         let (text, color, frac): (String, Color32, f32) = match &stage {
             Stage::Searching => (
                 "Waiting for the bootloader. Plug in the board now.".into(),
-                theme::COMMAND,
+                theme::command(),
                 0.0,
             ),
-            Stage::Erasing => ("Erasing… do not unplug".into(), theme::CAUTION, 0.0),
-            Stage::Programming(f) => ("Programming… do not unplug".into(), theme::CAUTION, *f),
-            Stage::Verifying => ("Verifying".into(), theme::CAUTION, 1.0),
-            Stage::Done => ("Firmware flashed. The board is restarting.".into(), theme::ENGAGED, 1.0),
-            Stage::Failed(why) => (why.clone(), theme::WARNING, 0.0),
+            Stage::Erasing => ("Erasing… do not unplug".into(), theme::caution(), 0.0),
+            Stage::Programming(f) => ("Programming… do not unplug".into(), theme::caution(), *f),
+            Stage::Verifying => ("Verifying".into(), theme::caution(), 1.0),
+            Stage::Done => (
+                "Firmware flashed. The board is restarting.".into(),
+                theme::engaged(),
+                1.0,
+            ),
+            Stage::Failed(why) => (why.clone(), theme::warning(), 0.0),
         };
         if busy {
             ui.add(theme::bar(frac).show_percentage().animate(true));

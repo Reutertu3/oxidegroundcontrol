@@ -31,11 +31,11 @@ LINK          extra mavlink address to open, e.g. serial:/dev/ttyACM0:57600, tcp
 
 fn main() -> eframe::Result {
     let mut extra_links = Vec::new();
-    let mut video_source = video::DEFAULT_SOURCE.to_string();
+    let mut video_source = None;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
-            "--video" => video_source = args.next().unwrap_or_default(),
+            "--video" => video_source = args.next(),
             "-h" | "--help" => {
                 println!("{USAGE}");
                 return Ok(());
@@ -78,8 +78,7 @@ fn main() -> eframe::Result {
                     manual: links,
                 },
             );
-            let video = video::Video::start(&video_source, cc.egui_ctx.clone());
-            Ok(Box::new(ui::App::new(&cc.egui_ctx, manager, video, &settings)))
+            Ok(Box::new(ui::App::new(&cc.egui_ctx, manager, video_source, &settings)))
         }),
     )
 }

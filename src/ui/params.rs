@@ -33,7 +33,7 @@ impl App {
             ui.horizontal(|ui| {
                 theme::title(ui, "Parameters");
                 let (got, total) = store.progress();
-                ui.label(theme::data(format!("{got} of {total}")).color(theme::MUTED));
+                ui.label(theme::data(format!("{got} of {total}")).color(theme::muted()));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui
                         .add_enabled(s.vehicle.connected(), egui::Button::new("Refresh"))
@@ -110,7 +110,7 @@ impl App {
                         self.param_edit = None;
                     }
                     Err(_) => {
-                        ui.label(RichText::new(format!("'{text}' is not a number")).color(theme::WARNING));
+                        ui.label(RichText::new(format!("'{text}' is not a number")).color(theme::warning()));
                     }
                 }
             }

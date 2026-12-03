@@ -81,9 +81,9 @@ impl App {
             .count();
         let failed = s.links.iter().any(|l| matches!(l.info.state, LinkState::Failed(_)));
         let (text, color) = match (receiving, failed) {
-            (0, true) => ("Link error".to_string(), theme::WARNING),
-            (0, false) => ("No data".to_string(), theme::MUTED),
-            (n, _) => (format!("{n} link{}", if n == 1 { "" } else { "s" }), theme::ENGAGED),
+            (0, true) => ("Link error".to_string(), theme::warning()),
+            (0, false) => ("No data".to_string(), theme::muted()),
+            (n, _) => (format!("{n} link{}", if n == 1 { "" } else { "s" }), theme::engaged()),
         };
         let warn = !s.warnings.is_empty();
         let label = RichText::new(format!("{}{text}", if warn { "⚠ " } else { "" })).color(color);
@@ -103,7 +103,7 @@ impl App {
             .show(ctx, |ui| {
                 ui.set_width(WINDOW_WIDTH);
                 for w in &s.warnings {
-                    ui.label(RichText::new(format!("⚠ {w}")).color(theme::CAUTION));
+                    ui.label(RichText::new(format!("⚠ {w}")).color(theme::caution()));
                 }
 
                 let (mut usb, mut udp) = (s.autoconnect_usb, s.udp_listen);
@@ -127,10 +127,10 @@ impl App {
                 for l in &s.links {
                     let live = l.info.last_rx.is_some_and(|t| t.elapsed() < RECEIVING_WINDOW);
                     let (state, color) = match &l.info.state {
-                        LinkState::Open if live => ("Receiving", theme::ENGAGED),
-                        LinkState::Open => ("Open, no data", theme::CAUTION),
-                        LinkState::Connecting => ("Connecting", theme::MUTED),
-                        LinkState::Failed(_) => ("Retrying", theme::WARNING),
+                        LinkState::Open if live => ("Receiving", theme::engaged()),
+                        LinkState::Open => ("Open, no data", theme::caution()),
+                        LinkState::Connecting => ("Connecting", theme::muted()),
+                        LinkState::Failed(_) => ("Retrying", theme::warning()),
                     };
                     ui.horizontal(|ui| {
                         let name = l.kind.describe();
@@ -165,7 +165,7 @@ impl App {
                                 l.info.loss_pct()
                             ))
                             .size(theme::TYPE_CAPTION)
-                            .color(theme::MUTED),
+                            .color(theme::muted()),
                         );
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             let (close, hint) = if l.auto {
@@ -182,7 +182,7 @@ impl App {
                         ui.label(
                             RichText::new(format!("⚠ {why}"))
                                 .size(theme::TYPE_CAPTION)
-                                .color(theme::WARNING),
+                                .color(theme::warning()),
                         );
                     }
                 }

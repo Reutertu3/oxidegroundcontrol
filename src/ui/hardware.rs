@@ -133,7 +133,7 @@ impl App {
     }
 
     pub(super) fn motors_tab(&mut self, ui: &mut egui::Ui, s: &VehicleCtx) {
-        ui.label(RichText::new("⚠ Remove all propellers before you test the motors.").color(theme::WARNING));
+        ui.label(RichText::new("⚠ Remove all propellers before you test the motors.").color(theme::warning()));
         ui.checkbox(&mut self.props_off, "The propellers are removed");
         ui.add_space(theme::SPACE_2);
         egui::Grid::new("motor_settings")
@@ -158,7 +158,7 @@ impl App {
         ui.add_space(theme::SPACE_2);
         let ready = self.props_off && !s.vehicle.armed;
         if s.vehicle.armed {
-            ui.label(RichText::new("⚠ Disarm the vehicle to test motors.").color(theme::CAUTION));
+            ui.label(RichText::new("⚠ Disarm the vehicle to test motors.").color(theme::caution()));
         }
         ui.horizontal_wrapped(|ui| {
             for motor in 1..=Self::motor_count(s) {
@@ -203,7 +203,7 @@ impl App {
                         theme::bar((v + 1.0) / 2.0)
                             .desired_width(280.0)
                             .desired_height(theme::SPACE_2)
-                            .fill(theme::MUTED),
+                            .fill(theme::muted()),
                     );
                     ui.label(theme::data(format!("{v:+.2}")));
                     ui.end_row();
@@ -252,10 +252,10 @@ impl App {
         }
         match &logs.result {
             Some(Ok(note)) => {
-                ui.label(RichText::new(note).color(theme::ENGAGED));
+                ui.label(RichText::new(note).color(theme::engaged()));
             }
             Some(Err(why)) => {
-                ui.label(RichText::new(format!("⚠ {why}")).color(theme::WARNING));
+                ui.label(RichText::new(format!("⚠ {why}")).color(theme::warning()));
             }
             None => {}
         }

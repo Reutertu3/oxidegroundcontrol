@@ -124,14 +124,14 @@ impl Base {
         std::thread::spawn(move || {
             while !halt.load(Ordering::Relaxed) {
                 shared.lock().unwrap().rtcm.state = State::Connecting;
-                ctx.request_repaint();
+                ctx.request_repaint_after(crate::FRAME);
                 let why = session(&config, &sink, &shared, &halt, &ctx).err();
                 if halt.load(Ordering::Relaxed) {
                     break;
                 }
                 let why = why.unwrap_or_else(|| "The receiver stopped".into());
                 shared.lock().unwrap().rtcm.state = State::Retrying(why);
-                ctx.request_repaint();
+                ctx.request_repaint_after(crate::FRAME);
                 std::thread::sleep(RETRY_DELAY);
             }
         });
@@ -201,7 +201,7 @@ fn session(
                     sink(frame);
                 }
             }
-            ctx.request_repaint();
+            ctx.request_repaint_after(crate::FRAME);
         }
     }
     Ok(())

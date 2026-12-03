@@ -198,7 +198,7 @@ impl MapTiles {
             }
         }
         if fading {
-            painter.ctx().request_repaint();
+            painter.ctx().request_repaint_after(crate::FRAME);
         }
     }
 
@@ -423,10 +423,10 @@ pub fn start_download(source: Source, tiles: Vec<TileId>, ctx: egui::Context) ->
                 state.failed.fetch_add(1, Ordering::Relaxed);
             }
             state.done.fetch_add(1, Ordering::Relaxed);
-            ctx.request_repaint();
+            ctx.request_repaint_after(crate::FRAME);
         }
         state.finished.store(true, Ordering::Relaxed);
-        ctx.request_repaint();
+        ctx.request_repaint_after(crate::FRAME);
     });
     job
 }

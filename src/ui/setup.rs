@@ -604,7 +604,7 @@ impl App {
             "The last 10 s. Move the sticks quickly: the measured line must follow the target without overshoot.",
         ));
         ui.add_space(theme::SPACE_2);
-        ui.ctx().request_repaint();
+        ui.ctx().request_repaint_after(crate::FRAME);
     }
 
     pub(super) fn motor_count(s: &VehicleCtx) -> usize {

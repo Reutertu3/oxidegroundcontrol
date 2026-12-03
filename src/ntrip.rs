@@ -115,7 +115,7 @@ impl Ntrip {
         std::thread::spawn(move || {
             while !stop.load(Ordering::Relaxed) {
                 status.lock().unwrap().state = State::Connecting;
-                ctx.request_repaint();
+                ctx.request_repaint_after(crate::FRAME);
                 let result = session(&config, &sink, &stop, &status, &position, &ctx);
                 let state = match result {
                     Ok(()) => return,
@@ -124,7 +124,7 @@ impl Ntrip {
                 };
                 let stopped = matches!(state, State::Stopped(_));
                 status.lock().unwrap().state = state;
-                ctx.request_repaint();
+                ctx.request_repaint_after(crate::FRAME);
                 if stopped {
                     return;
                 }
@@ -211,7 +211,7 @@ fn session(
             }
         }
         drop(s);
-        ctx.request_repaint();
+        ctx.request_repaint_after(crate::FRAME);
     }
     Ok(())
 }

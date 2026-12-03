@@ -441,7 +441,7 @@ impl Worker {
             }
         }
         self.send(out);
-        self.ctx.request_repaint();
+        self.ctx.request_repaint_after(crate::FRAME);
     }
 
     fn on_command(&mut self, cmd: Command) {
@@ -588,7 +588,7 @@ impl Worker {
                 ..Default::default()
             }));
             // Keeps link and vehicle timeouts on screen current without traffic.
-            self.ctx.request_repaint();
+            self.ctx.request_repaint_after(crate::FRAME);
         }
         {
             let mut s = self.shared.lock().unwrap();

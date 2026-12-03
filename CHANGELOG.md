@@ -12,6 +12,9 @@ All important changes to OxideGroundControl are in this file. The format follows
   loads after a zoom in, the blurred tile of the lower zoom level stays. After a zoom out, the sharp tiles of up to
   three zoom levels above stay until the new tile is loaded. When the map moves, tiles that are in memory show at
   once.
+- **Performance:** The app draws at most 60 frames per second for telemetry, video and animations. Before, each
+  MAVLink message caused a frame, so the app drew at the refresh rate of the screen. Without telemetry and input,
+  the app draws 2 frames per second.
 - **Map:** The map loads the tiles two zoom levels below the view first, and one row of tiles around the view. Thus,
   a blurred tile shows in place of a black area until the sharp tile is loaded.
 

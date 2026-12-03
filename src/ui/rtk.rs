@@ -267,7 +267,7 @@ impl App {
                         let (r, config, ctx) = (result.clone(), c.clone(), ui.ctx().clone());
                         std::thread::spawn(move || {
                             *r.lock().unwrap() = Some(ntrip::fetch_mounts(&config));
-                            ctx.request_repaint();
+                            ctx.request_repaint_after(crate::FRAME);
                         });
                         self.mounts = Some(result);
                     }

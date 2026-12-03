@@ -1,6 +1,10 @@
 // No console window for release builds on Windows; debug builds keep it for logs.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+/// The shortest time between two frames that the app requests by itself (telemetry, video, animations): at most 60
+/// frames per second. Without such requests, egui draws a frame only for input.
+pub const FRAME: std::time::Duration = std::time::Duration::from_micros(16_667);
+
 mod calibration;
 mod comms;
 mod firmware;

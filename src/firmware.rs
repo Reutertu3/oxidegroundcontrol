@@ -274,7 +274,7 @@ pub fn start(source: Source, ctx: egui::Context) -> Arc<Flash> {
     std::thread::spawn(move || {
         let set = |s: Stage| {
             *shared.stage.lock().unwrap() = s;
-            ctx.request_repaint();
+            ctx.request_repaint_after(crate::FRAME);
         };
         let result = run(source, &shared, &set);
         set(match result {

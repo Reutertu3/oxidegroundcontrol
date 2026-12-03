@@ -102,7 +102,7 @@ mod imp {
                         rgba.extend_from_slice(&row[..w * 4]);
                     }
                     *frame.lock().unwrap() = Some(egui::ColorImage::from_rgba_unmultiplied([w, h], &rgba));
-                    ctx.request_repaint();
+                    ctx.request_repaint_after(crate::FRAME);
                     Ok(gst::FlowSuccess::Ok)
                 })
                 .build(),
@@ -202,7 +202,7 @@ mod imp {
                 });
                 if let Err(e) = result {
                     s.lock().unwrap().1 = Some(format!("UDP port {port}: {e}"));
-                    c.request_repaint();
+                    c.request_repaint_after(crate::FRAME);
                 }
             });
 
@@ -221,7 +221,7 @@ mod imp {
                     let mut rgba = vec![0; w * h * 4];
                     yuv.write_rgba8(&mut rgba);
                     s.lock().unwrap().0 = Some(egui::ColorImage::from_rgba_unmultiplied([w, h], &rgba));
-                    ctx.request_repaint();
+                    ctx.request_repaint_after(crate::FRAME);
                 }
             });
 

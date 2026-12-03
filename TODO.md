@@ -216,3 +216,15 @@ ArduPilot mode needs these Mission Planner functions:
 - Mission items of ArduPilot only (DO_JUMP and the conditional commands), splines, and the auto grid.
 - OxideSim started from the application (refer to the TODO.md of OxideSim).
 
+PX4 mode needs these parameter functions (proposal, not approved yet):
+
+1. Parameter documentation from the vehicle. PX4 has no documentation server. The vehicle keeps its own
+   `parameters.json.xz`. Find it with COMPONENT_METADATA (or COMPONENT_INFORMATION) and read it with MAVLink FTP, as
+   QGroundControl does. Thus the documentation agrees with the firmware. Use the same `Meta` as for ArduPilot.
+2. Parameter groups from the `group` field of that file, as in QGroundControl. ArduPilot mode keeps the groups of
+   the app.
+3. Files: save `.params` (QGroundControl format) for PX4 and `.param` (Mission Planner format) for ArduPilot. Load
+   both formats for both autopilots. This is done.
+4. Changes wait for "Write" on both autopilots. Decide if PX4 mode sends each change at once, as QGroundControl does.
+5. Both modes: after a write of a parameter that needs a reboot, show a "Reboot vehicle" button.
+

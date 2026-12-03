@@ -145,7 +145,8 @@ impl MapView {
         let markers = &mut self.markers;
         let visible = &mut self.visible;
 
-        Map::new(Some(tiles), &mut self.memory, lat_lon(lat, lon))
+        // The map draws no tiles itself: `MapTiles::paint` fades them in.
+        Map::new(None, &mut self.memory, lat_lon(lat, lon))
             .double_click_to_zoom(!editable)
             .zoom_with_ctrl(false)
             // A held marker must not pan the map as well.
@@ -155,6 +156,7 @@ impl MapView {
                 egui::DragPanButtons::PRIMARY
             })
             .show(ui, |ui, response, projector, _| {
+                tiles.paint(ui.painter(), projector);
                 let rect = response.rect;
                 let sw = projector.unproject(rect.left_bottom().to_vec2());
                 let ne = projector.unproject(rect.right_top().to_vec2());

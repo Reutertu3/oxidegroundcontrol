@@ -8,11 +8,18 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use eframe::egui;
 use walkers::sources::{Attribution, OpenStreetMap, TileUrls};
-use walkers::{HttpOptions, HttpTiles, Tile, TileId, TilePiece, Tiles};
+use walkers::{HttpOptions, HttpTiles, Projector, Tile, TileId, TilePiece, Tiles, lat_lon};
 
 /// Larger areas belong in a proper tile package; this keeps a misclick from hammering the tile server.
 pub const MAX_DOWNLOAD_TILES: usize = 20_000;
 const TEXTURE_CACHE_MAX: usize = 400;
+/// A sharp tile that arrives fades in over its blurred stand-in in this time, in seconds.
+const FADE: f64 = 0.25;
+/// Tiles that the fade remembers. Past this, it starts again; then the tiles on screen show without a fade.
+/// After a zoom out, the loaded tiles of up to this many zoom levels above stand in.
+const STAND_IN_LEVELS: u8 = 3;
+const FADE_MEMORY_MAX: usize = 4000;
+const FULL_UV: egui::Rect = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
 const USER_AGENT: &str = "OxideGroundControl/0.1";
 
 struct EsriImagery;
@@ -95,6 +102,10 @@ pub struct MapTiles {
     offline: Option<PathBuf>,
     textures: HashMap<TileId, Option<egui::TextureHandle>>,
     ctx: egui::Context,
+    /// When each tile was first drawn sharp.
+    sharp_since: HashMap<TileId, f64>,
+    /// The blurred stand-in of each tile that was not loaded when it was drawn. Only these tiles fade in.
+    waited: HashMap<TileId, Option<TilePiece>>,
 }
 
 impl MapTiles {
@@ -109,6 +120,8 @@ impl MapTiles {
             offline: offline_dir(source),
             textures: HashMap::new(),
             ctx: ctx.clone(),
+            sharp_since: HashMap::new(),
+            waited: HashMap::new(),
         }
     }
 
@@ -139,11 +152,115 @@ impl MapTiles {
     }
 }
 
+impl MapTiles {
+    /// Paints the tiles of the map view. A tile that is not loaded yet shows the tiles of the zoom level above
+    /// that are loaded (after a zoom out), on the blurred tile of a lower zoom level (after a zoom in). When the
+    /// tile comes, it fades in over them.
+    pub fn paint(&mut self, painter: &egui::Painter, projector: &Projector) {
+        if self.sharp_since.len() > FADE_MEMORY_MAX {
+            self.sharp_since.clear();
+            self.waited.clear();
+        }
+        let rect = projector.map_rect();
+        let zoom = projector.zoom().round().clamp(0.0, 25.0) as u8;
+        let nw = projector.unproject(rect.left_top().to_vec2());
+        let se = projector.unproject(rect.right_bottom().to_vec2());
+        let (x0, y0) = tile_xy(nw.y(), nw.x(), zoom);
+        let (x1, y1) = tile_xy(se.y(), se.x(), zoom);
+        let now = painter.ctx().input(|i| i.time);
+        let mut fading = false;
+        for x in x0..=x1 {
+            for y in y0..=y1 {
+                fading |= self.paint_tile(painter, projector, TileId { x, y, zoom }, now);
+            }
+        }
+        if fading {
+            painter.ctx().request_repaint();
+        }
+    }
+
+    /// Returns true while the tile fades in.
+    fn paint_tile(&mut self, painter: &egui::Painter, projector: &Projector, id: TileId, now: f64) -> bool {
+        let rect = tile_rect(projector, id);
+        let piece = self.at(id);
+        let sharp = piece.as_ref().is_some_and(|p| p.uv == FULL_UV);
+        let alpha = if sharp {
+            let waited = self.waited.contains_key(&id);
+            let since = *self
+                .sharp_since
+                .entry(id)
+                .or_insert(if waited { now } else { now - FADE });
+            ((now - since) / FADE).clamp(0.0, 1.0) as f32
+        } else {
+            let stand_in = piece.as_ref().map(|p| TilePiece::new(p.tile.clone(), p.uv));
+            self.waited.insert(id, stand_in);
+            0.0
+        };
+        if alpha < 1.0 {
+            // The stand-in: the blurred part of a lower zoom level, then the sharp tiles of the level above.
+            if let Some(Some(lower)) = self.waited.get(&id) {
+                draw(painter, rect, lower, 1.0);
+            }
+            self.paint_sharper(painter, projector, id, now, STAND_IN_LEVELS);
+        }
+        if let Some(p) = piece.filter(|_| sharp) {
+            draw(painter, rect, &p, alpha);
+        }
+        sharp && alpha < 1.0
+    }
+
+    /// Paints the loaded tiles of the `levels` zoom levels above `id` on its place, the nearest first.
+    fn paint_sharper(&mut self, painter: &egui::Painter, projector: &Projector, id: TileId, now: f64, levels: u8) {
+        if levels == 0 {
+            return;
+        }
+        for child in children(id) {
+            if self.sharp_since.get(&child).is_some_and(|t| now - t >= FADE)
+                && let Some(p) = self.at(child)
+            {
+                draw(painter, tile_rect(projector, child), &p, 1.0);
+            } else {
+                self.paint_sharper(painter, projector, child, now, levels - 1);
+            }
+        }
+    }
+}
+
+fn children(id: TileId) -> [TileId; 4] {
+    let (x, y, zoom) = (id.x * 2, id.y * 2, id.zoom + 1);
+    [(0, 0), (1, 0), (0, 1), (1, 1)].map(|(dx, dy)| TileId {
+        x: x + dx,
+        y: y + dy,
+        zoom,
+    })
+}
+
+fn draw(painter: &egui::Painter, rect: egui::Rect, piece: &TilePiece, alpha: f32) {
+    let Tile::Raster(texture) = &piece.tile;
+    painter.image(texture.id(), rect, piece.uv, egui::Color32::WHITE.gamma_multiply(alpha));
+}
+
+/// Where tile `id` is on the screen.
+fn tile_rect(projector: &Projector, id: TileId) -> egui::Rect {
+    let corner = |x: u32, y: u32| {
+        let (lat, lon) = tile_corner(x, y, id.zoom);
+        projector.project(lat_lon(lat, lon)).to_pos2()
+    };
+    egui::Rect::from_min_max(corner(id.x, id.y), corner(id.x + 1, id.y + 1))
+}
+
+/// Latitude and longitude of the north-west corner of tile x/y (Web Mercator).
+fn tile_corner(x: u32, y: u32, zoom: u8) -> (f64, f64) {
+    let n = 2f64.powi(zoom as i32);
+    let lon = x as f64 / n * 360.0 - 180.0;
+    let lat = (PI * (1.0 - 2.0 * y as f64 / n)).sinh().atan().to_degrees();
+    (lat, lon)
+}
+
 impl Tiles for MapTiles {
     fn at(&mut self, id: TileId) -> Option<TilePiece> {
         if let Some(texture) = self.offline_tile(id) {
-            let full = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
-            return Some(TilePiece::new(Tile::Raster(texture), full));
+            return Some(TilePiece::new(Tile::Raster(texture), FULL_UV));
         }
         self.online.at(id)
     }
@@ -286,6 +403,19 @@ mod tests {
         assert_eq!(job.failed.load(Ordering::Relaxed), 0);
         let mut tiles = MapTiles::new(Source::Satellite, &ctx);
         assert!(tiles.offline_tile(tile).is_some());
+    }
+
+    #[test]
+    fn tile_corner_is_the_inverse_of_tile_xy() {
+        for (x, y, zoom) in [(0, 0, 0), (34_000, 21_800, 16), (5, 9, 4)] {
+            let (lat, lon) = tile_corner(x, y, zoom);
+            // A point just inside the corner is in the same tile.
+            assert_eq!(tile_xy(lat - 1e-9, lon + 1e-9, zoom), (x, y));
+        }
+        assert_eq!(
+            children(TileId { x: 3, y: 5, zoom: 7 })[3],
+            TileId { x: 7, y: 11, zoom: 8 }
+        );
     }
 
     #[test]

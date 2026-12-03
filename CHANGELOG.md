@@ -4,6 +4,14 @@ All important changes to OxideGroundControl are in this file. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version numbers follow
 [Semantic Versioning](https://semver.org/). The text follows ASD-STE100 (Simplified Technical English).
 
+## [Unreleased]
+
+### Changed
+
+- **Map:** Tiles fade in over 0.25 s when they are loaded. While a tile loads after a zoom in, the blurred tile of
+  the lower zoom level stays. After a zoom out, the sharp tiles of up to three zoom levels above stay until the
+  new tile is loaded. Tiles that are in memory show at once.
+
 ## [0.1.4] - 2026-12-03
 
 ### Removed

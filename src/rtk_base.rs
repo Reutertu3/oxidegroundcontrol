@@ -89,6 +89,8 @@ pub struct Survey {
     pub accuracy_m: f32,
     pub valid: bool,
     pub active: bool,
+    /// Mean position: latitude and longitude in degrees, height above the ellipsoid in metres.
+    pub mean: (f64, f64, f64),
 }
 
 #[derive(Default)]
@@ -329,12 +331,30 @@ fn checksum(data: &[u8]) -> (u8, u8) {
 
 fn parse_svin(p: &[u8]) -> Option<Survey> {
     let u32_at = |i: usize| Some(u32::from_le_bytes(p.get(i..i + 4)?.try_into().ok()?));
+    // Mean ECEF in cm (offset 12) plus a part in 0.1 mm (offset 24).
+    let axis = |i: usize| Some(u32_at(12 + 4 * i)? as i32 as f64 / 100.0 + *p.get(24 + i)? as i8 as f64 / 10_000.0);
     Some(Survey {
         seconds: u32_at(8)?,
         accuracy_m: u32_at(28)? as f32 / 10_000.0,
         valid: *p.get(36)? == 1,
         active: *p.get(37)? == 1,
+        mean: ecef_to_lla(axis(0)?, axis(1)?, axis(2)?),
     })
+}
+
+/// WGS84, by iteration of the latitude. Converges to below 1 mm in a few steps near the surface.
+fn ecef_to_lla(x: f64, y: f64, z: f64) -> (f64, f64, f64) {
+    const A: f64 = 6_378_137.0;
+    const E2: f64 = 6.694_379_990_14e-3;
+    let p = x.hypot(y);
+    let mut lat = z.atan2(p * (1.0 - E2));
+    let mut h = 0.0;
+    for _ in 0..6 {
+        let n = A / (1.0 - E2 * lat.sin().powi(2)).sqrt();
+        h = p / lat.cos() - n;
+        lat = z.atan2(p * (1.0 - E2 * n / (n + h)));
+    }
+    (lat.to_degrees(), y.atan2(x).to_degrees(), h)
 }
 
 #[derive(Debug, PartialEq)]
@@ -459,15 +479,8 @@ mod tests {
         let Frame::Ubx(CLASS_NAV, NAV_SVIN, payload) = &frames[0] else {
             panic!("{:?}", frames[0])
         };
-        assert_eq!(
-            parse_svin(payload),
-            Some(Survey {
-                seconds: 95,
-                accuracy_m: 1.5,
-                valid: false,
-                active: true
-            })
-        );
+        let s = parse_svin(payload).unwrap();
+        assert_eq!((s.seconds, s.accuracy_m, s.valid, s.active), (95, 1.5, false, true));
         assert!(matches!(&frames[1], Frame::Rtcm(f) if ntrip::message_type(f) == 1077));
         assert!(matches!(&frames[2], Frame::Rtcm(f) if ntrip::message_type(f) == 1230));
     }
@@ -479,6 +492,24 @@ mod tests {
         assert_eq!(f.len(), 6 + 4 + 5 + 8 + 2);
         assert_eq!(&f[10..15], &[0x01, 0x00, 0x03, 0x20, 1]);
         assert_eq!(&f[15..23], &[0x10, 0x00, 0x03, 0x40, 0x2C, 0x01, 0, 0]);
+    }
+
+    #[test]
+    fn survey_mean_in_degrees() {
+        // 47.4 N 8.55 E, 500 m: X 4 277 327.0125, Y 643 067.3473, Z 4 672 347.4592 (m).
+        let mut svin = [0u8; 40];
+        for (i, (cm, hp)) in [(427_732_701i32, 25i8), (64_306_734, 73), (467_234_745, 92)]
+            .into_iter()
+            .enumerate()
+        {
+            svin[12 + 4 * i..16 + 4 * i].copy_from_slice(&cm.to_le_bytes());
+            svin[24 + i] = hp as u8;
+        }
+        let (lat, lon, h) = parse_svin(&svin).unwrap().mean;
+        assert!(
+            (lat - 47.4).abs() < 1e-6 && (lon - 8.55).abs() < 1e-6 && (h - 500.0).abs() < 0.001,
+            "{lat} {lon} {h}"
+        );
     }
 
     #[test]

@@ -150,8 +150,7 @@ against a simulated u-blox receiver on a pseudo-terminal only.
   view sends photo, video and gimbal commands to the autopilot only.
 - PX4 actuator output assignment (the Actuators page of QGroundControl).
 - PID tuning with live graphs. At this time, the Tuning tab shows the gains as numbers only.
-- RTK base station: keep the survey result as the fixed position, and other receivers than u-blox (Septentrio,
-  Trimble, Quectel).
+- RTK base station: other receivers than u-blox (Septentrio, Trimble, Quectel).
 - NTRIP 2.0 requests (HTTP/1.1 with chunked transfer encoding). At this time, the client sends NTRIP 1.0, which
   NTRIP 2.0 casters also accept.
 - RTSP and H.265 video in the Windows package. At this time, it receives only RTP/H.264 on UDP.

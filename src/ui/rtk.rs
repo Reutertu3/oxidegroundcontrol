@@ -209,6 +209,18 @@ impl App {
                     .color(theme::muted()),
             );
         }
+        let survey = s.survey.filter(|v| v.valid);
+        drop(s);
+        if let Some(v) = survey {
+            let (lat, lon, h) = v.mean;
+            let keep = ui
+                .button("Keep as fixed position")
+                .on_hover_text(format!("{lat:.9}, {lon:.9}, {h:.3} m. Used at the next start."));
+            if keep.clicked() {
+                let c = &mut self.base_config;
+                (c.survey, c.lat, c.lon, c.height_m, c.fixed_accuracy_m) = (false, lat, lon, h, v.accuracy_m);
+            }
+        }
         ui.ctx().request_repaint_after(Duration::from_secs(1));
     }
 

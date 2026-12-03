@@ -92,6 +92,9 @@ WARNING: Remove all propellers before the motor test.
    rally points to PX4 and to ArduPilot (4.0 or newer). Download them again and make sure that they did not
    change. Enable the fence and make sure that the vehicle obeys it. Open the saved `.plan` file in
    QGroundControl and make sure that the fence and the rally points show.
+9. Power page, ESC calibration, with the propellers removed: on PX4, disconnect the battery, push Calibrate and
+   connect the battery when the message tells you. On ArduPilot, push Calibrate and do the four steps. Make sure
+   that all motors start at the same throttle after the calibration.
 
 ### 1.7 Video and maps
 
@@ -138,7 +141,7 @@ The client was tested against a local test caster and the simulated vehicle only
   Parameters or in Setup, Safety.
 - Camera discovery (CAMERA_INFORMATION), camera settings, and the camera and gimbal state. At this time, the Fly
   view sends photo, video and gimbal commands to the autopilot only.
-- ESC calibration and PX4 actuator output assignment.
+- PX4 actuator output assignment (the Actuators page of QGroundControl).
 - PID tuning with live graphs. At this time, the Tuning tab shows the gains as numbers only.
 - Joystick button assignment. At this time, only the sticks are sent.
 - RTK GPS base station on a serial port (survey-in, fixed position). The NTRIP client is done.

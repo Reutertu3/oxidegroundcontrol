@@ -71,6 +71,7 @@ impl Sim {
                 ("BATT_CAPACITY", 5200.0),
                 ("BATT_VOLT_MULT", 10.1),
                 ("BATT_AMP_PERVLT", 17.5),
+                ("ESC_CALIBRATION", 0.0),
                 ("ATC_RAT_RLL_P", 0.135),
                 ("ATC_RAT_RLL_I", 0.135),
                 ("ATC_RAT_RLL_D", 0.0036),
@@ -153,6 +154,17 @@ impl Sim {
                 self.cal_script
                     .push_back(self.text("Place vehicle level and press any key."));
                 self.cal_script.push_back(self.accel_position(1.0));
+            }
+            return;
+        }
+        if c.param7 == 1.0 {
+            for text in [
+                "[cal] calibration started: 2 esc",
+                "[cal] Connect battery now",
+                "[cal] Battery connected",
+                "[cal] calibration done: esc",
+            ] {
+                self.cal_script.push_back(self.text(text));
             }
             return;
         }

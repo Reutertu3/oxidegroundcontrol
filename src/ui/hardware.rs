@@ -111,6 +111,65 @@ impl App {
             "A",
         );
         self.measured_amps = measured;
+        self.esc_calibration(ui, s);
+    }
+
+    /// PX4 runs the calibration on a command. ArduPilot runs it at the next power-up when ESC_CALIBRATION is 3.
+    fn esc_calibration(&mut self, ui: &mut egui::Ui, s: &VehicleCtx) {
+        let v = &s.vehicle;
+        let ardupilot_param = ["ESC_CALIBRATION", "Q_ESC_CAL"]
+            .into_iter()
+            .find_map(|n| s.params.params.get(n).map(|p| (n, p.value)));
+        if v.firmware == Firmware::ArduPilot && ardupilot_param.is_none() {
+            return;
+        }
+        ui.add_space(theme::SPACE_2);
+        theme::title(ui, "ESC calibration");
+        ui.label(RichText::new("⚠ Remove all propellers before you calibrate the ESCs.").color(theme::warning()));
+        ui.checkbox(&mut self.props_off, "The propellers are removed");
+        let ready = self.props_off && v.connected() && !v.armed;
+        match ardupilot_param {
+            Some((name, value)) => {
+                let pending = value == 3.0;
+                if ui
+                    .add_enabled(ready && !pending, egui::Button::new("Calibrate"))
+                    .on_hover_text(format!("Sets {name} to 3"))
+                    .clicked()
+                {
+                    self.cmd(VehicleCmd::SetParam(name.into(), 3.0));
+                }
+                if pending {
+                    for step in [
+                        "1. Disconnect USB and the battery, so that the flight controller stops.",
+                        "2. Connect the battery. If the vehicle has a safety switch, push it until it is solid red.",
+                        "3. Wait for a tone, two beeps, one beep for each battery cell, then one long beep.",
+                        "4. Disconnect the battery, then start the vehicle as usual.",
+                    ] {
+                        ui.label(step);
+                    }
+                }
+            }
+            None => {
+                ui.label(theme::caption(
+                    "Disconnect the battery, keep USB connected, then push Calibrate. Connect the battery when the \
+                     vehicle tells you to.",
+                ));
+                if ui.add_enabled(ready, egui::Button::new("Calibrate")).clicked() {
+                    let p = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0];
+                    self.cmd(VehicleCmd::Command(MavCmd::MAV_CMD_PREFLIGHT_CALIBRATION, p));
+                }
+                if let Some(m) = v.messages.back() {
+                    ui.label(
+                        RichText::new(format!(
+                            "{}{}",
+                            theme::severity_prefix(m.severity),
+                            m.text.trim_start_matches("[cal] ")
+                        ))
+                        .color(theme::severity_color(m.severity)),
+                    );
+                }
+            }
+        }
     }
 
     /// A measurement on a meter corrects the first of `names` that the vehicle has.

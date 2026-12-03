@@ -28,6 +28,8 @@ All important changes to OxideGroundControl are in this file. The format follows
 - **Setup:** Firmware page: flash PX4 or ArduPilot (Copter, Helicopter, Plane, Rover, Sub), stable or beta,
   directly from the release servers. The software reads the board ID from the bootloader and downloads the
   firmware for that board. When more than one ArduPilot platform fits the board, you select one.
+- **Setup:** ESC calibration in the Power page: the PX4 calibration command with its messages, or the ArduPilot
+  ESC_CALIBRATION parameter with the power-up steps.
 - **Simulation:** `sim_vehicle --count N` simulates N vehicles (PX4 and ArduPilot in turn) to test vehicle
   switching. Each simulated vehicle answers only the messages for its system ID.
 

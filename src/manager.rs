@@ -80,7 +80,7 @@ pub enum Command {
     Rtcm(Vec<u8>),
     /// Opens or closes the link to the simulated vehicles. It is not kept in the settings.
     SimLink(bool),
-    /// Removes these vehicles from the list, for example the simulated vehicles when they stop.
+    /// Removes these vehicles and everything known about them, for example the simulated vehicles when they stop.
     Forget(Vec<u8>),
 }
 
@@ -456,6 +456,9 @@ impl Worker {
             Command::Forget(ids) => {
                 let mut s = self.shared.lock().unwrap();
                 s.vehicles.retain(|id, _| !ids.contains(id));
+                if s.joystick_target.is_some_and(|id| ids.contains(&id)) {
+                    s.joystick_target = None;
+                }
             }
             Command::SimLink(open) => {
                 let kind = LinkKind::UdpListen { port: SIM_PORT };

@@ -10,14 +10,21 @@ All important changes to OxideGroundControl are in this file. The format follows
 
 - **Top bar:** A "SIMULATION" chip with a Stop button shows while the simulated vehicles of the app run.
 
+- **Speech:** Spoken announcements of arming, mode changes, link loss and return, low battery (20 % and 10 %)
+  and vehicle messages at warning level or higher. With more than one vehicle, each phrase starts with the
+  vehicle. The app uses the speech tool of the system: speech-dispatcher or eSpeak NG on Linux, the Windows
+  speech engine, `say` on macOS. Without a tool, the announcements are silent. Settings, General has the switch
+  and a Test button.
+
 - **Fly:** The message card has "Expand" (the list becomes 60 % of the window height) and always shows its
   scroll bar. Warnings and errors have a tinted row and their level word; debug messages are muted. The list keeps 500
   messages, not 100.
 
 ### Fixed
 
-- **Settings:** "Stop the simulation" removes the simulated vehicles. Before, they stayed in the list and on the
-  map as "LINK LOST". Messages that come on a link after it closes are ignored.
+- **Settings:** "Stop the simulation" removes the simulated vehicles and all that the app keeps of them: the plan
+  copied from them, the formation and its speed control, and the gamepad target. Before, they stayed in the list
+  and on the map as "LINK LOST". Messages that come on a link after it closes are ignored.
 
 - **Top bar:** In a narrow window, the items of the top bar overlapped. Now the vehicle state goes to a second
   row, and in a very narrow window the map controls too. The panels start below the bar.

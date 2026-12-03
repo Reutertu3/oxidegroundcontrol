@@ -128,6 +128,28 @@ impl App {
                 if changed {
                     units::set(self.distance, self.speed);
                 }
+                ui.label("Spoken announcements");
+                ui.vertical(|ui| {
+                    ui.horizontal(|ui| {
+                        ui.checkbox(
+                            &mut self.speech_on,
+                            "Speak arming, modes, link loss, battery and warnings",
+                        );
+                        if ui
+                            .add_enabled(self.speech.tool.is_some(), egui::Button::new("Test"))
+                            .clicked()
+                        {
+                            self.speech.say("Spoken announcements are on");
+                        }
+                    });
+                    ui.label(theme::caption(match self.speech.tool {
+                        Some(tool) => format!("Speech tool: {tool}"),
+                        None => "No speech tool found. The announcements are silent. On Linux, install \
+                                 speech-dispatcher or eSpeak NG and start the app again."
+                            .to_string(),
+                    }));
+                });
+                ui.end_row();
             }),
 
             Tab::Map => section(ui, "Map", |ui| {
@@ -228,8 +250,11 @@ impl App {
         if let Some(stop) = self.sim.stop.take() {
             stop.store(true, Ordering::Relaxed);
             self.manager.send(Command::SimLink(false));
-            let ids = (self.sim.first_id..self.sim.first_id + self.sim.count).filter_map(|id| u8::try_from(id).ok());
-            self.manager.send(Command::Forget(ids.collect()));
+            let ids: Vec<u8> = (self.sim.first_id..self.sim.first_id + self.sim.count)
+                .filter_map(|id| u8::try_from(id).ok())
+                .collect();
+            self.forget_vehicles(&ids);
+            self.manager.send(Command::Forget(ids));
         }
     }
 

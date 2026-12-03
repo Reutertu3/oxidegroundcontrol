@@ -17,6 +17,7 @@ mod rtk_base;
 #[cfg(all(feature = "openh264", not(feature = "video")))]
 mod rtp;
 mod sim;
+mod speech;
 mod tiles;
 mod ui;
 mod vehicle;

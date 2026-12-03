@@ -12,6 +12,7 @@ mod setup;
 mod theme;
 mod units;
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -29,6 +30,7 @@ use crate::mission::{self, PlanItem};
 use crate::ntrip::{self, Ntrip};
 use crate::releases::{Channel, Stack};
 use crate::rtk_base::{self, Base};
+use crate::speech;
 use crate::tiles::{Download, Source};
 use crate::vehicle::Firmware;
 use crate::video::Video;
@@ -95,6 +97,8 @@ pub struct Settings {
     pub rtk_base_on: bool,
     pub joystick_buttons: Vec<ButtonAction>,
     pub instruments: fly::Instruments,
+    /// Spoken announcements of arming, mode changes, link loss, battery and vehicle warnings.
+    pub speech: bool,
     pub light: bool,
     pub distance: units::Distance,
     pub speed: units::Speed,
@@ -119,6 +123,7 @@ impl Default for Settings {
             rtk_base_on: false,
             joystick_buttons: Vec::new(),
             instruments: fly::Instruments::default(),
+            speech: true,
             light: false,
             distance: units::Distance::Metres,
             speed: units::Speed::MetresPerSecond,
@@ -211,6 +216,10 @@ pub struct App {
     base: Option<Base>,
     button_actions: Vec<ButtonAction>,
     instruments: fly::Instruments,
+    speech: speech::Speech,
+    speech_on: bool,
+    /// Each vehicle as last announced.
+    speech_seen: BTreeMap<u8, speech::Seen>,
     camera: fly::Camera,
     light: bool,
     distance: units::Distance,
@@ -306,6 +315,9 @@ impl App {
             base: None,
             button_actions: settings.joystick_buttons.clone(),
             instruments: settings.instruments.clone(),
+            speech: speech::Speech::start(),
+            speech_on: settings.speech,
+            speech_seen: BTreeMap::new(),
             camera: fly::Camera::default(),
             light: settings.light,
             distance: settings.distance,
@@ -381,6 +393,53 @@ impl App {
             }
             self.bar_widths = w;
         }
+    }
+
+    /// Speaks what changed on each vehicle since the last frame. The state is followed also while speech is off,
+    /// so that switching it on does not speak old events.
+    fn announce(&mut self, s: &Shared) {
+        self.speech_seen.retain(|id, _| s.vehicles.contains_key(id));
+        let several = s.vehicles.len() > 1;
+        for (id, c) in &s.vehicles {
+            let name = several.then(|| format!("Vehicle {id}"));
+            if let Some(before) = self.speech_seen.get(id)
+                && self.speech_on
+            {
+                for phrase in speech::changes(before, &c.vehicle, name.as_deref()) {
+                    self.speech.say(&phrase);
+                }
+            }
+            self.speech_seen.insert(*id, speech::Seen::of(&c.vehicle));
+        }
+    }
+
+    /// Clears everything the app keeps of these vehicles: the plan copied from them, the formation that uses
+    /// them and the active vehicle.
+    fn forget_vehicles(&mut self, ids: &[u8]) {
+        let gone = |id: &Option<u8>| id.is_some_and(|id| ids.contains(&id));
+        if gone(&self.plan_rev.0) {
+            self.plan.clear();
+            self.fence.clear();
+            self.rally.clear();
+            self.plan_rev = (None, 0);
+        }
+        if gone(&self.active) {
+            self.active = None;
+        }
+        for v in &mut self.formation_vehicles {
+            if gone(v) {
+                *v = None;
+            }
+        }
+        if self
+            .formation_flight
+            .as_ref()
+            .is_some_and(|f| f.ids.iter().any(|id| ids.contains(id)))
+        {
+            self.formation_flight = None;
+        }
+        self.formation_uploaded = None;
+        self.formation_plan = None;
     }
 
     fn bar_rows([views, status, readouts, controls]: [f32; 4], width: f32) -> BarRows {
@@ -578,6 +637,7 @@ impl eframe::App for App {
             .active
             .filter(|id| s.vehicles.contains_key(id))
             .or_else(|| s.vehicles.keys().next().copied());
+        self.announce(&s);
         let empty = VehicleCtx::default();
         let vc = self.active.and_then(|id| s.vehicles.get(&id)).unwrap_or(&empty);
         if let Some(n) = &self.ntrip {
@@ -753,6 +813,7 @@ impl eframe::App for App {
             rtk_base_on: self.base.is_some(),
             joystick_buttons: self.button_actions.clone(),
             instruments: self.instruments.clone(),
+            speech: self.speech_on,
             light: self.light,
             distance: self.distance,
             speed: self.speed,

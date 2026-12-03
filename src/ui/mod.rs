@@ -18,6 +18,8 @@ use std::time::{Duration, Instant};
 use eframe::egui::{self, Align2, RichText};
 use serde::{Deserialize, Serialize};
 
+use mavlink::dialects::ardupilotmega::MavCmd;
+
 use crate::comms::LinkKind;
 use crate::firmware::{Flash, Image};
 use crate::joystick::ButtonAction;
@@ -27,9 +29,12 @@ use crate::ntrip::{self, Ntrip};
 use crate::releases::{Channel, Stack};
 use crate::rtk_base::{self, Base};
 use crate::tiles::{Download, Source};
+use crate::vehicle::Firmware;
 use crate::video::Video;
 
 const CONFIRM_WINDOW: Duration = Duration::from_secs(4);
+/// 20 Hz: fast enough to see an overshoot, slow enough for a 57600 baud radio.
+const FAST_RATE_US: f32 = 50_000.0;
 const SETTINGS_KEY: &str = "oxide-settings";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -153,6 +158,9 @@ pub struct App {
     offline_bytes: Option<(Source, u64)>,
     notice: Option<(String, Instant)>,
     setup_tab: setup::Tab,
+    tuning_axis: usize,
+    /// The Tuning tab asked the vehicle for fast attitude messages.
+    fast_rates: bool,
     /// A number being dragged or typed in Setup, written to the vehicle when the edit ends.
     setup_edit: Option<(String, f64)>,
     rc_cal: Option<setup::RcCal>,
@@ -225,6 +233,8 @@ impl App {
             offline_bytes: None,
             notice: None,
             setup_tab: setup::Tab::default(),
+            tuning_axis: 0,
+            fast_rates: false,
             setup_edit: None,
             rc_cal: None,
             firmware_file: None,
@@ -440,6 +450,22 @@ impl eframe::App for App {
             self.fence = vc.vehicle_fence.clone();
             self.rally = vc.vehicle_rally.clone();
             self.plan_rev = (self.active, vc.mission_rev);
+        }
+        let fast = self.view == View::Setup && self.setup_tab == setup::Tab::Tuning && vc.vehicle.connected();
+        if fast != self.fast_rates {
+            self.fast_rates = fast;
+            // 0 µs asks for the default rate again.
+            let interval = if fast { FAST_RATE_US } else { 0.0 };
+            let ids: &[f32] = match vc.vehicle.firmware {
+                Firmware::ArduPilot => &[194.0], // PID_TUNING
+                _ => &[30.0, 83.0],              // ATTITUDE, ATTITUDE_TARGET
+            };
+            for id in ids {
+                self.cmd(VehicleCmd::Command(
+                    MavCmd::MAV_CMD_SET_MESSAGE_INTERVAL,
+                    [*id, interval, 0.0, 0.0, 0.0, 0.0, 0.0],
+                ));
+            }
         }
         if self.confirm.is_some_and(|(_, t)| t.elapsed() >= CONFIRM_WINDOW) {
             self.confirm = None;

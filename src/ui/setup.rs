@@ -1,3 +1,5 @@
+use std::time::Instant;
+
 use eframe::egui::{self, Align2, Color32, RichText};
 use mavlink::dialects::ardupilotmega::MavType;
 
@@ -6,7 +8,7 @@ use crate::calibration::{CalState, SIDES, Sensor};
 use crate::firmware::{self, Image, Stage};
 use crate::manager::{Command, Shared, VehicleCmd, VehicleCtx};
 use crate::releases::{Channel, Stack, Vehicle};
-use crate::vehicle::Firmware;
+use crate::vehicle::{Firmware, RATE_WINDOW};
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub enum Tab {
@@ -44,6 +46,10 @@ const PANEL_WIDTH: f32 = 900.0;
 const NAV_WIDTH: f32 = 160.0;
 /// Settings grids: labels on one keyline, controls on the next.
 const GRID: [f32; 2] = [theme::SPACE_6, theme::SPACE_2];
+const GRAPH_WIDTH: f32 = 560.0;
+const GRAPH_HEIGHT: f32 = 160.0;
+/// deg/s. The graph never zooms in further, so that sensor noise on the ground stays small.
+const MIN_GRAPH_SCALE: f32 = 10.0;
 
 pub(super) type Options = &'static [(f64, &'static str)];
 
@@ -161,6 +167,7 @@ const TUNING: ParamRows = &[
     ("ATC_RAT_YAW_P", "Yaw rate P", "", None),
     ("ATC_RAT_YAW_I", "Yaw rate I", "", None),
     ("ATC_INPUT_TC", "Input time constant", "s", None),
+    ("GCS_PID_MASK", "Graph data (7 = roll, pitch, yaw)", "", None),
     ("MC_ROLL_P", "Roll angle P", "", None),
     ("MC_PITCH_P", "Pitch angle P", "", None),
     ("MC_YAW_P", "Yaw angle P", "", None),
@@ -378,6 +385,7 @@ impl App {
                                 ui.label(theme::caption(
                                     "Change gains in small steps and test each change in a hover.",
                                 ));
+                                self.rate_graph(ui, &s.vehicle);
                                 self.param_table(ui, s, "tuning", TUNING);
                             }
                             Tab::Power => self.power_tab(ui, s),
@@ -398,6 +406,77 @@ impl App {
                 self.param_row(ui, s, name, label, unit, *options);
             }
         });
+    }
+
+    fn rate_graph(&mut self, ui: &mut egui::Ui, v: &crate::vehicle::Vehicle) {
+        ui.add_space(theme::SPACE_2);
+        ui.horizontal(|ui| {
+            for (i, name) in ["Roll", "Pitch", "Yaw"].into_iter().enumerate() {
+                ui.selectable_value(&mut self.tuning_axis, i, format!("{name} rate"));
+            }
+            ui.add_space(theme::SPACE_4);
+            ui.label(RichText::new("━ Target").color(theme::command()));
+            ui.label(RichText::new("━ Measured").color(theme::text()));
+        });
+        let size = egui::vec2(ui.available_width().min(GRAPH_WIDTH), GRAPH_HEIGHT);
+        let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+        let painter = ui.painter_at(rect);
+        painter.rect_filled(rect, theme::RADIUS_CONTROL, ui.visuals().extreme_bg_color);
+        painter.hline(
+            rect.x_range(),
+            rect.center().y,
+            egui::Stroke::new(1.0, theme::hairline()),
+        );
+
+        let axis = self.tuning_axis.min(2);
+        let series = [
+            (&v.rates.target[axis], theme::command()),
+            (&v.rates.measured[axis], theme::text()),
+        ];
+        let peak = series
+            .iter()
+            .flat_map(|(s, _)| s.iter().map(|(_, v)| v.abs()))
+            .fold(MIN_GRAPH_SCALE, f32::max);
+        let now = Instant::now();
+        let window = RATE_WINDOW.as_secs_f32();
+        for (s, color) in series {
+            let points = s
+                .iter()
+                .map(|(t, value)| {
+                    let age = now.duration_since(*t).as_secs_f32();
+                    egui::pos2(
+                        rect.right() - age / window * rect.width(),
+                        rect.center().y - value / peak * rect.height() / 2.0,
+                    )
+                })
+                .collect();
+            painter.add(egui::Shape::line(points, egui::Stroke::new(2.0, color)));
+        }
+        let scale = |y: f32, text: String| {
+            let at = egui::pos2(rect.left() + theme::SPACE_1, y);
+            let font = egui::FontId::monospace(theme::TYPE_CAPTION);
+            painter.text(at, Align2::LEFT_CENTER, text, font, theme::muted());
+        };
+        scale(rect.top() + theme::SPACE_2, format!("+{peak:.0} °/s"));
+        scale(rect.bottom() - theme::SPACE_2, format!("−{peak:.0} °/s"));
+        if v.rates.measured[axis].is_empty() {
+            let hint = match v.firmware {
+                Firmware::ArduPilot => "No data. Set GCS_PID_MASK to 7 below.",
+                _ => "No data from the vehicle.",
+            };
+            painter.text(
+                rect.center(),
+                Align2::CENTER_CENTER,
+                hint,
+                egui::FontId::proportional(theme::TYPE_CAPTION),
+                theme::muted(),
+            );
+        }
+        ui.label(theme::caption(
+            "The last 10 s. Move the sticks quickly: the measured line must follow the target without overshoot.",
+        ));
+        ui.add_space(theme::SPACE_2);
+        ui.ctx().request_repaint();
     }
 
     pub(super) fn motor_count(s: &VehicleCtx) -> usize {

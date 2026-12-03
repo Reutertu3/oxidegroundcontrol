@@ -97,6 +97,9 @@ WARNING: Remove all propellers before the motor test.
 10. Power page, ESC calibration, with the propellers removed: on PX4, disconnect the battery, push Calibrate and
    connect the battery when the message tells you. On ArduPilot, push Calibrate and do the four steps. Make sure
    that all motors start at the same throttle after the calibration.
+11. Setup, Tuning, in a hover: on PX4, and on ArduPilot with GCS_PID_MASK = 7, move the roll stick quickly.
+    Make sure that the target and the measured lines move together. Leave the tab and make sure that the
+    telemetry rate on a radio link goes back to normal.
 
 ### 1.7 Video and maps
 
@@ -149,7 +152,6 @@ against a simulated u-blox receiver on a pseudo-terminal only.
 - Camera discovery (CAMERA_INFORMATION), camera settings, and the camera and gimbal state. At this time, the Fly
   view sends photo, video and gimbal commands to the autopilot only.
 - PX4 actuator output assignment (the Actuators page of QGroundControl).
-- PID tuning with live graphs. At this time, the Tuning tab shows the gains as numbers only.
 - RTK base station: other receivers than u-blox (Septentrio, Trimble, Quectel).
 - NTRIP 2.0 requests (HTTP/1.1 with chunked transfer encoding). At this time, the client sends NTRIP 1.0, which
   NTRIP 2.0 casters also accept.

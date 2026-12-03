@@ -8,6 +8,9 @@ All important changes to OxideGroundControl are in this file. The format follows
 
 ### Added
 
+- **Setup:** The Tuning tab shows a live graph of the target and measured roll, pitch and yaw rates for the
+  last 10 s (PX4: ATTITUDE and ATTITUDE_TARGET; ArduPilot: PID_TUNING). While the tab is open, the vehicle
+  sends these messages at 20 Hz.
 - **RTK:** "Keep as fixed position" stores the survey-in result of the base station. The next start then
   sends RTCM at once, without a new survey.
 - **Plan:** The Geofence tab shows the fence settings of the vehicle (enable, breach action, maximum altitude

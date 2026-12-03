@@ -478,6 +478,14 @@ impl Sim {
                 roll,
                 pitch,
                 yaw: self.heading.to_radians(),
+                // The measured rate lags the target a little and overshoots it, as a real vehicle does.
+                rollspeed: 0.77 * ((t - 0.08) * 2.0).sin(),
+                pitchspeed: 0.4 * ((t - 0.1) * 1.3).sin(),
+                ..Default::default()
+            }),
+            MavMessage::ATTITUDE_TARGET(apm::ATTITUDE_TARGET_DATA {
+                body_roll_rate: 0.7 * (t * 2.0).sin(),
+                body_pitch_rate: 0.35 * (t * 1.3).sin(),
                 ..Default::default()
             }),
             MavMessage::GLOBAL_POSITION_INT(apm::GLOBAL_POSITION_INT_DATA {

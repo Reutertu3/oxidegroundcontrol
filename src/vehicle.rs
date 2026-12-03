@@ -56,6 +56,29 @@ pub struct Vehicle {
     pub rc: Vec<u16>,
     pub trail: VecDeque<(f64, f64)>,
     pub messages: VecDeque<Message>,
+    pub rates: RateTrace,
+}
+
+/// How long the tuning graph looks back.
+pub const RATE_WINDOW: Duration = Duration::from_secs(10);
+
+/// Body rates in deg/s for roll, pitch and yaw. PX4: ATTITUDE and ATTITUDE_TARGET. ArduPilot: PID_TUNING.
+#[derive(Default)]
+pub struct RateTrace {
+    pub measured: [VecDeque<(Instant, f32)>; 3],
+    pub target: [VecDeque<(Instant, f32)>; 3],
+}
+
+impl RateTrace {
+    fn push(series: &mut VecDeque<(Instant, f32)>, now: Instant, value: f32) {
+        while series
+            .front()
+            .is_some_and(|(t, _)| now.duration_since(*t) > RATE_WINDOW)
+        {
+            series.pop_front();
+        }
+        series.push_back((now, value));
+    }
 }
 
 const fn px4_mode(main: u32, sub: u32) -> u32 {
@@ -300,6 +323,39 @@ impl Vehicle {
             MavMessage::ATTITUDE(a) => {
                 self.roll_deg = a.roll.to_degrees();
                 self.pitch_deg = a.pitch.to_degrees();
+                if self.firmware != Firmware::ArduPilot {
+                    let now = Instant::now();
+                    for (s, v) in self
+                        .rates
+                        .measured
+                        .iter_mut()
+                        .zip([a.rollspeed, a.pitchspeed, a.yawspeed])
+                    {
+                        RateTrace::push(s, now, v.to_degrees());
+                    }
+                }
+            }
+            MavMessage::ATTITUDE_TARGET(a) => {
+                let now = Instant::now();
+                for (s, v) in self
+                    .rates
+                    .target
+                    .iter_mut()
+                    .zip([a.body_roll_rate, a.body_pitch_rate, a.body_yaw_rate])
+                {
+                    RateTrace::push(s, now, v.to_degrees());
+                }
+            }
+            MavMessage::PID_TUNING(p) => {
+                let axis = match p.axis {
+                    apm::PidTuningAxis::PID_TUNING_ROLL => 0,
+                    apm::PidTuningAxis::PID_TUNING_PITCH => 1,
+                    apm::PidTuningAxis::PID_TUNING_YAW => 2,
+                    _ => return,
+                };
+                let now = Instant::now();
+                RateTrace::push(&mut self.rates.measured[axis], now, p.achieved);
+                RateTrace::push(&mut self.rates.target[axis], now, p.desired);
             }
             MavMessage::GLOBAL_POSITION_INT(p) => {
                 self.alt_rel_m = p.relative_alt as f32 / 1000.0;
@@ -387,6 +443,52 @@ mod tests {
             base_mode: apm::MavModeFlag::MAV_MODE_FLAG_SAFETY_ARMED,
             ..Default::default()
         })
+    }
+
+    #[test]
+    fn rate_trace_by_firmware() {
+        let ap = heartbeat(
+            apm::MavAutopilot::MAV_AUTOPILOT_ARDUPILOTMEGA,
+            apm::MavType::MAV_TYPE_QUADROTOR,
+            0,
+        );
+        let mut v = Vehicle::default();
+        v.apply(&header(1, 1), &ap);
+        let attitude = MavMessage::ATTITUDE(apm::ATTITUDE_DATA {
+            pitchspeed: 1.0,
+            ..Default::default()
+        });
+        v.apply(&header(1, 1), &attitude);
+        assert!(v.rates.measured[1].is_empty(), "ArduPilot graphs PID_TUNING only");
+        let pid = MavMessage::PID_TUNING(apm::PID_TUNING_DATA {
+            axis: apm::PidTuningAxis::PID_TUNING_PITCH,
+            desired: 20.0,
+            achieved: 18.0,
+            ..Default::default()
+        });
+        v.apply(&header(1, 1), &pid);
+        assert_eq!((v.rates.target[1][0].1, v.rates.measured[1][0].1), (20.0, 18.0));
+
+        let mut px4 = Vehicle::default();
+        px4.apply(
+            &header(1, 1),
+            &heartbeat(
+                apm::MavAutopilot::MAV_AUTOPILOT_PX4,
+                apm::MavType::MAV_TYPE_QUADROTOR,
+                0,
+            ),
+        );
+        px4.apply(&header(1, 1), &attitude);
+        assert!((px4.rates.measured[1][0].1 - 57.3).abs() < 0.1);
+    }
+
+    #[test]
+    fn rate_trace_forgets_old_samples() {
+        let mut s = VecDeque::new();
+        let now = Instant::now();
+        RateTrace::push(&mut s, now, 1.0);
+        RateTrace::push(&mut s, now + RATE_WINDOW + Duration::from_secs(1), 2.0);
+        assert_eq!(s.len(), 1);
     }
 
     #[test]

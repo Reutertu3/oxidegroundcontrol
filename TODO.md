@@ -26,7 +26,8 @@ tests and a simulated bootloader.
 2. Do a test of each flight mode in the mode selector.
 3. Upload a mission. Download it again. Make sure that the two missions are equal.
 4. Do a test of the parameter download on a slow radio link. Make sure that the software gets all the missing
-   parameters.
+   parameters. On PX4, make sure that the parameter descriptions then come from the vehicle (MAVLink FTP). The FTP
+   reader was examined only with ArduPilot SITL; the PX4 metadata files only with unit tests.
 5. Turn on "Smooth path" in Plan. Fly the mission in ArduCopter SITL: make sure that the vehicle flies the curve
    on the map. Fly it in PX4 SITL: make sure that the upload has one waypoint each 10 m and that the vehicle
    flies the curve without a stop at each waypoint.
@@ -214,15 +215,10 @@ ArduPilot mode needs these Mission Planner functions:
 - Mission items of ArduPilot only (DO_JUMP and the conditional commands), splines, and the auto grid.
 - OxideSim started from the application (refer to the TODO.md of OxideSim).
 
-PX4 mode needs these parameter functions (proposal, not approved yet):
+PX4 mode: the parameter documentation comes from the vehicle (COMPONENT_METADATA and MAVLink FTP), with the
+groups of the file. Changes wait for "Write", as in ArduPilot mode. Still to do:
 
-1. Parameter documentation from the vehicle. PX4 has no documentation server. The vehicle keeps its own
-   `parameters.json.xz`. Find it with COMPONENT_METADATA (or COMPONENT_INFORMATION) and read it with MAVLink FTP, as
-   QGroundControl does. Thus the documentation agrees with the firmware. Use the same `Meta` as for ArduPilot.
-2. Parameter groups from the `group` field of that file, as in QGroundControl. ArduPilot mode keeps the groups of
-   the app.
-3. Files: save `.params` (QGroundControl format) for PX4 and `.param` (Mission Planner format) for ArduPilot. Load
-   both formats for both autopilots. This is done.
-4. Changes wait for "Write" on both autopilots. Decide if PX4 mode sends each change at once, as QGroundControl does.
-5. Both modes: after a write of a parameter that needs a reboot, show a "Reboot vehicle" button.
+- Decide if PX4 mode sends each change at once, as QGroundControl does.
+- Older PX4 releases (before 1.13) send COMPONENT_INFORMATION, not COMPONENT_METADATA. They get no documentation.
+- A parameter file on a web server (`uri` with https) is not read. Only files on the vehicle (`mftp://`) are read.
 

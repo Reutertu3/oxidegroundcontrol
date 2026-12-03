@@ -9,6 +9,7 @@ mod calibration;
 mod comms;
 mod firmware;
 mod formation;
+mod ftp;
 mod joystick;
 mod logs;
 mod manager;

@@ -6,7 +6,7 @@ use eframe::egui::{self, Align2, Key, RichText};
 use super::App;
 use super::theme;
 use crate::manager::{VehicleCmd, VehicleCtx};
-use crate::param_meta::{self, Meta, MetaMap, State};
+use crate::param_meta::{self, Meta, MetaMap, Px4Docs, State};
 use crate::params::{Param, format_value, group, is_integer, read_file, write_file};
 use crate::vehicle::Firmware;
 
@@ -30,6 +30,7 @@ impl App {
             self.param_changes.clear();
             self.param_changes_of = owner;
             self.param_edit = None;
+            self.param_reboot = false;
         }
         let (docs, docs_note) = self.param_docs(ctx, s);
         let screen = ctx.content_rect();
@@ -83,22 +84,33 @@ impl App {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let n = self.param_changes.len();
                         if n == 0 {
-                            return;
-                        }
-                        let label = format!("Write {n} {}", if n == 1 { "change" } else { "changes" });
-                        if ui.add_enabled(connected, theme::primary(&label)).clicked() {
-                            for (name, value) in std::mem::take(&mut self.param_changes) {
-                                self.cmd(VehicleCmd::SetParam(name, value));
+                            if self.param_reboot {
+                                let reboot = ui
+                                    .add_enabled(connected && !s.vehicle.armed, theme::primary("Reboot vehicle"))
+                                    .on_disabled_hover_text("Disarm the vehicle first");
+                                if reboot.clicked() {
+                                    self.cmd(VehicleCmd::Reboot { bootloader: false });
+                                    self.param_reboot = false;
+                                }
+                                ui.label(theme::caption("The vehicle uses some new values after a reboot"));
                             }
-                        }
-                        if ui.button("Discard").clicked() {
-                            self.param_changes.clear();
+                            return;
                         }
                         let reboot = self.param_changes.keys().any(|name| {
                             docs.as_ref()
                                 .and_then(|d| d.get(name))
                                 .is_some_and(|m| m.reboot_required)
                         });
+                        let label = format!("Write {n} {}", if n == 1 { "change" } else { "changes" });
+                        if ui.add_enabled(connected, theme::primary(&label)).clicked() {
+                            for (name, value) in std::mem::take(&mut self.param_changes) {
+                                self.cmd(VehicleCmd::SetParam(name, value));
+                            }
+                            self.param_reboot |= reboot;
+                        }
+                        if ui.button("Discard").clicked() {
+                            self.param_changes.clear();
+                        }
                         if reboot {
                             ui.label(theme::caption("Reboot the vehicle after writing").color(theme::caution()));
                         }
@@ -114,9 +126,17 @@ impl App {
         );
     }
 
-    /// The documentation of the vehicle's parameters, and a note on its state. Only ArduPilot has it at this time.
+    /// The documentation of the vehicle's parameters, and a note on its state.
     fn param_docs(&mut self, ctx: &egui::Context, s: &VehicleCtx) -> (Option<Arc<MetaMap>>, String) {
         let v = &s.vehicle;
+        if v.firmware == Firmware::Px4 {
+            return match &s.px4_docs {
+                Px4Docs::Idle => (None, String::new()),
+                Px4Docs::Asked(_) | Px4Docs::Reading(..) => (None, "Loading the descriptions from the vehicle…".into()),
+                Px4Docs::Ready(docs) => (Some(docs.clone()), "Descriptions from the vehicle".into()),
+                Px4Docs::Failed(e) => (None, format!("No descriptions: {e}")),
+            };
+        }
         // Without a version the newest documentation is used, but only when the parameters are there: the version
         // can still come.
         if v.firmware != Firmware::ArduPilot
@@ -141,26 +161,32 @@ impl App {
 
     fn list_params(&mut self, ui: &mut egui::Ui, s: &VehicleCtx, docs: Option<&MetaMap>) {
         let params = &s.params.params;
-        let mut groups: BTreeMap<&'static str, Vec<&String>> = BTreeMap::new();
+        // The groups of the documentation (PX4), else the groups of the app.
+        let mut groups: BTreeMap<&str, Vec<&String>> = BTreeMap::new();
         for name in params.keys() {
-            groups.entry(group(name)).or_default().push(name);
+            let g = docs
+                .and_then(|d| d.get(name))
+                .map(|m| m.group.as_str())
+                .filter(|g| !g.is_empty())
+                .unwrap_or_else(|| group(name));
+            groups.entry(g).or_default().push(name);
         }
         // "Other" goes last, after the named functions.
-        let order: Vec<&'static str> = groups
+        let order: Vec<&str> = groups
             .keys()
             .copied()
             .filter(|g| *g != "Other")
             .chain(groups.contains_key("Other").then_some("Other"))
             .collect();
-        if let (Some(g), Some(first)) = (self.param_group, order.first())
-            && !groups.contains_key(g)
+        if let (Some(g), Some(first)) = (&self.param_group, order.first())
+            && !groups.contains_key(g.as_str())
         {
-            self.param_group = Some(first);
+            self.param_group = Some(first.to_string());
         }
         let filter = self.param_filter.to_lowercase();
         // A search looks in all parameters, and in the names and descriptions of the documentation.
-        let names: Vec<&String> = match self.param_group {
-            Some(g) if filter.is_empty() => groups.get(g).cloned().unwrap_or_default(),
+        let names: Vec<&String> = match &self.param_group {
+            Some(g) if filter.is_empty() => groups.get(g.as_str()).cloned().unwrap_or_default(),
             _ => params
                 .keys()
                 .filter(|name| {
@@ -198,9 +224,9 @@ impl App {
                             .spacing([theme::SPACE_2, theme::SPACE_1])
                             .show(ui, |ui| {
                                 for (i, g) in order.iter().enumerate() {
-                                    let selected = self.param_group == Some(*g);
+                                    let selected = self.param_group.as_deref() == Some(*g);
                                     if ui.add(button(selected, g, groups[g].len(), GROUP_WIDTH)).clicked() {
-                                        self.param_group = Some(*g);
+                                        self.param_group = Some(g.to_string());
                                         self.param_filter.clear();
                                     }
                                     if i % 2 == 1 {

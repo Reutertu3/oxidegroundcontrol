@@ -8,6 +8,9 @@ All important changes to OxideGroundControl are in this file. The format follows
 
 ### Added
 
+- **Parameters:** For PX4 vehicles, the parameter view shows the descriptions, units, ranges, value lists and bitmasks
+  from the vehicle (component metadata, read with MAVLink FTP). The groups come from the same file.
+- **Parameters:** After a write of a value that needs a reboot, "Reboot vehicle" shows.
 - **NTRIP:** The client sends an NTRIP 2.0 request (HTTP/1.1, with chunked transfer encoding). When the caster does
   not accept it, the client sends an NTRIP 1.0 request on a new connection.
 

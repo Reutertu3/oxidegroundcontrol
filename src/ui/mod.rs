@@ -178,11 +178,13 @@ pub struct App {
     confirm: Option<(Action, Instant)>,
     param_filter: String,
     /// The group that the parameter view shows; `None` shows all parameters.
-    param_group: Option<&'static str>,
+    param_group: Option<String>,
     param_edit: Option<(String, String)>,
     /// Values that the operator changed and did not write yet, and the vehicle (ID, generation) they belong to.
     param_changes: std::collections::BTreeMap<String, f64>,
     param_changes_of: Option<(u8, u64)>,
+    /// Written values need a reboot of the vehicle.
+    param_reboot: bool,
     /// Parameter documentation by vehicle type and firmware version.
     param_docs: std::collections::HashMap<String, crate::param_meta::Shared>,
     show_links: bool,
@@ -293,10 +295,11 @@ impl App {
             confirm: None,
             param_filter: String::new(),
             // Not a group: the view selects the first group when the parameters come.
-            param_group: Some(""),
+            param_group: Some(String::new()),
             param_edit: None,
             param_changes: Default::default(),
             param_changes_of: None,
+            param_reboot: false,
             param_docs: Default::default(),
             show_links: false,
             new_link: links::NewLink::default(),

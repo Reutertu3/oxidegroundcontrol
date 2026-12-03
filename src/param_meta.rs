@@ -1,14 +1,20 @@
-//! ArduPilot parameter documentation: names, descriptions, units, ranges, value lists and bits. ArduPilot makes
-//! it from its source (GPL v3) for each release. The app downloads it, as Mission Planner does, and keeps it in its
-//! cache; it is not part of the app.
+//! Parameter documentation: names, descriptions, units, ranges, value lists and bits.
+//!
+//! ArduPilot makes it from its source (GPL v3) for each release. The app downloads it, as Mission Planner does, and
+//! keeps it in its cache; it is not part of the app. PX4 keeps it on the vehicle (component metadata), and the app
+//! reads it with MAVLink FTP, as QGroundControl does.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use eframe::egui;
-use mavlink::dialects::ardupilotmega::MavType;
+use mavlink::dialects::ardupilotmega::{MavMessage, MavType};
+use serde::Deserialize;
+
+use crate::ftp;
+use crate::vehicle::Target;
 use quick_xml::events::Event;
 use quick_xml::{Reader, XmlVersion};
 
@@ -30,6 +36,8 @@ pub struct Meta {
     pub bits: Vec<(u32, String)>,
     pub reboot_required: bool,
     pub read_only: bool,
+    /// The group of the parameter view. Only PX4 gives one.
+    pub group: String,
 }
 
 pub type MetaMap = HashMap<String, Meta>;
@@ -241,6 +249,201 @@ fn apply(meta: &mut Meta, tag: &str, key: &str, text: &str) {
     }
 }
 
+/// The PX4 parameter documentation, as the vehicle gives it.
+#[derive(Default)]
+pub enum Px4Docs {
+    /// Not requested yet: the parameters load first.
+    #[default]
+    Idle,
+    /// COMPONENT_METADATA is requested.
+    Asked(Instant),
+    /// The general metadata file, and then the parameter file, are read.
+    Reading(ftp::Read, bool),
+    Ready(Arc<MetaMap>),
+    Failed(String),
+}
+
+const ASK_TIMEOUT: Duration = Duration::from_secs(3);
+const COMP_METADATA_TYPE_PARAMETER: u64 = 1;
+
+impl Px4Docs {
+    /// Asks for the documentation, once.
+    pub fn ask(&mut self, target: Target, now: Instant) -> Option<MavMessage> {
+        if !matches!(self, Px4Docs::Idle) {
+            return None;
+        }
+        *self = Px4Docs::Asked(now);
+        Some(crate::manager::command(
+            target,
+            mavlink::dialects::ardupilotmega::MavCmd::MAV_CMD_REQUEST_MESSAGE,
+            [397.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], // COMPONENT_METADATA
+        ))
+    }
+
+    pub fn handle(&mut self, msg: &MavMessage, target: Target, now: Instant) -> Vec<MavMessage> {
+        match (&mut *self, msg) {
+            (Px4Docs::Asked(_), MavMessage::COMPONENT_METADATA(m)) => {
+                let uri = String::from_utf8_lossy(m.uri.as_ref())
+                    .trim_end_matches('\0')
+                    .to_string();
+                self.read(&uri, false, target, now)
+            }
+            (Px4Docs::Reading(read, params), MavMessage::FILE_TRANSFER_PROTOCOL(_)) => {
+                let params = *params;
+                let (mut out, done) = read.handle(msg, now);
+                if let Some(result) = done {
+                    out.extend(self.file(result, params, target, now));
+                }
+                out
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    pub fn tick(&mut self, target: Target, now: Instant) -> Vec<MavMessage> {
+        match self {
+            Px4Docs::Asked(at) if now - *at > ASK_TIMEOUT => {
+                *self = Px4Docs::Failed("the vehicle sends no component metadata".into());
+                Vec::new()
+            }
+            Px4Docs::Reading(read, params) => {
+                let params = *params;
+                let (mut out, done) = read.tick(now);
+                if let Some(result) = done {
+                    out.extend(self.file(result, params, target, now));
+                }
+                out
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// Starts to read a file of the vehicle ("mftp://[;comp=1]path").
+    fn read(&mut self, uri: &str, params: bool, target: Target, now: Instant) -> Vec<MavMessage> {
+        let Some(path) = uri.strip_prefix("mftp://") else {
+            *self = Px4Docs::Failed(format!("the file is not on the vehicle: {uri}"));
+            return Vec::new();
+        };
+        let path = match path.strip_prefix("[;comp=") {
+            Some(rest) => rest.split_once(']').map_or(rest, |(_, p)| p),
+            None => path,
+        };
+        let (read, first) = ftp::Read::start(path, target, now);
+        *self = Px4Docs::Reading(read, params);
+        vec![first]
+    }
+
+    /// Handles a file that was read: the general metadata gives the parameter file, which gives the documentation.
+    fn file(&mut self, result: Result<Vec<u8>, String>, params: bool, target: Target, now: Instant) -> Vec<MavMessage> {
+        let json = match result.and_then(|data| unpack(&data)) {
+            Ok(json) => json,
+            Err(e) => {
+                *self = Px4Docs::Failed(e);
+                return Vec::new();
+            }
+        };
+        if params {
+            *self = match parse_px4(&json) {
+                Ok(docs) => Px4Docs::Ready(Arc::new(docs)),
+                Err(e) => Px4Docs::Failed(e),
+            };
+            return Vec::new();
+        }
+        match parameter_uri(&json) {
+            Some(uri) => self.read(&uri, true, target, now),
+            None => {
+                *self = Px4Docs::Failed("the vehicle has no parameter documentation".into());
+                Vec::new()
+            }
+        }
+    }
+}
+
+/// The text of a file that can be compressed with xz.
+fn unpack(data: &[u8]) -> Result<String, String> {
+    if !data.starts_with(b"\xfd7zXZ\0") {
+        return String::from_utf8(data.to_vec()).map_err(|e| e.to_string());
+    }
+    let mut out = Vec::new();
+    lzma_rs::xz_decompress(&mut &data[..], &mut out).map_err(|e| format!("xz: {e}"))?;
+    String::from_utf8(out).map_err(|e| e.to_string())
+}
+
+/// The URI of the parameter documentation in the general metadata file (`component_general.json`).
+fn parameter_uri(json: &str) -> Option<String> {
+    let general: serde_json::Value = serde_json::from_str(json).ok()?;
+    let types = general.get("metadataTypes")?.as_array()?;
+    let entry = types
+        .iter()
+        .find(|t| t.get("type").and_then(|t| t.as_u64()) == Some(COMP_METADATA_TYPE_PARAMETER))?;
+    // The file on the vehicle first; the fallback is on a web server.
+    [entry.get("uri"), entry.get("uriFallback")]
+        .into_iter()
+        .flatten()
+        .filter_map(|u| u.as_str())
+        .find(|u| u.starts_with("mftp://"))
+        .map(str::to_string)
+}
+
+/// Reads the parameter documentation of PX4 (`parameters.json`, the format of QGroundControl).
+pub fn parse_px4(json: &str) -> Result<MetaMap, String> {
+    #[derive(Deserialize)]
+    struct File {
+        parameters: Vec<Param>,
+    }
+    #[derive(Deserialize, Default)]
+    #[serde(default, rename_all = "camelCase")]
+    struct Param {
+        name: String,
+        short_desc: String,
+        long_desc: String,
+        units: String,
+        min: Option<f64>,
+        max: Option<f64>,
+        increment: Option<f64>,
+        reboot_required: bool,
+        group: String,
+        values: Vec<Value>,
+        bitmask: Vec<Bit>,
+    }
+    #[derive(Deserialize, Default)]
+    #[serde(default)]
+    struct Value {
+        value: f64,
+        description: String,
+    }
+    #[derive(Deserialize, Default)]
+    #[serde(default)]
+    struct Bit {
+        index: u32,
+        description: String,
+    }
+    let file: File = serde_json::from_str(json).map_err(|e| format!("parameters.json: {e}"))?;
+    Ok(file
+        .parameters
+        .into_iter()
+        .map(|p| {
+            let range = match (p.min, p.max) {
+                (Some(lo), Some(hi)) => Some((lo, hi)),
+                _ => None,
+            };
+            let meta = Meta {
+                display_name: p.short_desc,
+                description: p.long_desc,
+                units: p.units,
+                range,
+                increment: p.increment,
+                values: p.values.into_iter().map(|v| (v.value, v.description)).collect(),
+                bits: p.bitmask.into_iter().map(|b| (b.index, b.description)).collect(),
+                reboot_required: p.reboot_required,
+                read_only: false,
+                group: p.group,
+            };
+            (p.name, meta)
+        })
+        .collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -293,5 +496,39 @@ mod tests {
         let log = &m["LOG_BITMASK"];
         assert_eq!(log.bits, [(0, "Fast Attitude".into()), (2, "GPS".into())]);
         assert!(log.read_only);
+    }
+
+    #[test]
+    fn reads_the_px4_documentation() {
+        let general = r#"{"version":1,"metadataTypes":[
+            {"type":0,"uri":"mftp://etc/extras/component_general.json.xz"},
+            {"type":1,"uri":"https://example.com/parameters.json.xz","uriFallback":"mftp://[;comp=1]etc/extras/parameters.json.xz"}]}"#;
+        assert_eq!(
+            parameter_uri(general).as_deref(),
+            Some("mftp://[;comp=1]etc/extras/parameters.json.xz")
+        );
+        let json = r#"{"version":1,"parameters":[
+            {"name":"COM_RC_LOSS_T","type":"Float","default":0.5,"group":"Commander","shortDesc":"RC loss time",
+             "longDesc":"Time after RC loss.","units":"s","min":0,"max":35,"increment":0.1,"decimalPlaces":1},
+            {"name":"NAV_RCL_ACT","type":"Int32","group":"Commander","shortDesc":"RC loss action","rebootRequired":true,
+             "values":[{"value":2,"description":"Return mode"},{"value":0,"description":"Disabled"}]},
+            {"name":"SDLOG_PROFILE","type":"Int32","group":"SD Logging","shortDesc":"Logging topic profile",
+             "bitmask":[{"index":0,"description":"Default set"},{"index":3,"description":"System identification"}]}]}"#;
+        let m = parse_px4(json).unwrap_or_default();
+        let rc = &m["COM_RC_LOSS_T"];
+        assert_eq!((rc.display_name.as_str(), rc.units.as_str()), ("RC loss time", "s"));
+        assert_eq!(
+            (rc.range, rc.increment, rc.group.as_str()),
+            (Some((0.0, 35.0)), Some(0.1), "Commander")
+        );
+        assert!(m["NAV_RCL_ACT"].reboot_required);
+        assert_eq!(m["NAV_RCL_ACT"].values[0], (2.0, "Return mode".into()));
+        assert_eq!(m["SDLOG_PROFILE"].bits[1], (3, "System identification".into()));
+        assert!(parse_px4("{").is_err());
+
+        let mut xz = Vec::new();
+        lzma_rs::xz_compress(&mut json.as_bytes(), &mut xz).unwrap();
+        assert_eq!(unpack(&xz).as_deref(), Ok(json));
+        assert_eq!(unpack(b"{}").as_deref(), Ok("{}"));
     }
 }

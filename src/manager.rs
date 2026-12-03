@@ -15,6 +15,7 @@ use crate::comms::{self, LinkHandle, LinkInfo, LinkKind, PortInfo};
 use crate::joystick::{self, ButtonAction, Joystick, Sticks};
 use crate::logs::Logs;
 use crate::mission::{Kind, Outcome, PlanItem, Transfer};
+use crate::param_meta::Px4Docs;
 use crate::params::ParamStore;
 use crate::vehicle::{Firmware, Target, Vehicle};
 
@@ -105,6 +106,8 @@ pub struct VehicleCtx {
     queued: Vec<Kind>,
     pub calibration: Option<Calibration>,
     pub logs: Logs,
+    /// The parameter documentation of a PX4 vehicle.
+    pub px4_docs: Px4Docs,
     transfer: Option<Transfer>,
     camera_poll: Option<Instant>,
     camera_tries: u8,
@@ -460,6 +463,7 @@ impl Worker {
                 c.handle(msg);
             }
             out.extend(v.logs.handle(msg, target, now));
+            out.extend(v.px4_docs.handle(msg, target, now));
             if is_new_autopilot {
                 out.extend(on_new_vehicle(v, target, now));
             }
@@ -678,6 +682,10 @@ impl Worker {
                     continue;
                 };
                 out.extend(v.logs.tick(target, now));
+                if v.vehicle.firmware == Firmware::Px4 && !v.params.loading() && !v.params.params.is_empty() {
+                    out.extend(v.px4_docs.ask(target, now));
+                }
+                out.extend(v.px4_docs.tick(target, now));
                 out.extend(camera_poll(v, target, now));
                 let (msgs, notes) = v.params.tick(target, now);
                 out.extend(msgs);

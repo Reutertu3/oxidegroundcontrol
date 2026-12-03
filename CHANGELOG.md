@@ -4,7 +4,7 @@ All important changes to OxideGroundControl are in this file. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version numbers follow
 [Semantic Versioning](https://semver.org/). The text follows ASD-STE100 (Simplified Technical English).
 
-## [Unreleased]
+## [0.1.1] - 2026-12-03
 
 ### Added
 
@@ -83,4 +83,5 @@ The first release. The functions are not yet tested on real hardware. Refer to [
 - Under Wine, the Windows exe starts only with `WGPU_BACKEND=vulkan`.
 - More limits are in [TODO.md](https://github.com/Reutertu3/oxidegroundcontrol/blob/master/TODO.md), section 2.2.
 
+[0.1.1]: https://github.com/Reutertu3/oxidegroundcontrol/releases/tag/v0.1.1
 [0.1.0]: https://github.com/Reutertu3/oxidegroundcontrol/releases/tag/v0.1.0

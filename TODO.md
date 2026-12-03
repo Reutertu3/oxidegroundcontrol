@@ -146,8 +146,6 @@ against a simulated u-blox receiver on a pseudo-terminal only.
 
 - SiK radio firmware. At this time, only flight controllers with the PX4 bootloader can be flashed.
 - Survey and corridor mission items. The software ignores these items when it opens a `.plan` file.
-- Geofence settings (FENCE_ENABLE, FENCE_ACTION, GF_ACTION) in the Geofence tab. At this time, set them in
-  Parameters or in Setup, Safety.
 - Camera discovery (CAMERA_INFORMATION), camera settings, and the camera and gimbal state. At this time, the Fly
   view sends photo, video and gimbal commands to the autopilot only.
 - PX4 actuator output assignment (the Actuators page of QGroundControl).

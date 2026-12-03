@@ -190,6 +190,10 @@ impl App {
                     }
                     Layer::Fence => {
                         self.fence_list(ui, list_height);
+                        if s.vehicle.connected() {
+                            egui::CollapsingHeader::new("Fence settings on the vehicle")
+                                .show(ui, |ui| self.param_table(ui, s, "fence_params", super::setup::FENCE));
+                        }
                         (Kind::MAV_MISSION_TYPE_FENCE, &mut self.fence, &s.vehicle_fence, "fence")
                     }
                     Layer::Rally => {

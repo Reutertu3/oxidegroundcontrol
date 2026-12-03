@@ -95,9 +95,6 @@ const SAFETY: ParamRows = &[
     ("BATT_FS_CRT_ACT", "Critical battery action", "", Some(AP_BATT_ACTIONS)),
     ("RTL_ALT", "Return altitude", "cm", None),
     ("RTL_ALTITUDE", "Return altitude", "m", None),
-    ("FENCE_ENABLE", "Geofence", "", Some(ON_OFF)),
-    ("FENCE_ALT_MAX", "Fence max altitude", "m", None),
-    ("FENCE_RADIUS", "Fence radius", "m", None),
     ("ARMING_CHECK", "Arming checks (1 = all)", "", None),
     ("NAV_RCL_ACT", "Radio loss", "", Some(PX4_LOSS_ACTIONS)),
     ("COM_RC_LOSS_T", "Radio loss after", "s", None),
@@ -112,9 +109,31 @@ const SAFETY: ParamRows = &[
     ("BAT_CRIT_THR", "Critical battery at (0–1)", "", None),
     ("BAT_EMERGEN_THR", "Emergency battery at (0–1)", "", None),
     ("RTL_RETURN_ALT", "Return altitude", "m", None),
+    ("COM_DISARM_LAND", "Disarm after landing", "s", None),
+];
+
+/// Shown in Plan, Geofence.
+pub(super) const FENCE: ParamRows = &[
+    ("FENCE_ENABLE", "Geofence", "", Some(ON_OFF)),
+    (
+        "FENCE_ACTION",
+        "Breach action",
+        "",
+        Some(&[
+            (0.0, "Report only"),
+            (1.0, "Return or land"),
+            (2.0, "Land"),
+            (3.0, "SmartRTL, return or land"),
+            (4.0, "Brake or land"),
+            (5.0, "SmartRTL or land"),
+        ]),
+    ),
+    ("FENCE_ALT_MAX", "Max altitude", "m", None),
+    ("FENCE_RADIUS", "Max distance from home", "m", None),
+    ("FENCE_MARGIN", "Margin", "m", None),
     (
         "GF_ACTION",
-        "Geofence breach",
+        "Breach action",
         "",
         Some(&[
             (0.0, "None"),
@@ -125,9 +144,8 @@ const SAFETY: ParamRows = &[
             (5.0, "Land"),
         ]),
     ),
-    ("GF_MAX_HOR_DIST", "Fence radius (0 = off)", "m", None),
-    ("GF_MAX_VER_DIST", "Fence height (0 = off)", "m", None),
-    ("COM_DISARM_LAND", "Disarm after landing", "s", None),
+    ("GF_MAX_HOR_DIST", "Max distance from home (0 = off)", "m", None),
+    ("GF_MAX_VER_DIST", "Max altitude (0 = off)", "m", None),
 ];
 
 const TUNING: ParamRows = &[
@@ -352,7 +370,10 @@ impl App {
                             Tab::Radio => self.radio_tab(ui, s),
                             Tab::FlightModes => self.modes_tab(ui, s),
                             Tab::Frame => self.frame_tab(ui, s),
-                            Tab::Safety => self.param_table(ui, s, "safety", SAFETY),
+                            Tab::Safety => {
+                                self.param_table(ui, s, "safety", SAFETY);
+                                ui.label(theme::caption("The geofence settings are in Plan, Geofence."));
+                            }
                             Tab::Tuning => {
                                 ui.label(theme::caption(
                                     "Change gains in small steps and test each change in a hover.",

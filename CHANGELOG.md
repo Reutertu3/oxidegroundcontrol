@@ -8,6 +8,8 @@ All important changes to OxideGroundControl are in this file. The format follows
 
 ### Added
 
+- **Plan:** The Geofence tab shows the fence settings of the vehicle (enable, breach action, maximum altitude
+  and distance). They moved there from Setup, Safety.
 - **Setup:** Gamepad buttons. Each button can arm, disarm, land, return, start the mission, take a photo,
   start or stop the video, or set a flight mode. The buttons also go to the vehicle in MANUAL_CONTROL.
 - **RTK:** NTRIP client in the Connections window. It forwards RTCM3 from a caster to every vehicle as

@@ -92,6 +92,8 @@ impl Sim {
                 ("BAT_LOW_THR", 0.15),
                 ("RTL_RETURN_ALT", 30.0),
                 ("GF_ACTION", 1.0),
+                ("GF_MAX_HOR_DIST", 500.0),
+                ("GF_MAX_VER_DIST", 120.0),
                 ("BAT1_SOURCE", 0.0),
                 ("BAT1_N_CELLS", 4.0),
                 ("BAT1_V_CHARGED", 4.2),

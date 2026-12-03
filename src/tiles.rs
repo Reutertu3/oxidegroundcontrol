@@ -14,7 +14,9 @@ use walkers::{HttpOptions, HttpTiles, Projector, Tile, TileId, TilePiece, Tiles,
 pub const MAX_DOWNLOAD_TILES: usize = 20_000;
 const TEXTURE_CACHE_MAX: usize = 400;
 /// A sharp tile that arrives fades in over its blurred stand-in in this time, in seconds.
-const FADE: f64 = 0.25;
+const FADE: f64 = 0.3;
+/// A tile drawn this recently, in seconds, can stand in for another while that one fades in.
+const RECENT: f64 = 5.0;
 /// Tiles that the fade remembers. Past this, it starts again; then the tiles on screen show without a fade.
 /// After a zoom out, the loaded tiles of up to this many zoom levels above stand in.
 const STAND_IN_LEVELS: u8 = 3;
@@ -104,6 +106,8 @@ pub struct MapTiles {
     ctx: egui::Context,
     /// When each tile was first drawn sharp.
     sharp_since: HashMap<TileId, f64>,
+    /// When each tile was last drawn sharp and opaque.
+    drawn: HashMap<TileId, f64>,
     /// The blurred stand-in of each tile that was not loaded when it was drawn. Only these tiles fade in.
     waited: HashMap<TileId, Option<TilePiece>>,
 }
@@ -121,6 +125,7 @@ impl MapTiles {
             textures: HashMap::new(),
             ctx: ctx.clone(),
             sharp_since: HashMap::new(),
+            drawn: HashMap::new(),
             waited: HashMap::new(),
         }
     }
@@ -159,6 +164,7 @@ impl MapTiles {
     pub fn paint(&mut self, painter: &egui::Painter, projector: &Projector) {
         if self.sharp_since.len() > FADE_MEMORY_MAX {
             self.sharp_since.clear();
+            self.drawn.clear();
             self.waited.clear();
         }
         let rect = projector.map_rect();
@@ -185,12 +191,19 @@ impl MapTiles {
         let piece = self.at(id);
         let sharp = piece.as_ref().is_some_and(|p| p.uv == FULL_UV);
         let alpha = if sharp {
-            let waited = self.waited.contains_key(&id);
-            let since = *self
-                .sharp_since
-                .entry(id)
-                .or_insert(if waited { now } else { now - FADE });
-            ((now - since) / FADE).clamp(0.0, 1.0) as f32
+            let since = match self.sharp_since.get(&id) {
+                Some(since) => *since,
+                // Drawn sharp for the first time: it fades in when something stands in for it. That is so when it
+                // loaded while its blurred stand-in showed, and when the zoom level changed (the tiles of the level
+                // before are on screen).
+                None => {
+                    let fade = self.waited.contains_key(&id) || self.stand_in_from_level_change(id, now);
+                    let since = if fade { now } else { now - FADE };
+                    self.sharp_since.insert(id, since);
+                    since
+                }
+            };
+            ease(((now - since) / FADE).clamp(0.0, 1.0))
         } else {
             let stand_in = piece.as_ref().map(|p| TilePiece::new(p.tile.clone(), p.uv));
             self.waited.insert(id, stand_in);
@@ -205,8 +218,41 @@ impl MapTiles {
         }
         if let Some(p) = piece.filter(|_| sharp) {
             draw(painter, rect, &p, alpha);
+            if alpha >= 1.0 {
+                self.drawn.insert(id, now);
+            }
         }
         sharp && alpha < 1.0
+    }
+
+    fn recent(&self, id: TileId, now: f64) -> bool {
+        self.drawn.get(&id).is_some_and(|t| now - t < RECENT)
+    }
+
+    /// After a change of the zoom level: true when a tile of the level above was on screen here, or when the tile of
+    /// the level below was. The tile of the level below becomes the blurred stand-in.
+    fn stand_in_from_level_change(&mut self, id: TileId, now: f64) -> bool {
+        if children(id).iter().any(|c| self.recent(*c, now)) {
+            return true;
+        }
+        let Some(zoom) = id.zoom.checked_sub(1) else {
+            return false;
+        };
+        let parent = TileId {
+            x: id.x / 2,
+            y: id.y / 2,
+            zoom,
+        };
+        if !self.recent(parent, now) {
+            return false;
+        }
+        let Some(p) = self.at(parent).filter(|p| p.uv == FULL_UV) else {
+            return false;
+        };
+        let corner = egui::pos2((id.x % 2) as f32 * 0.5, (id.y % 2) as f32 * 0.5);
+        let uv = egui::Rect::from_min_size(corner, egui::vec2(0.5, 0.5));
+        self.waited.insert(id, Some(TilePiece::new(p.tile, uv)));
+        true
     }
 
     /// Paints the loaded tiles of the `levels` zoom levels above `id` on its place, the nearest first.
@@ -215,8 +261,8 @@ impl MapTiles {
             return;
         }
         for child in children(id) {
-            if self.sharp_since.get(&child).is_some_and(|t| now - t >= FADE)
-                && let Some(p) = self.at(child)
+            if self.recent(child, now)
+                && let Some(p) = self.at(child).filter(|p| p.uv == FULL_UV)
             {
                 draw(painter, tile_rect(projector, child), &p, 1.0);
             } else {
@@ -224,6 +270,11 @@ impl MapTiles {
             }
         }
     }
+}
+
+/// Ease-in-out: the fade starts and ends softly.
+fn ease(t: f64) -> f32 {
+    (t * t * (3.0 - 2.0 * t)) as f32
 }
 
 fn children(id: TileId) -> [TileId; 4] {

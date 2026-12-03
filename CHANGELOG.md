@@ -8,9 +8,10 @@ All important changes to OxideGroundControl are in this file. The format follows
 
 ### Changed
 
-- **Map:** Tiles fade in over 0.25 s when they are loaded. While a tile loads after a zoom in, the blurred tile of
-  the lower zoom level stays. After a zoom out, the sharp tiles of up to three zoom levels above stay until the
-  new tile is loaded. Tiles that are in memory show at once.
+- **Map:** Tiles fade in softly over 0.3 s when they are loaded, and when the zoom level changes. While a tile
+  loads after a zoom in, the blurred tile of the lower zoom level stays. After a zoom out, the sharp tiles of up to
+  three zoom levels above stay until the new tile is loaded. When the map moves, tiles that are in memory show at
+  once.
 
 ## [0.1.4] - 2026-12-03
 

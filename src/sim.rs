@@ -533,6 +533,8 @@ impl Sim {
                     }
                     MavCmd::MAV_CMD_MISSION_START if self.armed && !self.mission.is_empty() => {
                         let first = usize::from(self.ardupilot);
+                        // Auto on ArduCopter, Mission on PX4.
+                        self.custom_mode = if self.ardupilot { 3 } else { (4 << 16) | (4 << 24) };
                         self.speed = SPEED;
                         self.enter(first);
                         out.push(self.text("Mission started"));

@@ -137,7 +137,18 @@ pub fn progress(f: &Formation, k: usize, current: usize, (lat, lon): (f64, f64))
 pub fn sync_speed(f: &Formation, k: usize, current: usize, behind_s: f32, max_speed: f32) -> Option<f32> {
     let i = f.items[k].iter().position(|&it| it >= current)?;
     let factor = (1.0 + SYNC_GAIN * behind_s).clamp(1.0 - MAX_CORRECTION, 1.0 + MAX_CORRECTION);
-    Some((f.leg_speeds[k][i] * factor).clamp(MIN_SPEED, max_speed.max(MIN_SPEED)))
+    let planned = *f.leg_speeds[k].get(i).filter(|v| **v > 0.0)?;
+    Some((planned * factor).clamp(MIN_SPEED, max_speed.max(MIN_SPEED)))
+}
+
+/// Vehicle `k` at `pos` still stands where the formation was planned for it, so that its uploaded mission (takeoff
+/// point, start hold) still fits. GNSS noise is smaller than the tolerance.
+pub fn at_start(f: &Formation, k: usize, (lat, lon): (f64, f64)) -> bool {
+    const TOLERANCE_M: f64 = 10.0;
+    f.missions[k].first().is_none_or(|t| {
+        let east = (lon - t.lon) * METRES_PER_DEG * lat.to_radians().cos();
+        east.hypot((lat - t.lat) * METRES_PER_DEG) < TOLERANCE_M
+    })
 }
 
 /// The route samples of the leader (lat, lon, alt, index of the route point they end on), and the index in
@@ -561,5 +572,9 @@ mod tests {
         assert!((slow - 3.75).abs() < 1e-3, "5 m/s × 0.75 = {slow}");
         assert_eq!(sync_speed(&f, 1, f.items[1][1], 0.0, 8.0), Some(5.0));
         assert!(sync_speed(&f, 1, f.items[1][1], 10.0, 6.0).unwrap() <= 6.0);
+        // Without known starts, each vehicle takes off at its first formation point.
+        let (lat, lon) = f.paths[1][0];
+        assert!(at_start(&f, 1, (lat + 3.0 / METRES_PER_DEG, lon)), "GNSS noise");
+        assert!(!at_start(&f, 1, (lat + 50.0 / METRES_PER_DEG, lon)), "moved away");
     }
 }

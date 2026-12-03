@@ -47,6 +47,18 @@ All important changes to OxideGroundControl are in this file. The format follows
 
 - **Simulator:** A repeated mission item is not stored twice.
 
+- **Plan:** After a formation flight, a new upload of the same route used the start points of the last upload.
+  The uploaded formation now stays only while the vehicles fly it or stand at its start points.
+
+- **Plan:** The formation speed control sends no speed to a vehicle that is not in its mission (for example in
+  RTL or Land), and it stops when the leader lands.
+
+- **Plan:** A curve or a smooth path does not go through items that are not navigation items, such as a region
+  of interest.
+
+- **Plan:** After a PX4 upload of a smooth path, the plan keeps its spline waypoints. Before, the plan showed the
+  row of waypoints that went to the vehicle.
+
 - **Plan:** A drag on a waypoint, a fence vertex or a rally point moves it. Before, the map moved.
 
 ## [0.1.2] - 2026-12-03

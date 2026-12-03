@@ -57,6 +57,8 @@ pub(super) struct FormationFlight {
     last: std::time::Instant,
     /// Seconds each follower is behind the leader (negative: ahead), from the last correction.
     behind: [Option<f32>; 2],
+    /// The leader was armed. When it disarms after that, the formation has landed.
+    flown: bool,
 }
 
 impl FormationFlight {
@@ -67,6 +69,7 @@ impl FormationFlight {
             max_speed,
             last: std::time::Instant::now(),
             behind: [None; 2],
+            flown: false,
         }
     }
 }
@@ -79,12 +82,23 @@ impl App {
             return;
         }
         ff.last = std::time::Instant::now();
+        let leader_armed = sh.vehicles.get(&ff.ids[0]).is_some_and(|c| c.vehicle.armed);
+        ff.flown |= leader_armed;
+        if ff.flown && !leader_armed {
+            self.formation_flight = None;
+            self.notify("The formation leader has landed. The speed control has stopped.");
+            return;
+        }
         // The mission item each vehicle flies to, without ArduPilot's home slot, and its position.
         let state: Vec<Option<(usize, (f64, f64))>> = ff
             .ids
             .iter()
             .map(|id| {
                 let v = &sh.vehicles.get(id)?.vehicle;
+                // A vehicle that the pilot took out of its mission (RTL, Land, Hold) gets no speed changes.
+                if !(v.armed && v.in_mission()) {
+                    return None;
+                }
                 let home = usize::from(v.firmware == Firmware::ArduPilot);
                 Some(((v.mission_current? as usize).checked_sub(home)?, v.position?))
             })

@@ -305,6 +305,11 @@ impl Vehicle {
         }
     }
 
+    /// The vehicle flies its mission: Mission on PX4, Auto on ArduPilot.
+    pub fn in_mission(&self) -> bool {
+        matches!(self.mode_name().as_str(), "Mission" | "Auto")
+    }
+
     pub fn mode_name(&self) -> String {
         let modes = self.modes();
         let lookup = |mode: u32| modes.iter().find(|(_, m)| *m == mode).map(|(n, _)| n.to_string());
@@ -708,6 +713,7 @@ mod tests {
         assert_eq!(v.firmware, Firmware::Px4);
         assert!(v.armed);
         assert_eq!(v.mode_name(), "Mission");
+        assert!(v.in_mission());
     }
 
     #[test]

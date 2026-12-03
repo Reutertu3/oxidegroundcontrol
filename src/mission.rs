@@ -510,15 +510,18 @@ pub fn survey(area: &[(f64, f64)], s: Survey, alt: f32) -> Vec<PlanItem> {
 /// Distance between the points of a sampled spline. PX4 gets one waypoint per step.
 pub const SPLINE_STEP_M: f64 = 10.0;
 
-/// The points of a curve through the positions of `items`: a uniform Catmull-Rom spline on the legs that end
-/// on a spline waypoint, straight lines elsewhere. Each point is (lat, lon, alt, index of the item it ends on).
-/// ponytail: uniform Catmull-Rom can overshoot where leg lengths differ a lot; use centripetal if that matters.
 /// A point of a sampled path: latitude, longitude, altitude and the index of the item it ends on.
 pub type PathPoint = (f64, f64, f32, usize);
 
+/// The points of a curve through the positions of the navigation items: a uniform Catmull-Rom spline on the legs
+/// that end on a spline waypoint, straight lines elsewhere. Items such as a region of interest are not on the path.
+/// ponytail: uniform Catmull-Rom can overshoot where leg lengths differ a lot; use centripetal if that matters.
 /// `curve` scales the tangents at the waypoints: 0 gives sharp corners, 1 a Catmull-Rom curve.
 pub fn smooth_path(items: &[PlanItem], step_m: f64, curve: f64) -> Vec<PathPoint> {
-    let at: Vec<usize> = (0..items.len()).filter(|&i| items[i].has_position()).collect();
+    // MAVLink numbers the navigation commands below MAV_CMD_NAV_LAST (95).
+    let at: Vec<usize> = (0..items.len())
+        .filter(|&i| items[i].has_position() && (items[i].command as u32) < 95)
+        .collect();
     let Some(&first) = at.first() else { return Vec::new() };
     let (lat0, lon0) = (items[first].lat, items[first].lon);
     let east_per_deg = METRES_PER_DEG * lat0.to_radians().cos().max(0.01);
@@ -638,6 +641,19 @@ mod tests {
             }
         );
         assert_eq!(px4.last(), items.last());
+
+        // A region of interest between the waypoints is not a point of the curve.
+        let mut with_roi = items.clone();
+        let roi = PlanItem::new(
+            MavCmd::MAV_CMD_DO_SET_ROI_LOCATION,
+            lat + 5.0 * dlat,
+            lon - 5.0 * dlon,
+            0.0,
+        );
+        with_roi.insert(2, roi);
+        let roi_path = smooth_path(&with_roi, 10.0, 1.0);
+        assert_eq!(roi_path.len(), path.len());
+        assert!(roi_path.iter().all(|p| p.3 != 2));
 
         set_splines(&mut items, false);
         assert_eq!(items[1].command, MavCmd::MAV_CMD_NAV_WAYPOINT);

@@ -239,7 +239,10 @@ impl App {
             });
             ui.end_row();
             ui.label("First system ID");
-            ui.add_enabled(!running, egui::DragValue::new(&mut sim.first_id).range(1..=250));
+            ui.add_enabled(
+                !running,
+                egui::DragValue::new(&mut sim.first_id).range(1..=250 - sim.count),
+            );
             ui.end_row();
         });
         let size = egui::vec2(LABEL_WIDTH, theme::COMMAND_HEIGHT);

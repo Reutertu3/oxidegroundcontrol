@@ -506,8 +506,13 @@ impl eframe::App for App {
         }
 
         let formation_mission = matches!(&self.formation_plan, Some(Ok(f)) if f.missions.contains(&vc.vehicle_mission));
-        if (self.active, vc.mission_rev) != self.plan_rev && formation_mission {
-            // The formation missions go to the vehicles; the plan keeps the route they come from.
+        if (self.active, vc.mission_rev) != self.plan_rev
+            && (formation_mission
+                || (vc.vehicle_mission != self.plan
+                    && vc.vehicle_mission == mission::expand_splines(&self.plan, mission::SPLINE_STEP_M)))
+        {
+            // The plan keeps the route that the vehicle missions come from: the formation route, or the spline
+            // waypoints that went to PX4 as a row of waypoints.
             self.plan_rev = (self.active, vc.mission_rev);
         }
         if (self.active, vc.mission_rev) != self.plan_rev {
@@ -574,7 +579,20 @@ impl eframe::App for App {
         };
         self.formation_plan =
             (editing && self.plan_layer == map::Layer::Formation).then(|| match &self.formation_uploaded {
-                Some((plan, set, f)) if *plan == self.plan && *set == self.formation => Ok(f.clone()),
+                // The uploaded formation stays while the vehicles fly it or still stand at its start points. After
+                // a flight, the next upload starts from where the vehicles are.
+                Some((plan, set, f))
+                    if *plan == self.plan
+                        && *set == self.formation
+                        && (0..3).all(|k| {
+                            let v = self.formation_vehicles[k].and_then(|id| s.vehicles.get(&id));
+                            v.is_none_or(|c| {
+                                c.vehicle.armed || c.vehicle.position.is_none_or(|p| formation::at_start(f, k, p))
+                            })
+                        }) =>
+                {
+                    Ok(f.clone())
+                }
                 _ => {
                     let start = |id: Option<u8>| id.and_then(|id| s.vehicles.get(&id)?.vehicle.position);
                     formation::plan(&self.plan, self.formation, self.formation_vehicles.map(start))

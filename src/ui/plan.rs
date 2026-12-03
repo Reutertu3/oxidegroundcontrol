@@ -323,6 +323,13 @@ impl App {
                     format!("Follower 1 ({})", roles[0]),
                     format!("Follower 2 ({})", roles[1]),
                 ];
+                for (k, height) in f.heights.iter_mut().enumerate() {
+                    ui.label(format!("Height of follower {}", k + 1)).on_hover_text(
+                        "Above (+) or below (−) the leader. A height step adds safety between the vehicles.",
+                    );
+                    ui.add(units::distance_field(height).range(-100.0..=100.0));
+                    ui.end_row();
+                }
                 for (k, name) in names.iter().enumerate() {
                     ui.label(name);
                     let slot = &mut slots[k];

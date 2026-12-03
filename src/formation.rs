@@ -17,6 +17,8 @@ const SPEED_STEP: f32 = 0.2;
 const START_HOLD_S: f32 = 5.0;
 /// Limits the miter at a sharp corner. Above it, the inner vehicle would fly backwards.
 const MAX_MITER: f64 = 3.0;
+/// No vehicle of the formation may fly lower above home.
+const MIN_ALT_M: f32 = 2.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Shape {
@@ -66,6 +68,8 @@ pub struct Settings {
     pub speed: f32,
     /// No vehicle flies faster. In a curve, the formation slows down so that the outer vehicle keeps this limit.
     pub max_speed: f32,
+    /// Height of follower 1 and follower 2 above (+) or below (−) the leader.
+    pub heights: [f32; 2],
 }
 
 impl Default for Settings {
@@ -75,6 +79,7 @@ impl Default for Settings {
             spacing_m: 10.0,
             speed: 5.0,
             max_speed: 8.0,
+            heights: [0.0; 2],
         }
     }
 }
@@ -180,7 +185,16 @@ pub fn plan(items: &[PlanItem], s: Settings, starts: [Option<(f64, f64)>; 3]) ->
         }
     }
 
-    let alt0 = samples[0].2;
+    let offset = [0.0, s.heights[0], s.heights[1]];
+    let lowest = samples.iter().map(|p| p.2).fold(f32::MAX, f32::min);
+    for (k, h) in s.heights.iter().enumerate() {
+        if lowest + h < MIN_ALT_M {
+            return Err(format!(
+                "Follower {} would fly lower than {MIN_ALT_M} m above home. Make its height offset larger.",
+                k + 1
+            ));
+        }
+    }
     let transit: Vec<f32> = (0..3)
         .map(|k| {
             starts[k].map_or(0.0, |(lat, lon)| {
@@ -195,6 +209,7 @@ pub fn plan(items: &[PlanItem], s: Settings, starts: [Option<(f64, f64)>; 3]) ->
     let mut speeds = [(0.0f32, 0.0f32); 3];
     for k in 0..3 {
         let at = |i: usize| to_global(pos[k][i]);
+        let alt0 = samples[0].2 + offset[k];
         let (lat, lon) = starts[k].unwrap_or_else(|| at(0));
         let m = &mut missions[k];
         m.push(PlanItem::new(MavCmd::MAV_CMD_NAV_TAKEOFF, lat, lon, alt0));
@@ -216,7 +231,12 @@ pub fn plan(items: &[PlanItem], s: Settings, starts: [Option<(f64, f64)>; 3]) ->
                 m.push(change_speed(v));
             }
             let (lat, lon) = at(i);
-            m.push(PlanItem::new(MavCmd::MAV_CMD_NAV_WAYPOINT, lat, lon, samples[i].2));
+            m.push(PlanItem::new(
+                MavCmd::MAV_CMD_NAV_WAYPOINT,
+                lat,
+                lon,
+                samples[i].2 + offset[k],
+            ));
         }
         let (lat, lon) = at(n - 1);
         m.push(PlanItem::new(MavCmd::MAV_CMD_NAV_LAND, lat, lon, 0.0));
@@ -310,6 +330,31 @@ mod tests {
         };
         assert!(plan(&items, s, [None; 3]).unwrap_err().contains("waypoint 3"));
         assert!(plan(&route(&[(0.0, 0.0)], false), s, [None; 3]).is_err());
+    }
+
+    #[test]
+    fn followers_keep_their_height_offset() {
+        let items = route(&[(0.0, 0.0), (0.0, 100.0)], false);
+        let s = Settings {
+            heights: [5.0, -3.0],
+            ..Settings::default()
+        };
+        let f = plan(&items, s, [None; 3]).unwrap();
+        let alts = |k: usize| -> Vec<f32> {
+            f.missions[k]
+                .iter()
+                .filter(|it| it.command != MavCmd::MAV_CMD_DO_CHANGE_SPEED && it.command != MavCmd::MAV_CMD_NAV_LAND)
+                .map(|it| it.alt)
+                .collect()
+        };
+        assert!(alts(0).iter().all(|&a| a == 20.0));
+        assert!(alts(1).iter().all(|&a| a == 25.0));
+        assert!(alts(2).iter().all(|&a| a == 17.0));
+        let low = Settings {
+            heights: [0.0, -19.0],
+            ..Settings::default()
+        };
+        assert!(plan(&items, low, [None; 3]).unwrap_err().starts_with("Follower 2"));
     }
 
     #[test]

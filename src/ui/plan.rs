@@ -260,126 +260,132 @@ impl App {
     pub(super) fn plan_panel(&mut self, ctx: &egui::Context, sh: &Shared, s: &VehicleCtx) {
         let max_height = ctx.content_rect().height() - 120.0;
         let (mut open, mut save) = (false, false);
-        theme::card(ctx, "plan", Align2::LEFT_TOP, [theme::EDGE, theme::CONTENT_TOP], |ui| {
-            ui.set_width(PANEL_WIDTH);
-            ui.horizontal(|ui| {
-                theme::title(ui, "Plan");
-                if let Some(busy) = s.mission_busy {
-                    ui.spinner();
-                    ui.label(theme::caption(busy));
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    save = ui
-                        .add_enabled(
-                            !(self.plan.is_empty() && self.fence.is_empty() && self.rally.is_empty()),
-                            egui::Button::new("Save…"),
-                        )
-                        .clicked();
-                    open = ui.button("Open…").clicked();
-                });
-            });
-            ui.horizontal(|ui| {
-                for (layer, name) in [
-                    (Layer::Mission, "Mission"),
-                    (Layer::Fence, "Geofence"),
-                    (Layer::Rally, "Rally points"),
-                    (Layer::Survey, "Survey"),
-                    (Layer::Formation, "Formation"),
-                ] {
-                    ui.selectable_value(&mut self.plan_layer, layer, name);
-                }
-            });
-            ui.separator();
-            let list_height = max_height - 340.0;
-            let (kind, items, on_vehicle, what) = match self.plan_layer {
-                Layer::Mission => {
-                    self.mission_list(ui, list_height);
-                    self.spline_toggle(ui, s);
-                    (
-                        Kind::MAV_MISSION_TYPE_MISSION,
-                        &mut self.plan,
-                        &s.vehicle_mission,
-                        "mission",
-                    )
-                }
-                Layer::Fence => {
-                    self.fence_list(ui, list_height);
-                    if s.vehicle.connected() {
-                        egui::CollapsingHeader::new("Fence settings on the vehicle")
-                            .show(ui, |ui| self.param_table(ui, s, "fence_params", super::setup::FENCE));
+        theme::card(
+            ctx,
+            "plan",
+            Align2::LEFT_TOP,
+            [theme::EDGE, theme::content_top(ctx)],
+            |ui| {
+                ui.set_width(PANEL_WIDTH);
+                ui.horizontal(|ui| {
+                    theme::title(ui, "Plan");
+                    if let Some(busy) = s.mission_busy {
+                        ui.spinner();
+                        ui.label(theme::caption(busy));
                     }
-                    (Kind::MAV_MISSION_TYPE_FENCE, &mut self.fence, &s.vehicle_fence, "fence")
-                }
-                Layer::Formation => {
-                    self.formation_panel(ui, sh);
-                    return;
-                }
-                Layer::Survey => {
-                    self.survey_panel(ui);
-                    (
-                        Kind::MAV_MISSION_TYPE_MISSION,
-                        &mut self.plan,
-                        &s.vehicle_mission,
-                        "mission",
-                    )
-                }
-                Layer::Rally => {
-                    rally_list(ui, &mut self.rally, list_height);
-                    (
-                        Kind::MAV_MISSION_TYPE_RALLY,
-                        &mut self.rally,
-                        &s.vehicle_rally,
-                        "rally points",
-                    )
-                }
-            };
-            ui.separator();
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        save = ui
+                            .add_enabled(
+                                !(self.plan.is_empty() && self.fence.is_empty() && self.rally.is_empty()),
+                                egui::Button::new("Save…"),
+                            )
+                            .clicked();
+                        open = ui.button("Open…").clicked();
+                    });
+                });
+                ui.horizontal(|ui| {
+                    for (layer, name) in [
+                        (Layer::Mission, "Mission"),
+                        (Layer::Fence, "Geofence"),
+                        (Layer::Rally, "Rally points"),
+                        (Layer::Survey, "Survey"),
+                        (Layer::Formation, "Formation"),
+                    ] {
+                        ui.selectable_value(&mut self.plan_layer, layer, name);
+                    }
+                });
+                ui.separator();
+                let list_height = max_height - 340.0;
+                let (kind, items, on_vehicle, what) = match self.plan_layer {
+                    Layer::Mission => {
+                        self.mission_list(ui, list_height);
+                        self.spline_toggle(ui, s);
+                        (
+                            Kind::MAV_MISSION_TYPE_MISSION,
+                            &mut self.plan,
+                            &s.vehicle_mission,
+                            "mission",
+                        )
+                    }
+                    Layer::Fence => {
+                        self.fence_list(ui, list_height);
+                        if s.vehicle.connected() {
+                            egui::CollapsingHeader::new("Fence settings on the vehicle")
+                                .show(ui, |ui| self.param_table(ui, s, "fence_params", super::setup::FENCE));
+                        }
+                        (Kind::MAV_MISSION_TYPE_FENCE, &mut self.fence, &s.vehicle_fence, "fence")
+                    }
+                    Layer::Formation => {
+                        self.formation_panel(ui, sh);
+                        return;
+                    }
+                    Layer::Survey => {
+                        self.survey_panel(ui);
+                        (
+                            Kind::MAV_MISSION_TYPE_MISSION,
+                            &mut self.plan,
+                            &s.vehicle_mission,
+                            "mission",
+                        )
+                    }
+                    Layer::Rally => {
+                        rally_list(ui, &mut self.rally, list_height);
+                        (
+                            Kind::MAV_MISSION_TYPE_RALLY,
+                            &mut self.rally,
+                            &s.vehicle_rally,
+                            "rally points",
+                        )
+                    }
+                };
+                ui.separator();
 
-            let idle = s.mission_busy.is_none() && s.vehicle.connected();
-            let mut send = None;
-            ui.columns(2, |cols| {
-                if cols[0].add_enabled(idle, theme::primary("Upload")).clicked() {
-                    let upload = if kind == Kind::MAV_MISSION_TYPE_MISSION && !s.vehicle.native_splines() {
-                        mission::expand_splines(items, mission::SPLINE_STEP_M)
-                    } else {
-                        items.clone()
-                    };
-                    send = Some(VehicleCmd::Upload(kind, upload));
+                let idle = s.mission_busy.is_none() && s.vehicle.connected();
+                let mut send = None;
+                ui.columns(2, |cols| {
+                    if cols[0].add_enabled(idle, theme::primary("Upload")).clicked() {
+                        let upload = if kind == Kind::MAV_MISSION_TYPE_MISSION && !s.vehicle.native_splines() {
+                            mission::expand_splines(items, mission::SPLINE_STEP_M)
+                        } else {
+                            items.clone()
+                        };
+                        send = Some(VehicleCmd::Upload(kind, upload));
+                    }
+                    if cols[1].add_enabled(idle, egui::Button::new("Download")).clicked() {
+                        send = Some(VehicleCmd::Download(kind));
+                    }
+                    if cols[0].add_enabled(idle, egui::Button::new("Clear vehicle")).clicked() {
+                        send = Some(VehicleCmd::Clear(kind));
+                    }
+                    if cols[1]
+                        .add_enabled(!items.is_empty(), egui::Button::new("Discard plan"))
+                        .clicked()
+                    {
+                        items.clear();
+                    }
+                });
+                let unsynced = items != on_vehicle;
+                if unsynced {
+                    ui.label(
+                        RichText::new(format!(
+                            "⚠ The {what} is different from the {what} on the vehicle. Upload it to use it."
+                        ))
+                        .color(theme::caution())
+                        .size(theme::TYPE_CAPTION),
+                    );
                 }
-                if cols[1].add_enabled(idle, egui::Button::new("Download")).clicked() {
-                    send = Some(VehicleCmd::Download(kind));
+                if let Some(cmd) = send {
+                    self.cmd(cmd);
                 }
-                if cols[0].add_enabled(idle, egui::Button::new("Clear vehicle")).clicked() {
-                    send = Some(VehicleCmd::Clear(kind));
+                if matches!(self.plan_layer, Layer::Mission | Layer::Survey) {
+                    self.action_button(
+                        ui,
+                        Action::StartMission,
+                        idle && !unsynced && !s.vehicle_mission.is_empty(),
+                    );
                 }
-                if cols[1]
-                    .add_enabled(!items.is_empty(), egui::Button::new("Discard plan"))
-                    .clicked()
-                {
-                    items.clear();
-                }
-            });
-            let unsynced = items != on_vehicle;
-            if unsynced {
-                ui.label(
-                    RichText::new(format!(
-                        "⚠ The {what} is different from the {what} on the vehicle. Upload it to use it."
-                    ))
-                    .color(theme::caution())
-                    .size(theme::TYPE_CAPTION),
-                );
-            }
-            if let Some(cmd) = send {
-                self.cmd(cmd);
-            }
-            if matches!(self.plan_layer, Layer::Mission | Layer::Survey) {
-                self.action_button(
-                    ui,
-                    Action::StartMission,
-                    idle && !unsynced && !s.vehicle_mission.is_empty(),
-                );
-            }
-        });
+            },
+        );
         if open {
             self.open_plan();
         }

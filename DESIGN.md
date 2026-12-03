@@ -110,7 +110,9 @@ Scale: 4, 8, 12, 16, 24. Tokens: `SPACE_1` = 4, `SPACE_2` = 8, `SPACE_3` = 12, `
 - Between groups in a panel: 16.
 - Panel padding: 16. It is never smaller than the gaps in the panel.
 - Screen edge and space between floating panels: 12 (`EDGE`).
-- The top bar is 48 high (`BAR_HEIGHT`) and goes across the full width. Panels start at `CONTENT_TOP` = 60.
+- The top bar goes across the full width. Each row is 48 high (`BAR_HEIGHT`). When its groups do not fit in one
+  row, the vehicle state goes to a second row; in a narrow window the map controls too, and the second row wraps
+  between its groups. Panels start 12 below the bar (`content_top()`), 60 for one row.
 
 ## Alignment
 

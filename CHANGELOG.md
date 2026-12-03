@@ -4,6 +4,20 @@ All important changes to OxideGroundControl are in this file. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version numbers follow
 [Semantic Versioning](https://semver.org/). The text follows ASD-STE100 (Simplified Technical English).
 
+## [Unreleased]
+
+### Added
+
+- **Top bar:** A "SIMULATION" chip with a Stop button shows while the simulated vehicles of the app run.
+
+### Fixed
+
+- **Settings:** "Stop the simulation" removes the simulated vehicles. Before, they stayed in the list and on the
+  map as "LINK LOST". Messages that come on a link after it closes are ignored.
+
+- **Top bar:** In a narrow window, the items of the top bar overlapped. Now the vehicle state goes to a second
+  row, and in a very narrow window the map controls too. The panels start below the bar.
+
 ## [0.1.3] - 2026-12-03
 
 ### Added

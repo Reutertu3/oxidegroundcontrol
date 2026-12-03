@@ -106,7 +106,6 @@ pub const SPACE_4: f32 = 16.0;
 pub const SPACE_6: f32 = 24.0;
 pub const EDGE: f32 = SPACE_3;
 pub const BAR_HEIGHT: f32 = 48.0;
-pub const CONTENT_TOP: f32 = BAR_HEIGHT + EDGE;
 
 // Radii.
 pub const RADIUS_CONTROL: u8 = 2;
@@ -258,7 +257,7 @@ pub fn card<R>(
 /// The bar docked across the top edge.
 pub fn top_bar(ctx: &egui::Context, add: impl FnOnce(&mut egui::Ui)) {
     let width = ctx.content_rect().width();
-    egui::Area::new(egui::Id::unique("top_bar"))
+    let bar = egui::Area::new(egui::Id::unique("top_bar"))
         .fixed_pos([0.0, 0.0])
         .show(ctx, |ui| {
             Frame::new()
@@ -266,13 +265,34 @@ pub fn top_bar(ctx: &egui::Context, add: impl FnOnce(&mut egui::Ui)) {
                 .inner_margin(Margin::symmetric(SPACE_4 as i8, 0))
                 .show(ui, |ui| {
                     ui.set_width(width - 2.0 * SPACE_4);
-                    ui.set_height(BAR_HEIGHT);
-                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), add);
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    ui.vertical(add);
                 });
             let r = ui.min_rect();
             ui.painter()
                 .hline(r.x_range(), r.bottom() - 0.5, Stroke::new(1.0, hairline()));
         });
+    let height = bar.response.rect.height();
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique("top_bar_height"), height));
+}
+
+/// One row of the top bar, `BAR_HEIGHT` high. A wrapping row grows by a row height for each line.
+pub fn bar_row<R>(ui: &mut egui::Ui, wrap: bool, add: impl FnOnce(&mut egui::Ui) -> R) -> egui::InnerResponse<R> {
+    let layout = egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(wrap);
+    ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), BAR_HEIGHT), layout, |ui| {
+        ui.set_min_height(BAR_HEIGHT);
+        if wrap {
+            ui.spacing_mut().item_spacing.y = SPACE_2;
+        }
+        add(ui)
+    })
+}
+
+/// Where the panels start: below the top bar, which has one or more rows.
+pub fn content_top(ctx: &egui::Context) -> f32 {
+    ctx.data(|d| d.get_temp(egui::Id::unique("top_bar_height")))
+        .unwrap_or(BAR_HEIGHT)
+        + EDGE
 }
 
 pub fn title(ui: &mut egui::Ui, text: &str) {

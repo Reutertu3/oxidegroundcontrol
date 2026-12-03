@@ -471,9 +471,9 @@ impl App {
         let screen = ctx.content_rect();
         let size = egui::vec2(
             (screen.width() - 2.0 * (theme::EDGE + theme::SPACE_4)).min(PANEL_WIDTH),
-            screen.height() - theme::CONTENT_TOP - theme::EDGE - 2.0 * theme::SPACE_4,
+            screen.height() - theme::content_top(ctx) - theme::EDGE - 2.0 * theme::SPACE_4,
         );
-        theme::card(ctx, "setup", Align2::CENTER_TOP, [0.0, theme::CONTENT_TOP], |ui| {
+        theme::card(ctx, "setup", Align2::CENTER_TOP, [0.0, theme::content_top(ctx)], |ui| {
             ui.set_width(size.x);
             ui.set_height(size.y);
             ui.horizontal_top(|ui| {

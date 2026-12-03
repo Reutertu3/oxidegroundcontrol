@@ -80,6 +80,8 @@ pub enum Command {
     Rtcm(Vec<u8>),
     /// Opens or closes the link to the simulated vehicles. It is not kept in the settings.
     SimLink(bool),
+    /// Removes these vehicles from the list, for example the simulated vehicles when they stop.
+    Forget(Vec<u8>),
 }
 
 /// Everything known about one vehicle.
@@ -202,7 +204,8 @@ pub struct Traffic {
 }
 
 enum Event {
-    Mav(MavHeader, Box<MavMessage>),
+    /// A message and the ID of the link it came on.
+    Mav(u32, MavHeader, Box<MavMessage>),
     Ui(Command),
 }
 
@@ -330,7 +333,12 @@ impl Worker {
         self.joystick = Joystick::open();
         loop {
             match rx.recv_timeout(TICK) {
-                Ok(Event::Mav(header, msg)) => self.on_mav(&header, &msg),
+                // A link that was just closed can still deliver; its vehicles must not come back.
+                Ok(Event::Mav(link, header, msg)) => {
+                    if self.links.iter().any(|l| l.id == link) {
+                        self.on_mav(&header, &msg)
+                    }
+                }
                 Ok(Event::Ui(cmd)) => self.on_command(cmd),
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return,
@@ -341,7 +349,8 @@ impl Worker {
 
     fn add_link(&mut self, kind: LinkKind, auto: bool) {
         let tx = self.tx.clone();
-        let deliver = Box::new(move |h, m| tx.send(Event::Mav(h, Box::new(m))).is_ok());
+        let link = self.next_link_id;
+        let deliver = Box::new(move |h, m| tx.send(Event::Mav(link, h, Box::new(m))).is_ok());
         self.links
             .push(LinkHandle::spawn(self.next_link_id, kind, auto, deliver));
         self.next_link_id += 1;
@@ -444,6 +453,10 @@ impl Worker {
     fn on_command(&mut self, cmd: Command) {
         match cmd {
             Command::AddLink(kind) => self.add_link(kind, false),
+            Command::Forget(ids) => {
+                let mut s = self.shared.lock().unwrap();
+                s.vehicles.retain(|id, _| !ids.contains(id));
+            }
             Command::SimLink(open) => {
                 let kind = LinkKind::UdpListen { port: SIM_PORT };
                 self.links.retain(|l| l.kind != kind);
@@ -882,5 +895,42 @@ mod tests {
         targets.sort();
         targets.dedup();
         assert_eq!(targets, vec![1, 2]);
+    }
+
+    #[test]
+    fn stopped_simulation_leaves_no_vehicles() {
+        let manager = Manager::start(
+            egui::Context::default(),
+            LinkSettings {
+                autoconnect_usb: false,
+                udp_listen: false,
+                manual: Vec::new(),
+            },
+        );
+        manager.send(Command::SimLink(true));
+        let sim = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let mut frame = Vec::new();
+        let header = MavHeader {
+            system_id: 9,
+            component_id: 1,
+            sequence: 0,
+        };
+        let hb = heartbeat(apm::MavAutopilot::MAV_AUTOPILOT_PX4);
+        mavlink::write_versioned_msg(&mut frame, MavlinkVersion::V2, header, &hb).unwrap();
+        let send = || sim.send_to(&frame, ("127.0.0.1", SIM_PORT)).map(|_| ());
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !manager.shared.lock().unwrap().vehicles.contains_key(&9) {
+            assert!(Instant::now() < deadline, "simulated vehicle not discovered");
+            let _ = send();
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        manager.send(Command::SimLink(false));
+        manager.send(Command::Forget(vec![9]));
+        for _ in 0..6 {
+            let _ = send();
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(!manager.shared.lock().unwrap().vehicles.contains_key(&9));
     }
 }

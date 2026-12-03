@@ -178,6 +178,9 @@ pub struct App {
     notice: Option<(String, Instant)>,
     setup_tab: setup::Tab,
     settings_tab: settings::Tab,
+    /// Width of the view tabs, the vehicle state, the readouts and the map controls in the top bar, from the last
+    /// frame.
+    bar_widths: [f32; 4],
     sim: settings::Simulation,
     /// The source table of the NTRIP caster, while or after it is fetched.
     mounts: Option<rtk::MountList>,
@@ -214,6 +217,15 @@ pub struct App {
     video_source: String,
     /// The source came from the command line, so it is not saved.
     video_source_from_args: bool,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum BarRows {
+    One,
+    /// View tabs and map controls, then the vehicle.
+    Two,
+    /// View tabs, then the vehicle and the map controls.
+    Narrow,
 }
 
 impl App {
@@ -269,6 +281,7 @@ impl App {
             tuning_axis: 0,
             fast_rates: false,
             settings_tab: settings::Tab::default(),
+            bar_widths: [0.0; 4],
             sim: settings::Simulation::default(),
             mounts: None,
             gps_status_rate: false,
@@ -318,107 +331,172 @@ impl App {
         self.notice = Some((text.into(), Instant::now()));
     }
 
+    /// The top bar: view tabs, the state of the active vehicle, its readouts and the map controls. When they do not
+    /// fit in one row, the vehicle goes to a second row, and in a narrow window the map controls too. The second
+    /// row wraps between its groups.
     fn top_bar(&mut self, ctx: &egui::Context, s: &Shared, vc: &VehicleCtx) {
-        let v = &vc.vehicle;
+        let width = ctx.content_rect().width() - 2.0 * theme::SPACE_4;
+        let rows = Self::bar_rows(self.bar_widths, width);
+        let mut w = self.bar_widths;
+        let group = |ui: &mut egui::Ui, add: &mut dyn FnMut(&mut egui::Ui)| ui.horizontal(add).response.rect.width();
         theme::top_bar(ctx, |ui| {
-            ui.label(RichText::new("Oxide").heading());
-            ui.add_space(theme::SPACE_2);
-            for (view, label) in [
-                (View::Fly, "Fly"),
-                (View::Plan, "Plan"),
-                (View::Setup, "Setup"),
-                (View::Params, "Parameters"),
-                (View::Settings, "Settings"),
-            ] {
-                ui.selectable_value(&mut self.view, view, label);
-            }
-            ui.separator();
-
-            if s.vehicles.len() > 1 {
-                let current = self
-                    .active
-                    .map_or("No vehicle".to_string(), |id| format!("Vehicle {id}"));
-                egui::ComboBox::from_id_salt("vehicle")
-                    .selected_text(current)
-                    .width(120.0)
-                    .show_ui(ui, |ui| {
-                        for (id, other) in &s.vehicles {
-                            let label = format!("Vehicle {id} ({})", other.vehicle.firmware_name());
-                            ui.selectable_value(&mut self.active, Some(*id), label);
-                        }
-                    });
-            }
-            match (v.connected(), v.armed) {
-                (false, _) if v.target.is_some() => theme::chip(ui, "LINK LOST", theme::warning()),
-                (false, _) => theme::chip(ui, "NO VEHICLE", theme::muted()),
-                (true, true) => theme::chip(ui, "ARMED", theme::caution()),
-                (true, false) => theme::chip(ui, "DISARMED", theme::engaged()),
-            }
-            self.formation_chip(ui);
-            if v.target.is_some() {
-                let modes = v.modes();
-                ui.add_enabled_ui(!modes.is_empty(), |ui| {
-                    egui::ComboBox::from_id_salt("mode")
-                        .selected_text(v.mode_name())
-                        .width(140.0)
-                        .show_ui(ui, |ui| {
-                            for (name, mode) in modes {
-                                if ui.selectable_label(*mode == v.custom_mode, *name).clicked() {
-                                    self.cmd(VehicleCmd::SetMode(*mode));
-                                }
-                            }
-                        });
-                });
-            }
-
-            if v.target.is_some() {
-                ui.separator();
-                ui.spacing_mut().item_spacing.x = theme::SPACE_4;
-                let gps_color = if v.gps_fix as u8 >= 3 {
-                    theme::text()
-                } else {
-                    theme::caution()
-                };
-                theme::readout(ui, "GPS", theme::data(v.gps_name()).color(gps_color));
-                theme::readout(ui, "Satellites", theme::data(v.satellites.to_string()));
-                let bat_color = match v.battery_pct {
-                    Some(p) if p < 20 => theme::warning(),
-                    Some(p) if p < 35 => theme::caution(),
-                    _ => theme::text(),
-                };
-                let pct = v.battery_pct.map_or("—".into(), |p| format!("{p} %"));
-                theme::readout(ui, "Battery", theme::data(pct).color(bat_color));
-                let volts = v.battery_v.map_or("—".into(), |volt| format!("{volt:.1} V"));
-                theme::readout(ui, "Voltage", theme::data(volts));
-                theme::readout(ui, v.firmware_name(), theme::data(v.type_name()));
-                ui.spacing_mut().item_spacing.x = theme::SPACE_2;
-            }
-
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let follow = ui.add_enabled(!self.map.following(), egui::Button::new("Follow vehicle"));
-                if follow
-                    .on_hover_text("Keep the vehicle in the centre of the map")
-                    .clicked()
-                {
-                    self.map.follow_vehicle();
+            theme::bar_row(ui, false, |ui| {
+                w[0] = group(ui, &mut |ui| self.bar_views(ui));
+                if rows == BarRows::One {
+                    w[1] = group(ui, &mut |ui| self.bar_status(ui, s, vc));
+                    w[2] = group(ui, &mut |ui| self.bar_readouts(ui, vc));
                 }
-                let imagery = match self.map.source {
-                    Source::Satellite => "Satellite",
-                    Source::Street => "Street map",
-                };
-                ui.menu_button(imagery, |ui| {
-                    ui.selectable_value(&mut self.map.source, Source::Satellite, "Satellite");
-                    ui.selectable_value(&mut self.map.source, Source::Street, "Street map");
-                    ui.separator();
-                    if ui.button("Offline maps…").clicked() {
-                        self.show_offline = true;
-                        ui.close();
+                if rows != BarRows::Narrow {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        w[3] = group(ui, &mut |ui| self.bar_controls(ui, s));
+                    });
+                }
+            });
+            if rows != BarRows::One {
+                theme::bar_row(ui, true, |ui| {
+                    let line_start = ui.cursor().min.x;
+                    // Each group goes to a new line when its width from the last frame does not fit any more.
+                    let fit = |ui: &mut egui::Ui, width: f32| {
+                        // In a wrapping layout, available_width() is the whole row, not the rest of the line.
+                        let rest = ui.max_rect().right() - ui.cursor().min.x;
+                        if ui.cursor().min.x > line_start && rest < width {
+                            ui.end_row();
+                        }
+                    };
+                    w[1] = group(ui, &mut |ui| self.bar_status(ui, s, vc));
+                    fit(ui, self.bar_widths[2]);
+                    w[2] = group(ui, &mut |ui| self.bar_readouts(ui, vc));
+                    if rows == BarRows::Narrow {
+                        fit(ui, self.bar_widths[3]);
+                        w[3] = group(ui, &mut |ui| self.bar_controls(ui, s));
                     }
                 });
-                self.link_button(ui, s);
-                self.rtk_chip(ui);
-            });
+            }
         });
+        if w != self.bar_widths {
+            if Self::bar_rows(w, width) != rows {
+                ctx.request_discard("the top bar changes its rows");
+            }
+            self.bar_widths = w;
+        }
+    }
+
+    fn bar_rows([views, status, readouts, controls]: [f32; 4], width: f32) -> BarRows {
+        let gaps = 3.0 * theme::SPACE_4;
+        if views + status + readouts + controls + gaps <= width {
+            BarRows::One
+        } else if views + controls + gaps <= width {
+            BarRows::Two
+        } else {
+            BarRows::Narrow
+        }
+    }
+
+    fn bar_views(&mut self, ui: &mut egui::Ui) {
+        ui.label(RichText::new("Oxide").heading());
+        ui.add_space(theme::SPACE_2);
+        for (view, label) in [
+            (View::Fly, "Fly"),
+            (View::Plan, "Plan"),
+            (View::Setup, "Setup"),
+            (View::Params, "Parameters"),
+            (View::Settings, "Settings"),
+        ] {
+            ui.selectable_value(&mut self.view, view, label);
+        }
+    }
+
+    fn bar_status(&mut self, ui: &mut egui::Ui, s: &Shared, vc: &VehicleCtx) {
+        let v = &vc.vehicle;
+        ui.separator();
+        if s.vehicles.len() > 1 {
+            let current = self
+                .active
+                .map_or("No vehicle".to_string(), |id| format!("Vehicle {id}"));
+            egui::ComboBox::from_id_salt("vehicle")
+                .selected_text(current)
+                .width(120.0)
+                .show_ui(ui, |ui| {
+                    for (id, other) in &s.vehicles {
+                        let label = format!("Vehicle {id} ({})", other.vehicle.firmware_name());
+                        ui.selectable_value(&mut self.active, Some(*id), label);
+                    }
+                });
+        }
+        match (v.connected(), v.armed) {
+            (false, _) if v.target.is_some() => theme::chip(ui, "LINK LOST", theme::warning()),
+            (false, _) => theme::chip(ui, "NO VEHICLE", theme::muted()),
+            (true, true) => theme::chip(ui, "ARMED", theme::caution()),
+            (true, false) => theme::chip(ui, "DISARMED", theme::engaged()),
+        }
+        self.formation_chip(ui);
+        self.simulation_chip(ui);
+        if v.target.is_some() {
+            let modes = v.modes();
+            ui.add_enabled_ui(!modes.is_empty(), |ui| {
+                egui::ComboBox::from_id_salt("mode")
+                    .selected_text(v.mode_name())
+                    .width(140.0)
+                    .show_ui(ui, |ui| {
+                        for (name, mode) in modes {
+                            if ui.selectable_label(*mode == v.custom_mode, *name).clicked() {
+                                self.cmd(VehicleCmd::SetMode(*mode));
+                            }
+                        }
+                    });
+            });
+        }
+    }
+
+    fn bar_readouts(&mut self, ui: &mut egui::Ui, vc: &VehicleCtx) {
+        let v = &vc.vehicle;
+        if v.target.is_some() {
+            ui.separator();
+            ui.spacing_mut().item_spacing.x = theme::SPACE_4;
+            let gps_color = if v.gps_fix as u8 >= 3 {
+                theme::text()
+            } else {
+                theme::caution()
+            };
+            theme::readout(ui, "GPS", theme::data(v.gps_name()).color(gps_color));
+            theme::readout(ui, "Satellites", theme::data(v.satellites.to_string()));
+            let bat_color = match v.battery_pct {
+                Some(p) if p < 20 => theme::warning(),
+                Some(p) if p < 35 => theme::caution(),
+                _ => theme::text(),
+            };
+            let pct = v.battery_pct.map_or("—".into(), |p| format!("{p} %"));
+            theme::readout(ui, "Battery", theme::data(pct).color(bat_color));
+            let volts = v.battery_v.map_or("—".into(), |volt| format!("{volt:.1} V"));
+            theme::readout(ui, "Voltage", theme::data(volts));
+            theme::readout(ui, v.firmware_name(), theme::data(v.type_name()));
+            ui.spacing_mut().item_spacing.x = theme::SPACE_2;
+        }
+    }
+
+    fn bar_controls(&mut self, ui: &mut egui::Ui, s: &Shared) {
+        let follow = ui.add_enabled(!self.map.following(), egui::Button::new("Follow vehicle"));
+        if follow
+            .on_hover_text("Keep the vehicle in the centre of the map")
+            .clicked()
+        {
+            self.map.follow_vehicle();
+        }
+        let imagery = match self.map.source {
+            Source::Satellite => "Satellite",
+            Source::Street => "Street map",
+        };
+        ui.menu_button(imagery, |ui| {
+            ui.selectable_value(&mut self.map.source, Source::Satellite, "Satellite");
+            ui.selectable_value(&mut self.map.source, Source::Street, "Street map");
+            ui.separator();
+            if ui.button("Offline maps…").clicked() {
+                self.show_offline = true;
+                ui.close();
+            }
+        });
+        self.link_button(ui, s);
+        self.rtk_chip(ui);
     }
 
     /// A button that sends `action` only after a second click within the confirm window.

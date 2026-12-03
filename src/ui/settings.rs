@@ -72,32 +72,38 @@ impl App {
         let screen = ctx.content_rect();
         let size = egui::vec2(
             (screen.width() - 2.0 * (theme::EDGE + theme::SPACE_4)).min(PANEL_WIDTH),
-            screen.height() - theme::CONTENT_TOP - theme::EDGE - 2.0 * theme::SPACE_4,
+            screen.height() - theme::content_top(ctx) - theme::EDGE - 2.0 * theme::SPACE_4,
         );
-        theme::card(ctx, "settings", Align2::CENTER_TOP, [0.0, theme::CONTENT_TOP], |ui| {
-            ui.set_width(size.x);
-            ui.set_height(size.y);
-            ui.horizontal_top(|ui| {
-                ui.vertical(|ui| {
-                    ui.set_width(NAV_WIDTH);
-                    theme::title(ui, "Application settings");
-                    ui.add_space(theme::SPACE_2);
-                    for (tab, label) in TABS {
-                        let button = egui::Button::selectable(self.settings_tab == tab, label)
-                            .min_size(egui::vec2(NAV_WIDTH, theme::COMMAND_HEIGHT));
-                        if ui.add(button).clicked() {
-                            self.settings_tab = tab;
+        theme::card(
+            ctx,
+            "settings",
+            Align2::CENTER_TOP,
+            [0.0, theme::content_top(ctx)],
+            |ui| {
+                ui.set_width(size.x);
+                ui.set_height(size.y);
+                ui.horizontal_top(|ui| {
+                    ui.vertical(|ui| {
+                        ui.set_width(NAV_WIDTH);
+                        theme::title(ui, "Application settings");
+                        ui.add_space(theme::SPACE_2);
+                        for (tab, label) in TABS {
+                            let button = egui::Button::selectable(self.settings_tab == tab, label)
+                                .min_size(egui::vec2(NAV_WIDTH, theme::COMMAND_HEIGHT));
+                            if ui.add(button).clicked() {
+                                self.settings_tab = tab;
+                            }
                         }
-                    }
+                    });
+                    ui.separator();
+                    ui.vertical(|ui| {
+                        egui::ScrollArea::vertical()
+                            .auto_shrink(false)
+                            .show(ui, |ui| self.settings_tab(ctx, ui, s, vc));
+                    });
                 });
-                ui.separator();
-                ui.vertical(|ui| {
-                    egui::ScrollArea::vertical()
-                        .auto_shrink(false)
-                        .show(ui, |ui| self.settings_tab(ctx, ui, s, vc));
-                });
-            });
-        });
+            },
+        );
     }
 
     fn settings_tab(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, s: &Shared, vc: &VehicleCtx) {
@@ -218,6 +224,30 @@ impl App {
         self.manager.send(Command::SimLink(true));
     }
 
+    pub(super) fn stop_simulation(&mut self) {
+        if let Some(stop) = self.sim.stop.take() {
+            stop.store(true, Ordering::Relaxed);
+            self.manager.send(Command::SimLink(false));
+            let ids = (self.sim.first_id..self.sim.first_id + self.sim.count).filter_map(|id| u8::try_from(id).ok());
+            self.manager.send(Command::Forget(ids.collect()));
+        }
+    }
+
+    /// Top-bar annunciator while simulated vehicles run, so that they are not taken for real ones.
+    pub(super) fn simulation_chip(&mut self, ui: &mut egui::Ui) {
+        if self.sim.stop.is_none() {
+            return;
+        }
+        theme::chip(ui, "SIMULATION", theme::caution());
+        if ui
+            .small_button("Stop")
+            .on_hover_text("Stop the simulated vehicles and remove them from the list")
+            .clicked()
+        {
+            self.stop_simulation();
+        }
+    }
+
     fn simulation_section(&mut self, ui: &mut egui::Ui) {
         let running = self.sim.stop.is_some();
         section(ui, "Simulation", |ui| {
@@ -246,14 +276,12 @@ impl App {
             ui.end_row();
         });
         let size = egui::vec2(LABEL_WIDTH, theme::COMMAND_HEIGHT);
-        if let Some(stop) = &self.sim.stop {
+        if running {
             if ui
                 .add(egui::Button::new("Stop the simulation").min_size(size))
                 .clicked()
             {
-                stop.store(true, Ordering::Relaxed);
-                self.sim.stop = None;
-                self.manager.send(Command::SimLink(false));
+                self.stop_simulation();
             }
         } else if ui.add(theme::primary("Start the simulation").min_size(size)).clicked() {
             self.start_simulation();

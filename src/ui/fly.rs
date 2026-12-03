@@ -76,7 +76,7 @@ const GROUND: Color32 = Color32::from_rgb(120, 85, 50);
 impl App {
     pub(super) fn fly(&mut self, ctx: &egui::Context, s: &VehicleCtx) {
         let v = &s.vehicle;
-        let top = theme::CONTENT_TOP;
+        let top = theme::content_top(ctx);
 
         theme::card(ctx, "instruments", Align2::LEFT_TOP, [theme::EDGE, top], |ui| {
             let o = &mut self.instruments;

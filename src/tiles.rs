@@ -20,6 +20,8 @@ const RECENT: f64 = 5.0;
 /// Tiles that the fade remembers. Past this, it starts again; then the tiles on screen show without a fade.
 /// After a zoom out, the loaded tiles of up to this many zoom levels above stand in.
 const STAND_IN_LEVELS: u8 = 3;
+/// The map loads the tiles this many zoom levels below the view, as blurred stand-ins.
+const LOW_RES_LEVELS: u8 = 2;
 const FADE_MEMORY_MAX: usize = 4000;
 const FULL_UV: egui::Rect = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
 const USER_AGENT: &str = "OxideGroundControl/0.1";
@@ -174,6 +176,21 @@ impl MapTiles {
         let (x0, y0) = tile_xy(nw.y(), nw.x(), zoom);
         let (x1, y1) = tile_xy(se.y(), se.x(), zoom);
         let now = painter.ctx().input(|i| i.time);
+        // Load ahead, the low-resolution cover first: then a blurred stand-in is there before the sharp tiles.
+        let low = zoom.saturating_sub(LOW_RES_LEVELS);
+        let shift = zoom - low;
+        for x in (x0 >> shift).saturating_sub(1)..=(x1 >> shift) + 1 {
+            for y in (y0 >> shift).saturating_sub(1)..=(y1 >> shift) + 1 {
+                self.preload(TileId { x, y, zoom: low });
+            }
+        }
+        for x in x0.saturating_sub(1)..=x1 + 1 {
+            for y in y0.saturating_sub(1)..=y1 + 1 {
+                if x < x0 || x > x1 || y < y0 || y > y1 {
+                    self.preload(TileId { x, y, zoom });
+                }
+            }
+        }
         let mut fading = false;
         for x in x0..=x1 {
             for y in y0..=y1 {
@@ -223,6 +240,13 @@ impl MapTiles {
             }
         }
         sharp && alpha < 1.0
+    }
+
+    /// Starts to load a tile that is not drawn yet.
+    fn preload(&mut self, id: TileId) {
+        if id.x < 1 << id.zoom && id.y < 1 << id.zoom {
+            let _ = self.at(id);
+        }
     }
 
     fn recent(&self, id: TileId, now: f64) -> bool {

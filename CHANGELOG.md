@@ -12,6 +12,8 @@ All important changes to OxideGroundControl are in this file. The format follows
   loads after a zoom in, the blurred tile of the lower zoom level stays. After a zoom out, the sharp tiles of up to
   three zoom levels above stay until the new tile is loaded. When the map moves, tiles that are in memory show at
   once.
+- **Map:** The map loads the tiles two zoom levels below the view first, and one row of tiles around the view. Thus,
+  a blurred tile shows in place of a black area until the sharp tile is loaded.
 
 ## [0.1.4] - 2026-12-03
 

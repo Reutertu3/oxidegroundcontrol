@@ -1,3 +1,7 @@
 /target
 /dist
 /assets/qgc_appimage/
+/.agents/
+/.claude/
+/skills-lock.json
+/assets/icon_gemini.jpeg

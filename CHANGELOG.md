@@ -8,6 +8,8 @@ All important changes to OxideGroundControl are in this file. The format follows
 
 ### Added
 
+- **Setup:** Gamepad buttons. Each button can arm, disarm, land, return, start the mission, take a photo,
+  start or stop the video, or set a flight mode. The buttons also go to the vehicle in MANUAL_CONTROL.
 - **RTK:** NTRIP client in the Connections window. It forwards RTCM3 from a caster to every vehicle as
   GPS_RTCM_DATA, sends the vehicle position as GGA, filters message types and shows the received types. The
   RTCM annunciator in the top bar shows when the corrections stop. The client connects again after a fault and

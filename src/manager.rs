@@ -12,7 +12,7 @@ use mavlink::{MavHeader, MavlinkVersion, Message};
 
 use crate::calibration::{Calibration, Sensor};
 use crate::comms::{self, LinkHandle, LinkInfo, LinkKind, PortInfo};
-use crate::joystick::{Joystick, Sticks};
+use crate::joystick::{self, ButtonAction, Joystick, Sticks};
 use crate::logs::Logs;
 use crate::mission::{Kind, Outcome, PlanItem, Transfer};
 use crate::params::ParamStore;
@@ -67,6 +67,8 @@ pub enum Command {
     PauseSerial(bool),
     /// Sends the gamepad to this vehicle as MANUAL_CONTROL, or stops with `None`.
     Joystick(Option<u8>),
+    /// The action of each gamepad button, in the order of [`joystick::BUTTONS`].
+    JoystickButtons(Vec<ButtonAction>),
     /// One RTCM3 frame for the GPS of every vehicle.
     Rtcm(Vec<u8>),
 }
@@ -227,6 +229,8 @@ impl Manager {
             paused_links: Vec::new(),
             joystick: None,
             last_manual: None,
+            button_actions: Vec::new(),
+            last_buttons: 0,
             rtcm_sequence: 0,
         };
         for kind in settings.manual {
@@ -271,6 +275,8 @@ struct Worker {
     paused_links: Vec<LinkKind>,
     joystick: Option<Joystick>,
     last_manual: Option<Instant>,
+    button_actions: Vec<ButtonAction>,
+    last_buttons: u16,
     rtcm_sequence: u8,
 }
 
@@ -439,6 +445,7 @@ impl Worker {
                 s.udp_listen = udp;
             }
             Command::Joystick(target) => self.shared.lock().unwrap().joystick_target = target,
+            Command::JoystickButtons(actions) => self.button_actions = actions,
             Command::Rtcm(frame) => {
                 let msgs = crate::ntrip::to_mavlink(self.rtcm_sequence, &frame);
                 self.rtcm_sequence = self.rtcm_sequence.wrapping_add(1);
@@ -576,6 +583,17 @@ impl Worker {
                 self.last_manual = Some(now);
                 out.push(sticks.to_message(system));
             }
+            let buttons = s.gamepad.as_ref().map_or(0, |(_, sticks)| sticks.buttons);
+            let presses: Vec<usize> = joystick::pressed(self.last_buttons, buttons).collect();
+            self.last_buttons = buttons;
+            if let Some(v) = s.joystick_target.and_then(|system| s.vehicles.get_mut(&system)) {
+                for i in presses {
+                    let action = self.button_actions.get(i).cloned().unwrap_or_default();
+                    if let Some(cmd) = button_command(&action, &v.vehicle) {
+                        out.extend(vehicle_command(v, cmd, now));
+                    }
+                }
+            }
             for v in s.vehicles.values_mut() {
                 let Some(target) = v.vehicle.target else {
                     continue;
@@ -653,6 +671,26 @@ fn on_new_vehicle(v: &mut VehicleCtx, target: Target, now: Instant) -> Vec<MavMe
         now,
     )));
     out
+}
+
+/// The vehicle command of a gamepad button. Buttons act only while the gamepad flies the vehicle.
+fn button_command(action: &ButtonAction, v: &Vehicle) -> Option<VehicleCmd> {
+    let photo = [0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0];
+    Some(match action {
+        ButtonAction::Nothing => return None,
+        ButtonAction::Arm => VehicleCmd::Arm(true),
+        ButtonAction::Disarm => VehicleCmd::Arm(false),
+        ButtonAction::Land => VehicleCmd::Land,
+        ButtonAction::Return => VehicleCmd::ReturnHome,
+        ButtonAction::StartMission => VehicleCmd::StartMission,
+        ButtonAction::Photo => VehicleCmd::Command(MavCmd::MAV_CMD_IMAGE_START_CAPTURE, photo),
+        ButtonAction::StartVideo => VehicleCmd::Command(MavCmd::MAV_CMD_VIDEO_START_CAPTURE, [0.0; 7]),
+        ButtonAction::StopVideo => VehicleCmd::Command(MavCmd::MAV_CMD_VIDEO_STOP_CAPTURE, [0.0; 7]),
+        ButtonAction::Mode(name) => {
+            let (_, mode) = v.modes().iter().find(|(n, _)| n == name)?;
+            VehicleCmd::SetMode(*mode)
+        }
+    })
 }
 
 fn vehicle_command(v: &mut VehicleCtx, cmd: VehicleCmd, now: Instant) -> Vec<MavMessage> {

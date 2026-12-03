@@ -5,6 +5,7 @@ use mavlink::dialects::ardupilotmega::MavCmd;
 
 use super::setup::{Options, ParamRows};
 use super::{App, theme};
+use crate::joystick::{self, ButtonAction};
 use crate::manager::{Command, Shared, VehicleCmd, VehicleCtx};
 use crate::vehicle::Firmware;
 
@@ -309,6 +310,7 @@ impl App {
         {
             self.manager.send(Command::Joystick(if on { system } else { None }));
         }
+        self.button_table(ui, sticks.buttons, s);
         if s.vehicle.firmware == Firmware::Px4 {
             ui.add_space(theme::SPACE_2);
             egui::Grid::new("stick_input")
@@ -317,6 +319,49 @@ impl App {
                 .show(ui, |ui| {
                     self.param_row(ui, s, "COM_RC_IN_MODE", "Stick input", "", Some(PX4_STICK_INPUT));
                 });
+        }
+    }
+
+    /// Each button with its live state and its action. The actions work while "Fly with this gamepad" is on.
+    fn button_table(&mut self, ui: &mut egui::Ui, pressed: u16, s: &VehicleCtx) {
+        ui.add_space(theme::SPACE_4);
+        theme::title(ui, "Buttons");
+        ui.label(theme::caption(
+            "A button acts only while this gamepad flies the vehicle.",
+        ));
+        ui.add_space(theme::SPACE_1);
+        self.button_actions
+            .resize(joystick::BUTTONS.len(), ButtonAction::Nothing);
+        let modes = s.vehicle.modes();
+        let mut changed = false;
+        egui::Grid::new("buttons")
+            .num_columns(3)
+            .spacing([theme::SPACE_3, theme::SPACE_2])
+            .show(ui, |ui| {
+                for (i, (_, name)) in joystick::BUTTONS.iter().enumerate() {
+                    ui.label(*name);
+                    if pressed & 1 << i != 0 {
+                        theme::chip(ui, "PRESSED", theme::engaged());
+                    } else {
+                        ui.label("");
+                    }
+                    let action = &mut self.button_actions[i];
+                    egui::ComboBox::from_id_salt(("button", i))
+                        .selected_text(action.label())
+                        .width(200.0)
+                        .show_ui(ui, |ui| {
+                            let fixed = ButtonAction::FIXED.into_iter();
+                            let modes = modes.iter().map(|(n, _)| ButtonAction::Mode(n.to_string()));
+                            for a in fixed.chain(modes) {
+                                let label = a.label();
+                                changed |= ui.selectable_value(action, a, label).changed();
+                            }
+                        });
+                    ui.end_row();
+                }
+            });
+        if changed {
+            self.manager.send(Command::JoystickButtons(self.button_actions.clone()));
         }
     }
 

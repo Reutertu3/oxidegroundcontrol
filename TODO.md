@@ -81,6 +81,8 @@ WARNING: Remove all propellers before the motor test.
    then agrees with the meter.
 3. Connect a gamepad. Enable "Fly with this gamepad". Make sure that the vehicle follows the sticks on ArduPilot.
    On PX4, set "Stick input" to a value that accepts the gamepad first.
+4. Set "A / Cross" to Arm and "B / Circle" to Disarm. Push the buttons while "Fly with this gamepad" is on.
+   Make sure that the vehicle arms and disarms.
 4. Download a large log (more than 10 MB) over a USB link and over a radio link. Make sure that the file opens in
    a log viewer.
 5. Connect a vehicle with an ADS-B receiver. Make sure that the traffic shows on the map.
@@ -150,7 +152,6 @@ against a simulated u-blox receiver on a pseudo-terminal only.
   view sends photo, video and gimbal commands to the autopilot only.
 - PX4 actuator output assignment (the Actuators page of QGroundControl).
 - PID tuning with live graphs. At this time, the Tuning tab shows the gains as numbers only.
-- Joystick button assignment. At this time, only the sticks are sent.
 - RTK base station: keep the survey result as the fixed position, and other receivers than u-blox (Septentrio,
   Trimble, Quectel).
 - NTRIP 2.0 requests (HTTP/1.1 with chunked transfer encoding). At this time, the client sends NTRIP 1.0, which

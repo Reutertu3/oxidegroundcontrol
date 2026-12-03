@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::comms::LinkKind;
 use crate::firmware::{Flash, Image};
+use crate::joystick::ButtonAction;
 use crate::manager::{Command, Manager, Shared, VehicleCmd, VehicleCtx};
 use crate::mission::PlanItem;
 use crate::ntrip::{self, Ntrip};
@@ -82,6 +83,7 @@ pub struct Settings {
     pub rtk_base: rtk_base::Config,
     /// The base station ran when the software stopped, so it starts again.
     pub rtk_base_on: bool,
+    pub joystick_buttons: Vec<ButtonAction>,
     pub light: bool,
     pub distance: units::Distance,
     pub speed: units::Speed,
@@ -104,6 +106,7 @@ impl Default for Settings {
             ntrip_on: false,
             rtk_base: rtk_base::Config::default(),
             rtk_base_on: false,
+            joystick_buttons: Vec::new(),
             light: false,
             distance: units::Distance::Metres,
             speed: units::Speed::MetresPerSecond,
@@ -169,6 +172,7 @@ pub struct App {
     ntrip: Option<Ntrip>,
     base_config: rtk_base::Config,
     base: Option<Base>,
+    button_actions: Vec<ButtonAction>,
     camera: fly::Camera,
     light: bool,
     distance: units::Distance,
@@ -238,6 +242,7 @@ impl App {
             ntrip: None,
             base_config: settings.rtk_base.clone(),
             base: None,
+            button_actions: settings.joystick_buttons.clone(),
             camera: fly::Camera::default(),
             light: settings.light,
             distance: settings.distance,
@@ -248,6 +253,7 @@ impl App {
         if settings.ntrip_on {
             app.start_ntrip(ctx);
         }
+        app.manager.send(Command::JoystickButtons(app.button_actions.clone()));
         if settings.rtk_base_on {
             app.start_base(ctx);
         }
@@ -511,6 +517,7 @@ impl eframe::App for App {
             ntrip_on: self.ntrip.is_some(),
             rtk_base: self.base_config.clone(),
             rtk_base_on: self.base.is_some(),
+            joystick_buttons: self.button_actions.clone(),
             light: self.light,
             distance: self.distance,
             speed: self.speed,

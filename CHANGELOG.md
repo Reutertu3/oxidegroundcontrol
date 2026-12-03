@@ -8,6 +8,9 @@ All important changes to OxideGroundControl are in this file. The format follows
 
 ### Added
 
+- **Setup:** Outputs tab. It sets the function (motor, servo, gimbal, camera trigger and more) and the minimum,
+  maximum and disarmed or trim values of each output: PWM_MAIN, PWM_AUX and UAVCAN_EC on PX4, SERVOn on
+  ArduPilot.
 - **Plan:** Survey tab. Drag the corners of an area on the map, set the line spacing, the line direction, the
   altitude and the photo distance, and add the survey lines to the mission. The survey and corridor items of a
   QGroundControl `.plan` file now load as their waypoints.

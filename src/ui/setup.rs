@@ -20,6 +20,7 @@ pub enum Tab {
     Frame,
     Power,
     Motors,
+    Outputs,
     Safety,
     Tuning,
     Joystick,
@@ -27,7 +28,7 @@ pub enum Tab {
     Firmware,
 }
 
-const TABS: [(Tab, &str); 12] = [
+const TABS: [(Tab, &str); 13] = [
     (Tab::Summary, "Summary"),
     (Tab::Sensors, "Sensors"),
     (Tab::Radio, "Radio"),
@@ -35,6 +36,7 @@ const TABS: [(Tab, &str); 12] = [
     (Tab::Frame, "Frame"),
     (Tab::Power, "Power"),
     (Tab::Motors, "Motors"),
+    (Tab::Outputs, "Outputs"),
     (Tab::Safety, "Safety"),
     (Tab::Tuning, "Tuning"),
     (Tab::Joystick, "Joystick"),
@@ -86,6 +88,74 @@ const PX4_LOSS_ACTIONS: Options = &[
     (6.0, "Lockdown"),
 ];
 const ON_OFF: Options = &[(0.0, "Off"), (1.0, "On")];
+
+/// PX4 output functions (PWM_MAIN_FUNCn and the others), from the PX4 parameter reference.
+const PX4_FUNCTIONS: Options = &[
+    (0.0, "Disabled"),
+    (1.0, "Constant min"),
+    (2.0, "Constant max"),
+    (101.0, "Motor 1"),
+    (102.0, "Motor 2"),
+    (103.0, "Motor 3"),
+    (104.0, "Motor 4"),
+    (105.0, "Motor 5"),
+    (106.0, "Motor 6"),
+    (107.0, "Motor 7"),
+    (108.0, "Motor 8"),
+    (109.0, "Motor 9"),
+    (110.0, "Motor 10"),
+    (111.0, "Motor 11"),
+    (112.0, "Motor 12"),
+    (201.0, "Servo 1"),
+    (202.0, "Servo 2"),
+    (203.0, "Servo 3"),
+    (204.0, "Servo 4"),
+    (205.0, "Servo 5"),
+    (206.0, "Servo 6"),
+    (207.0, "Servo 7"),
+    (208.0, "Servo 8"),
+    (400.0, "Landing gear"),
+    (401.0, "Parachute"),
+    (420.0, "Gimbal roll"),
+    (421.0, "Gimbal pitch"),
+    (422.0, "Gimbal yaw"),
+    (430.0, "Gripper"),
+    (2000.0, "Camera trigger"),
+];
+
+/// ArduPilot SERVOn_FUNCTION values.
+const AP_FUNCTIONS: Options = &[
+    (-1.0, "GPIO"),
+    (0.0, "Disabled"),
+    (1.0, "RC pass-through"),
+    (2.0, "Flap"),
+    (4.0, "Aileron"),
+    (6.0, "Mount yaw"),
+    (7.0, "Mount pitch"),
+    (8.0, "Mount roll"),
+    (10.0, "Camera trigger"),
+    (19.0, "Elevator"),
+    (21.0, "Rudder"),
+    (26.0, "Ground steering"),
+    (27.0, "Parachute"),
+    (28.0, "Gripper"),
+    (29.0, "Landing gear"),
+    (33.0, "Motor 1"),
+    (34.0, "Motor 2"),
+    (35.0, "Motor 3"),
+    (36.0, "Motor 4"),
+    (37.0, "Motor 5"),
+    (38.0, "Motor 6"),
+    (39.0, "Motor 7"),
+    (40.0, "Motor 8"),
+    (82.0, "Motor 9"),
+    (83.0, "Motor 10"),
+    (84.0, "Motor 11"),
+    (85.0, "Motor 12"),
+    (70.0, "Throttle"),
+    (73.0, "Throttle left"),
+    (74.0, "Throttle right"),
+];
 
 /// (parameter, label, unit, choices). Rows only appear when the vehicle has the parameter.
 pub(super) type ParamRows = &'static [(&'static str, &'static str, &'static str, Option<Options>)];
@@ -291,11 +361,21 @@ impl App {
         unit: &str,
         options: Option<Options>,
     ) {
+        if !s.params.params.contains_key(name) {
+            return;
+        }
+        ui.label(label).on_hover_text(name);
+        self.param_value(ui, s, name, unit, options);
+        ui.end_row();
+    }
+
+    /// The editor of one parameter, without its label.
+    fn param_value(&mut self, ui: &mut egui::Ui, s: &VehicleCtx, name: &str, unit: &str, options: Option<Options>) {
         let Some(param) = s.params.params.get(name) else {
+            ui.label("");
             return;
         };
         let value = param.value;
-        ui.label(label).on_hover_text(name);
         ui.horizontal(|ui| {
             match options {
                 Some(options) => {
@@ -337,7 +417,54 @@ impl App {
                 ui.spinner();
             }
         });
-        ui.end_row();
+    }
+
+    /// What drives each output: PWM_MAIN/PWM_AUX/UAVCAN_EC on PX4, SERVOn on ArduPilot.
+    fn outputs_tab(&mut self, ui: &mut egui::Ui, s: &VehicleCtx) {
+        let px4 = s.vehicle.firmware == Firmware::Px4;
+        let mut rows: Vec<(String, [String; 4])> = Vec::new();
+        if px4 {
+            for (prefix, label, count) in [
+                ("PWM_MAIN", "Main", 16),
+                ("PWM_AUX", "Aux", 8),
+                ("UAVCAN_EC", "CAN ESC", 8),
+            ] {
+                for n in 1..=count {
+                    let p = |what: &str| format!("{prefix}_{what}{n}");
+                    rows.push((format!("{label} {n}"), [p("FUNC"), p("MIN"), p("MAX"), p("DIS")]));
+                }
+            }
+        } else {
+            for n in 1..=32 {
+                let p = |what: &str| format!("SERVO{n}_{what}");
+                rows.push((format!("Output {n}"), [p("FUNCTION"), p("MIN"), p("MAX"), p("TRIM")]));
+            }
+        }
+        rows.retain(|(_, [function, ..])| s.params.params.contains_key(function));
+        if rows.is_empty() {
+            ui.label(theme::caption("The vehicle has no output parameters."));
+            return;
+        }
+        ui.label(theme::caption(
+            "Remove the propellers before you change an output. A motor output starts at the value \"Min\" when the vehicle arms.",
+        ));
+        ui.add_space(theme::SPACE_2);
+        let functions = if px4 { PX4_FUNCTIONS } else { AP_FUNCTIONS };
+        egui::Grid::new("outputs").num_columns(5).spacing(GRID).show(ui, |ui| {
+            let last = if px4 { "Disarmed" } else { "Trim" };
+            for head in ["Output", "Function", "Min", "Max", last] {
+                ui.label(theme::caption(head));
+            }
+            ui.end_row();
+            for (label, [function, min, max, last]) in rows {
+                ui.label(label);
+                self.param_value(ui, s, &function, "", Some(functions));
+                for name in [min, max, last] {
+                    self.param_value(ui, s, &name, "µs", None);
+                }
+                ui.end_row();
+            }
+        });
     }
 
     pub(super) fn setup_panel(&mut self, ctx: &egui::Context, sh: &Shared, s: &VehicleCtx) {
@@ -390,6 +517,7 @@ impl App {
                             }
                             Tab::Power => self.power_tab(ui, s),
                             Tab::Motors => self.motors_tab(ui, s),
+                            Tab::Outputs => self.outputs_tab(ui, s),
                             Tab::Joystick => self.joystick_tab(ui, sh, s),
                             Tab::Logs => self.logs_tab(ui, s),
                             Tab::Firmware => self.firmware_tab(ui, sh, s),

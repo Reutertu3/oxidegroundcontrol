@@ -102,6 +102,8 @@ WARNING: Remove all propellers before the motor test.
 11. Setup, Tuning, in a hover: on PX4, and on ArduPilot with GCS_PID_MASK = 7, move the roll stick quickly.
     Make sure that the target and the measured lines move together. Leave the tab and make sure that the
     telemetry rate on a radio link goes back to normal.
+12. Setup, Outputs, with the propellers removed: on PX4 and on ArduPilot, change the function of one output,
+    reboot, and make sure that the Motors tab then drives that output.
 
 ### 1.7 Video and maps
 
@@ -154,7 +156,8 @@ against a simulated u-blox receiver on a pseudo-terminal only.
   QGroundControl only as its waypoints, and a survey made here is not kept as an editable area. Concave survey
   areas are flown across their gaps.
 - Camera settings from the camera definition file (exposure, zoom, storage format), and more than one camera.
-- PX4 actuator output assignment (the Actuators page of QGroundControl).
+- The geometry editor (motor positions and directions) and the per-output slider test of the PX4 Actuators page.
+  At this time, Setup, Outputs sets the function and the limits of each output.
 - RTK base station: other receivers than u-blox (Septentrio, Trimble, Quectel).
 - NTRIP 2.0 requests (HTTP/1.1 with chunked transfer encoding). At this time, the client sends NTRIP 1.0, which
   NTRIP 2.0 casters also accept.

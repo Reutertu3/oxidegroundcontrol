@@ -35,6 +35,8 @@ pub struct Vehicle {
     pub last_heartbeat: Option<Instant>,
     pub firmware: Firmware,
     pub mav_type: apm::MavType,
+    /// Firmware version (major, minor, patch), from AUTOPILOT_VERSION.
+    pub version: Option<(u8, u8, u8)>,
     pub armed: bool,
     pub custom_mode: u32,
     pub roll_deg: f32,
@@ -525,6 +527,10 @@ impl Vehicle {
             MavMessage::HOME_POSITION(h) => {
                 self.home = Some((h.latitude as f64 / 1e7, h.longitude as f64 / 1e7));
             }
+            MavMessage::AUTOPILOT_VERSION(a) => {
+                let [major, minor, patch, _] = a.flight_sw_version.to_be_bytes();
+                self.version = Some((major, minor, patch));
+            }
             _ => {}
         }
     }
@@ -533,6 +539,32 @@ impl Vehicle {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_the_firmware_version() {
+        let mut v = Vehicle::default();
+        let header = MavHeader {
+            system_id: 1,
+            component_id: 1,
+            sequence: 0,
+        };
+        v.apply(
+            &header,
+            &heartbeat(
+                apm::MavAutopilot::MAV_AUTOPILOT_ARDUPILOTMEGA,
+                apm::MavType::MAV_TYPE_QUADROTOR,
+                0,
+            ),
+        );
+        v.apply(
+            &header,
+            &MavMessage::AUTOPILOT_VERSION(apm::AUTOPILOT_VERSION_DATA {
+                flight_sw_version: 0x0407_03ff,
+                ..Default::default()
+            }),
+        );
+        assert_eq!(v.version, Some((4, 7, 3)));
+    }
 
     fn header(system_id: u32, component_id: u8) -> MavHeader {
         MavHeader {

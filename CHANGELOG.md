@@ -4,6 +4,23 @@ All important changes to OxideGroundControl are in this file. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version numbers follow
 [Semantic Versioning](https://semver.org/). The text follows ASD-STE100 (Simplified Technical English).
 
+## [Unreleased]
+
+### Added
+
+- **Parameters:** For ArduPilot vehicles, each parameter shows its name, description, units and range from the
+  ArduPilot documentation. Parameters with named values have a list. Bitmasks have check boxes. The app downloads
+  the documentation of the vehicle's firmware version once and keeps it in its cache.
+- **Parameters:** "Load from file…" reads Mission Planner `.param` files and QGroundControl `.params` files. "Save
+  to file…" writes the format of the vehicle's autopilot.
+- **Parameters:** The vehicle's firmware version is read (AUTOPILOT_VERSION).
+
+### Changed
+
+- **Parameters:** Changes wait until "Write N changes". "Discard" and "Undo" remove them. A note tells when the
+  vehicle must reboot.
+- **Parameters:** The groups are in two columns. The search also finds names and descriptions of the documentation.
+
 ## [0.1.5] - 2026-12-03
 
 ### Added

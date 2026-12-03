@@ -162,6 +162,62 @@ pub fn group(name: &str) -> &'static str {
         .unwrap_or("Other")
 }
 
+pub fn format_value(value: f64, integer: bool) -> String {
+    if integer {
+        format!("{value:.0}")
+    } else {
+        format!("{}", value as f32)
+    }
+}
+
+/// Reads a parameter file: Mission Planner (`NAME,VALUE`), ArduPilot defaults (`NAME VALUE`) or QGroundControl
+/// (`SYSTEM COMPONENT NAME VALUE TYPE`). Lines that are not parameters are skipped.
+pub fn read_file(text: &str) -> Vec<(String, f64)> {
+    text.lines()
+        .filter_map(|line| {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                return None;
+            }
+            let fields: Vec<&str> = if line.contains(',') {
+                line.split(',').map(str::trim).collect()
+            } else {
+                line.split_whitespace().collect()
+            };
+            let (name, value) = match fields[..] {
+                [system, component, name, value, ..]
+                    if system.parse::<u8>().is_ok() && component.parse::<u8>().is_ok() =>
+                {
+                    (name, value)
+                }
+                [name, value, ..] => (name, value),
+                _ => return None,
+            };
+            let valid =
+                !name.is_empty() && name.len() <= 16 && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+            valid.then_some((name.to_string(), value.parse().ok()?))
+        })
+        .collect()
+}
+
+/// Writes the parameters as a file: QGroundControl format for PX4, Mission Planner format for ArduPilot.
+pub fn write_file(params: &BTreeMap<String, Param>, qgc: bool, target: Target) -> String {
+    let mut out = String::from("# Parameters saved by OxideGroundControl\n");
+    if qgc {
+        out.push_str("# Vehicle-Id Component-Id Name Value Type\n");
+    }
+    for (name, p) in params {
+        let value = format_value(p.value, is_integer(p.ptype));
+        if qgc {
+            let (system, component, ptype) = (target.system, target.component, p.ptype as u8);
+            out.push_str(&format!("{system}\t{component}\t{name}\t{value}\t{ptype}\n"));
+        } else {
+            out.push_str(&format!("{name},{value}\n"));
+        }
+    }
+    out
+}
+
 pub fn is_integer(ptype: MavParamType) -> bool {
     !matches!(
         ptype,
@@ -313,6 +369,38 @@ fn param_set(target: Target, name: &str, value: f64, ptype: MavParamType, bytewi
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parameter_files_round_trip() {
+        let mut params = BTreeMap::new();
+        let int = MavParamType::MAV_PARAM_TYPE_INT32;
+        let real = MavParamType::MAV_PARAM_TYPE_REAL32;
+        params.insert("FRAME_CLASS".to_string(), Param { value: 1.0, ptype: int });
+        params.insert(
+            "ATC_ANG_RLL_P".to_string(),
+            Param {
+                value: 4.5,
+                ptype: real,
+            },
+        );
+        let target = Target {
+            system: 1,
+            component: 1,
+        };
+        let want = vec![("ATC_ANG_RLL_P".to_string(), 4.5), ("FRAME_CLASS".to_string(), 1.0)];
+        for qgc in [false, true] {
+            assert_eq!(read_file(&write_file(&params, qgc, target)), want);
+        }
+        let text = "# comment\nRTL_ALT_M 30\n\nBATT_CAPACITY,5000\nnot a parameter line\n1\t1\tMPC_XY_VEL_MAX\t12\t9\nBAD-NAME,1\n";
+        assert_eq!(
+            read_file(text),
+            [
+                ("RTL_ALT_M".to_string(), 30.0),
+                ("BATT_CAPACITY".to_string(), 5000.0),
+                ("MPC_XY_VEL_MAX".to_string(), 12.0)
+            ]
+        );
+    }
 
     const T: Target = Target {
         system: 1,

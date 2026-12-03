@@ -180,6 +180,11 @@ pub struct App {
     /// The group that the parameter view shows; `None` shows all parameters.
     param_group: Option<&'static str>,
     param_edit: Option<(String, String)>,
+    /// Values that the operator changed and did not write yet, and the vehicle (ID, generation) they belong to.
+    param_changes: std::collections::BTreeMap<String, f64>,
+    param_changes_of: Option<(u8, u64)>,
+    /// Parameter documentation by vehicle type and firmware version.
+    param_docs: std::collections::HashMap<String, crate::param_meta::Shared>,
     show_links: bool,
     new_link: links::NewLink,
     show_offline: bool,
@@ -290,6 +295,9 @@ impl App {
             // Not a group: the view selects the first group when the parameters come.
             param_group: Some(""),
             param_edit: None,
+            param_changes: Default::default(),
+            param_changes_of: None,
+            param_docs: Default::default(),
             show_links: false,
             new_link: links::NewLink::default(),
             show_offline: false,

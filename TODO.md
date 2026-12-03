@@ -209,7 +209,7 @@ that autopilot. QGroundControl is the reference for PX4 mode. Mission Planner is
 
 ArduPilot mode needs these Mission Planner functions:
 
-- Full parameter list with the ArduPilot parameter documentation, and compare and load of `.param` files.
+- Compare a `.param` file with the vehicle side by side before the load (the load and the documentation are done).
 - DataFlash log download, graphs and analysis.
 - All ArduPilot setup pages: servo outputs, compass priority, optional hardware (rangefinder, airspeed, optical
   flow, OSD) and MAVLink signing.

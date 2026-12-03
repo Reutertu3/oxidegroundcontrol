@@ -785,6 +785,11 @@ fn on_new_vehicle(v: &mut VehicleCtx, target: Target, now: Instant) -> Vec<MavMe
             start_stop: 1,
         }));
     }
+    out.push(command(
+        target,
+        MavCmd::MAV_CMD_REQUEST_MESSAGE,
+        [148.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], // AUTOPILOT_VERSION
+    ));
     out.push(v.params.request_all(target, now));
     v.queued = vec![Kind::MAV_MISSION_TYPE_RALLY, Kind::MAV_MISSION_TYPE_FENCE];
     out.extend(v.start_transfer(Transfer::download(

@@ -24,6 +24,7 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 serialport = "4"
 walkers = "0.66.0"
+quick-xml = "0.42.0"
 
 [features]
 default = ["video"]

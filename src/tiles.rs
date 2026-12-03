@@ -66,7 +66,7 @@ impl Source {
     }
 }
 
-fn base_dir() -> Option<PathBuf> {
+pub fn base_dir() -> Option<PathBuf> {
     let base = std::env::var_os("XDG_CACHE_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("LOCALAPPDATA").map(PathBuf::from))

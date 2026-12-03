@@ -14,6 +14,7 @@ mod logs;
 mod manager;
 mod mission;
 mod ntrip;
+mod param_meta;
 mod params;
 mod plan_file;
 mod releases;

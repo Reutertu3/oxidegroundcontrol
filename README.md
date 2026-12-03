@@ -28,7 +28,7 @@
 | **Fly** | Satellite or street map, attitude with roll scale and compass (right-click to change), telemetry, flight modes, video, camera and gimbal. Vehicle messages with coloured warnings and errors. Each vehicle command needs a confirm click. |
 | **Plan** | Click to add mission items, geofence shapes and rally points. Drag them to move them. Smooth paths with spline waypoints. Formation flight of three vehicles (experimental). Survey areas. Opens and saves QGC `.plan` and Mission Planner `.waypoints` files. |
 | **Setup** | Sensor and radio calibration, flight modes, frame, power, motor test, output assignment, safety, tuning with live rate graphs, gamepad sticks and buttons, logs, firmware download and flashing. |
-| **Parameters** | Complete download with retry, groups by function or the full list, search, and changes that the vehicle confirms. |
+| **Parameters** | Complete download with retry, groups by function or the full list, and search. For ArduPilot: units, descriptions, value lists and bitmasks from the ArduPilot documentation. Changes wait until you write them. Load from and save to `.param` files. |
 | **Connections** | USB and SiK/RFD radios connect automatically and reconnect after a fault. Serial, UDP and TCP links. Many vehicles at a time: a vehicle that loses its link stays marked on the map, and the vehicle list shows how long ago. |
 | **RTK** | NTRIP client with a mountpoint list and GGA for VRS casters, a u-blox base station with survey-in or a fixed position, and satellite signal bars. |
 | **Tools** | MAVLink inspector, ADS-B traffic, offline satellite maps. |

@@ -24,6 +24,9 @@ const PORT_SCAN_PERIOD: Duration = Duration::from_secs(1);
 /// A port must exist this long before autoconnect opens it, so a booting board can leave its bootloader.
 const PORT_SETTLE: Duration = Duration::from_millis(1500);
 const UDP_DEFAULT_PORT: u16 = 14550;
+/// A vehicle that lost its link while disarmed is removed after this time. One that was armed stays until the
+/// operator removes it.
+const LOST_REMOVE_AFTER: Duration = Duration::from_secs(60);
 const ARDUPILOT_STREAM_HZ: u16 = 4;
 const GCS_SYSTEM_ID: u8 = 255;
 const GCS_COMPONENT_ID: u8 = 190;
@@ -76,12 +79,18 @@ pub enum Command {
     JoystickButtons(Vec<ButtonAction>),
     /// One RTCM3 frame for the GPS of every vehicle.
     Rtcm(Vec<u8>),
+    /// Removes a vehicle and everything known about it.
+    Forget(u8),
 }
 
 /// Everything known about one vehicle.
 #[derive(Default)]
 pub struct VehicleCtx {
     pub vehicle: Vehicle,
+    /// Different for each vehicle that had this system ID: a new vehicle with the ID of a lost one gets a new entry.
+    pub generation: u64,
+    /// The link that the vehicle's heartbeats came on.
+    link: u32,
     pub params: ParamStore,
     pub mission_busy: Option<&'static str>,
     /// The mission the vehicle holds, as last uploaded or downloaded.
@@ -229,6 +238,7 @@ impl Manager {
             tx: tx.clone(),
             links: Vec::new(),
             next_link_id: 1,
+            generation: 0,
             port_first_seen: HashMap::new(),
             ignored_ports: HashSet::new(),
             last_scan: None,
@@ -273,6 +283,8 @@ struct Worker {
     tx: Sender<Event>,
     links: Vec<LinkHandle>,
     next_link_id: u32,
+    /// The last `VehicleCtx::generation` given.
+    generation: u64,
     port_first_seen: HashMap<String, Instant>,
     /// Ports the user closed; autoconnect skips them until they are unplugged.
     ignored_ports: HashSet<String>,
@@ -330,7 +342,7 @@ impl Worker {
                 // A link that was just closed can still deliver; its vehicles must not come back.
                 Ok(Event::Mav(link, header, msg)) => {
                     if self.links.iter().any(|l| l.id == link) {
-                        self.on_mav(&header, &msg)
+                        self.on_mav(link, &header, &msg)
                     }
                 }
                 Ok(Event::Ui(cmd)) => self.on_command(cmd),
@@ -368,7 +380,7 @@ impl Worker {
         }
     }
 
-    fn on_mav(&mut self, header: &MavHeader, msg: &MavMessage) {
+    fn on_mav(&mut self, link: u32, header: &MavHeader, msg: &MavMessage) {
         let Ok(system) = u8::try_from(header.system_id) else {
             return;
         };
@@ -390,11 +402,36 @@ impl Worker {
                     },
                 );
             }
-            let is_new_autopilot = matches!(msg, MavMessage::HEARTBEAT(hb)
-                if hb.autopilot != apm::MavAutopilot::MAV_AUTOPILOT_INVALID && hb.mavtype != apm::MavType::MAV_TYPE_GCS)
-                && !s.vehicles.contains_key(&system);
+            let is_new_autopilot = match msg {
+                MavMessage::HEARTBEAT(hb)
+                    if hb.autopilot != apm::MavAutopilot::MAV_AUTOPILOT_INVALID
+                        && hb.mavtype != apm::MavType::MAV_TYPE_GCS =>
+                {
+                    s.vehicles.get(&system).is_none_or(|v| is_other_vehicle(v, hb, link))
+                }
+                _ => false,
+            };
             if is_new_autopilot {
-                s.vehicles.insert(system, VehicleCtx::default());
+                self.generation += 1;
+                let replaced = s.vehicles.insert(
+                    system,
+                    VehicleCtx {
+                        generation: self.generation,
+                        link,
+                        ..Default::default()
+                    },
+                );
+                if replaced.is_some() {
+                    if s.joystick_target == Some(system) {
+                        s.joystick_target = None;
+                    }
+                    if let Some(v) = s.vehicles.get_mut(&system) {
+                        v.vehicle.log(
+                            MavSeverity::MAV_SEVERITY_WARNING,
+                            "Another vehicle with this system ID connected. The data of the lost vehicle is removed.",
+                        );
+                    }
+                }
             }
             let Some(v) = s.vehicles.get_mut(&system) else {
                 return;
@@ -447,6 +484,7 @@ impl Worker {
     fn on_command(&mut self, cmd: Command) {
         match cmd {
             Command::AddLink(kind) => self.add_link(kind, false),
+            Command::Forget(id) => forget(&mut self.shared.lock().unwrap(), &[id]),
             Command::RemoveLink(id) => {
                 for l in self.links.iter().filter(|l| l.id == id && l.auto) {
                     if let LinkKind::Serial { port, .. } = &l.kind {
@@ -593,6 +631,13 @@ impl Worker {
         {
             let mut s = self.shared.lock().unwrap();
             s.traffic.retain(|_, t| now - t.at < TRAFFIC_TIMEOUT);
+            let expired: Vec<u8> = s
+                .vehicles
+                .iter()
+                .filter(|(_, v)| is_expired(&v.vehicle, now))
+                .map(|(id, _)| *id)
+                .collect();
+            forget(&mut s, &expired);
             s.gamepad = self.joystick.as_mut().and_then(|j| j.poll());
             let manual_due = self.last_manual.is_none_or(|t| now - t >= MANUAL_CONTROL_PERIOD);
             if let (Some(system), Some((_, sticks)), true) = (s.joystick_target, s.gamepad.as_ref(), manual_due) {
@@ -684,6 +729,27 @@ fn camera_poll(v: &mut VehicleCtx, target: Target, now: Instant) -> Option<MavMe
         MavCmd::MAV_CMD_REQUEST_MESSAGE,
         [id, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
     ))
+}
+
+/// A heartbeat for the system ID of a lost vehicle is from another vehicle when the firmware, the vehicle type or
+/// the link is different. A vehicle that has its link is never replaced.
+fn is_other_vehicle(v: &VehicleCtx, hb: &apm::HEARTBEAT_DATA, link: u32) -> bool {
+    !v.vehicle.connected()
+        && (Firmware::of(hb.autopilot) != v.vehicle.firmware || hb.mavtype != v.vehicle.mav_type || link != v.link)
+}
+
+/// A vehicle that lost its link while disarmed, long enough ago.
+fn is_expired(v: &Vehicle, now: Instant) -> bool {
+    !v.armed
+        && v.last_heartbeat
+            .is_some_and(|t| now.saturating_duration_since(t) >= LOST_REMOVE_AFTER)
+}
+
+fn forget(s: &mut Shared, ids: &[u8]) {
+    s.vehicles.retain(|id, _| !ids.contains(id));
+    if s.joystick_target.is_some_and(|id| ids.contains(&id)) {
+        s.joystick_target = None;
+    }
 }
 
 fn on_new_vehicle(v: &mut VehicleCtx, target: Target, now: Instant) -> Vec<MavMessage> {
@@ -824,6 +890,57 @@ mod tests {
             mavtype: apm::MavType::MAV_TYPE_QUADROTOR,
             ..Default::default()
         })
+    }
+
+    #[test]
+    fn a_lost_system_id_goes_to_another_vehicle_only_when_it_differs() {
+        let MavMessage::HEARTBEAT(px4) = heartbeat(apm::MavAutopilot::MAV_AUTOPILOT_PX4) else {
+            unreachable!()
+        };
+        let MavMessage::HEARTBEAT(ardupilot) = heartbeat(apm::MavAutopilot::MAV_AUTOPILOT_ARDUPILOTMEGA) else {
+            unreachable!()
+        };
+        let header = MavHeader {
+            system_id: 1,
+            component_id: 1,
+            sequence: 0,
+        };
+        let mut v = VehicleCtx {
+            link: 3,
+            ..Default::default()
+        };
+        v.vehicle.apply(&header, &MavMessage::HEARTBEAT(px4.clone()));
+        assert!(
+            !is_other_vehicle(&v, &ardupilot, 3),
+            "a vehicle with link is never replaced"
+        );
+
+        v.vehicle.last_heartbeat = Some(Instant::now() - Duration::from_secs(10));
+        assert!(!is_other_vehicle(&v, &px4, 3), "the same vehicle comes back");
+        assert!(is_other_vehicle(&v, &ardupilot, 3), "other firmware");
+        assert!(is_other_vehicle(&v, &px4, 4), "other link");
+        let plane = apm::HEARTBEAT_DATA {
+            mavtype: apm::MavType::MAV_TYPE_FIXED_WING,
+            ..px4
+        };
+        assert!(is_other_vehicle(&v, &plane, 3), "other vehicle type");
+    }
+
+    #[test]
+    fn only_disarmed_lost_vehicles_expire() {
+        let now = Instant::now();
+        let mut v = Vehicle {
+            last_heartbeat: Some(now - LOST_REMOVE_AFTER + Duration::from_secs(1)),
+            ..Default::default()
+        };
+        assert!(!is_expired(&v, now));
+        v.last_heartbeat = Some(now - LOST_REMOVE_AFTER);
+        assert!(is_expired(&v, now));
+        v.armed = true;
+        assert!(
+            !is_expired(&v, now),
+            "an armed vehicle stays until the operator removes it"
+        );
     }
 
     #[test]

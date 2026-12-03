@@ -144,6 +144,10 @@ impl Settings {
 pub struct App {
     manager: Manager,
     active: Option<u8>,
+    /// The operator selected a vehicle without link: the app does not switch to another one by itself.
+    keep_lost: bool,
+    /// The `VehicleCtx::generation` of each vehicle, to see when a vehicle is removed or replaced.
+    generations: BTreeMap<u8, u64>,
     view: View,
     map: map::MapView,
     video: Video,
@@ -258,6 +262,8 @@ impl App {
         let mut app = Self {
             manager,
             active: None,
+            keep_lost: false,
+            generations: BTreeMap::new(),
             view: View::Fly,
             map,
             video,
@@ -415,6 +421,69 @@ impl App {
         }
     }
 
+    /// Clears everything the app keeps of these vehicles: the plan copied from them, the formation that uses
+    /// them, the active vehicle and the speech state.
+    fn forget_vehicles(&mut self, ids: &[u8]) {
+        let gone = |id: &Option<u8>| id.is_some_and(|id| ids.contains(&id));
+        if gone(&self.plan_rev.0) {
+            self.plan.clear();
+            self.fence.clear();
+            self.rally.clear();
+            self.plan_rev = (None, 0);
+        }
+        if gone(&self.active) {
+            self.active = None;
+        }
+        if self.formation_vehicles.iter().any(gone) {
+            for v in &mut self.formation_vehicles {
+                if gone(v) {
+                    *v = None;
+                }
+            }
+            self.formation_uploaded = None;
+            self.formation_plan = None;
+        }
+        if self
+            .formation_flight
+            .as_ref()
+            .is_some_and(|f| f.ids.iter().any(|id| ids.contains(id)))
+        {
+            self.formation_flight = None;
+        }
+        self.speech_seen.retain(|id, _| !ids.contains(id));
+    }
+
+    /// Follows the vehicles that come and go, and selects the active vehicle. When the active vehicle loses its
+    /// link while disarmed, a vehicle with link takes its place. One that was armed stays selected: its last
+    /// position and state must stay on screen.
+    fn follow_vehicles(&mut self, s: &Shared) {
+        let gone: Vec<u8> = self
+            .generations
+            .iter()
+            .filter(|(id, g)| s.vehicles.get(id).is_none_or(|c| c.generation != **g))
+            .map(|(id, _)| *id)
+            .collect();
+        if !gone.is_empty() {
+            self.forget_vehicles(&gone);
+        }
+        self.generations = s.vehicles.iter().map(|(id, c)| (*id, c.generation)).collect();
+
+        let with_link = s
+            .vehicles
+            .iter()
+            .find(|(_, c)| c.vehicle.connected())
+            .map(|(id, _)| *id);
+        let current = self.active.and_then(|id| s.vehicles.get(&id));
+        let replace = match current {
+            None => true,
+            Some(c) => !c.vehicle.connected() && !c.vehicle.armed && !self.keep_lost && with_link.is_some(),
+        };
+        if replace {
+            self.active = with_link.or_else(|| s.vehicles.keys().next().copied());
+            self.keep_lost = false;
+        }
+    }
+
     fn bar_rows([views, status, readouts, controls]: [f32; 4], width: f32) -> BarRows {
         let gaps = 3.0 * theme::SPACE_4;
         if views + status + readouts + controls + gaps <= width {
@@ -447,18 +516,45 @@ impl App {
             let current = self
                 .active
                 .map_or("No vehicle".to_string(), |id| format!("Vehicle {id}"));
+            // Vehicles with link first, then the lost ones with the time since the last heartbeat.
+            let mut order: Vec<(&u8, &VehicleCtx)> = s.vehicles.iter().collect();
+            order.sort_by_key(|(id, c)| (!c.vehicle.connected(), **id));
             egui::ComboBox::from_id_salt("vehicle")
                 .selected_text(current)
                 .width(120.0)
                 .show_ui(ui, |ui| {
-                    for (id, other) in &s.vehicles {
-                        let label = format!("Vehicle {id} ({})", other.vehicle.firmware_name());
-                        ui.selectable_value(&mut self.active, Some(*id), label);
+                    for (id, other) in order {
+                        let o = &other.vehicle;
+                        let mut label = RichText::new(format!("Vehicle {id} ({})", o.firmware_name()));
+                        if !o.connected() {
+                            let lost = o.last_heartbeat.map_or(0, |t| t.elapsed().as_secs());
+                            let ago = if lost < 120 {
+                                format!("{lost} s")
+                            } else {
+                                format!("{} min", lost / 60)
+                            };
+                            label = RichText::new(format!("Vehicle {id} ({}), link lost {ago}", o.firmware_name()))
+                                .color(theme::muted());
+                        }
+                        if ui.selectable_label(self.active == Some(*id), label).clicked() {
+                            self.active = Some(*id);
+                            self.keep_lost = !o.connected();
+                        }
                     }
                 });
         }
         match (v.connected(), v.armed) {
-            (false, _) if v.target.is_some() => theme::chip(ui, "LINK LOST", theme::warning()),
+            (false, _) if v.target.is_some() => {
+                theme::chip(ui, "LINK LOST", theme::warning());
+                if let Some(id) = self.active
+                    && ui
+                        .small_button("Remove")
+                        .on_hover_text("Remove this vehicle and all that the app keeps of it")
+                        .clicked()
+                {
+                    self.manager.send(Command::Forget(id));
+                }
+            }
             (false, _) => theme::chip(ui, "NO VEHICLE", theme::muted()),
             (true, true) => theme::chip(ui, "ARMED", theme::caution()),
             (true, false) => theme::chip(ui, "DISARMED", theme::engaged()),
@@ -605,10 +701,7 @@ impl eframe::App for App {
         let shared = Arc::clone(&self.manager.shared);
         let s = shared.lock().unwrap();
 
-        self.active = self
-            .active
-            .filter(|id| s.vehicles.contains_key(id))
-            .or_else(|| s.vehicles.keys().next().copied());
+        self.follow_vehicles(&s);
         self.announce(&s);
         let empty = VehicleCtx::default();
         let vc = self.active.and_then(|id| s.vehicles.get(&id)).unwrap_or(&empty);

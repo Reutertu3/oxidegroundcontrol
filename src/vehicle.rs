@@ -234,6 +234,16 @@ fn clean(name: impl std::fmt::Debug, prefix: &str) -> String {
     format!("{name:?}").trim_start_matches(prefix).replace('_', " ")
 }
 
+impl Firmware {
+    pub fn of(autopilot: apm::MavAutopilot) -> Self {
+        match autopilot {
+            apm::MavAutopilot::MAV_AUTOPILOT_PX4 => Firmware::Px4,
+            apm::MavAutopilot::MAV_AUTOPILOT_ARDUPILOTMEGA => Firmware::ArduPilot,
+            _ => Firmware::Generic,
+        }
+    }
+}
+
 impl Vehicle {
     pub fn connected(&self) -> bool {
         self.last_heartbeat.is_some_and(|t| t.elapsed() < LINK_TIMEOUT)
@@ -351,11 +361,7 @@ impl Vehicle {
             }
             self.target = Some(source);
             self.last_heartbeat = Some(Instant::now());
-            self.firmware = match hb.autopilot {
-                apm::MavAutopilot::MAV_AUTOPILOT_PX4 => Firmware::Px4,
-                apm::MavAutopilot::MAV_AUTOPILOT_ARDUPILOTMEGA => Firmware::ArduPilot,
-                _ => Firmware::Generic,
-            };
+            self.firmware = Firmware::of(hb.autopilot);
             self.mav_type = hb.mavtype;
             self.armed = hb.base_mode.contains(apm::MavModeFlag::MAV_MODE_FLAG_SAFETY_ARMED);
             self.custom_mode = hb.custom_mode;

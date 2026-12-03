@@ -6,8 +6,18 @@ All important changes to OxideGroundControl are in this file. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Vehicles:** The vehicle list shows the vehicles with link first. A vehicle without link shows "link lost" and the
+  time since its last heartbeat. "Remove" next to the "LINK LOST" chip removes the vehicle and all that the app keeps
+  of it.
+
 ### Changed
 
+- **Vehicles:** A vehicle that loses its link while disarmed is removed after 60 s. A vehicle that was armed stays
+  until the operator removes it.
+- **Vehicles:** When the selected vehicle loses its link while disarmed, the app selects a vehicle with link. A
+  vehicle that was armed stays selected. A lost vehicle that the operator selects stays selected.
 - **Map:** Tiles fade in softly over 0.3 s when they are loaded, and when the zoom level changes. While a tile
   loads after a zoom in, the blurred tile of the lower zoom level stays. After a zoom out, the sharp tiles of up to
   three zoom levels above stay until the new tile is loaded. When the map moves, tiles that are in memory show at
@@ -17,6 +27,12 @@ All important changes to OxideGroundControl are in this file. The format follows
   the app draws 2 frames per second.
 - **Map:** The map loads the tiles two zoom levels below the view first, and one row of tiles around the view. Thus,
   a blurred tile shows in place of a black area until the sharp tile is loaded.
+
+### Fixed
+
+- **Vehicles:** A new vehicle with the system ID of a lost vehicle (another firmware, vehicle type or link) got the
+  parameters, mission and messages of the lost vehicle, and the app did not download its parameters. Now it gets a
+  new entry, and the app forgets the plan, formation and speech state of the lost vehicle.
 
 ## [0.1.4] - 2026-12-03
 

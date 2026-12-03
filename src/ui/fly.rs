@@ -159,14 +159,10 @@ impl App {
         }
         let collapsed = &mut self.messages_collapsed;
         let expanded = &mut self.messages_expanded;
-        let screen = ctx.content_rect();
-        let (width, height) = if *expanded {
-            (
-                (screen.width() * 0.5).max(MESSAGES_WIDTH),
-                screen.height() * MESSAGES_EXPANDED,
-            )
+        let height = if *expanded {
+            ctx.content_rect().height() * MESSAGES_EXPANDED
         } else {
-            (MESSAGES_WIDTH, MESSAGES_HEIGHT)
+            MESSAGES_HEIGHT
         };
         theme::card(
             ctx,
@@ -174,7 +170,7 @@ impl App {
             Align2::LEFT_BOTTOM,
             [theme::EDGE, -theme::EDGE],
             |ui| {
-                ui.set_width(width);
+                ui.set_width(MESSAGES_WIDTH);
                 ui.horizontal(|ui| {
                     ui.label("Messages");
                     ui.label(theme::caption(v.messages.len().to_string()));

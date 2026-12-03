@@ -6,6 +6,7 @@ mod map;
 mod offline;
 mod params;
 mod plan;
+mod rtk;
 mod setup;
 mod theme;
 
@@ -19,6 +20,7 @@ use crate::comms::LinkKind;
 use crate::firmware::{Flash, Image};
 use crate::manager::{Command, Manager, Shared, VehicleCmd, VehicleCtx};
 use crate::mission::PlanItem;
+use crate::ntrip::{self, Ntrip};
 use crate::tiles::{Download, Source};
 use crate::video::Video;
 
@@ -67,6 +69,9 @@ pub struct Settings {
     pub satellite: bool,
     pub takeoff_alt: f32,
     pub plan_alt: f32,
+    pub ntrip: ntrip::Config,
+    /// The NTRIP client ran when the software stopped, so it starts again.
+    pub ntrip_on: bool,
 }
 
 impl Default for Settings {
@@ -78,6 +83,8 @@ impl Default for Settings {
             satellite: true,
             takeoff_alt: 10.0,
             plan_alt: 30.0,
+            ntrip: ntrip::Config::default(),
+            ntrip_on: false,
         }
     }
 }
@@ -126,6 +133,8 @@ pub struct App {
     motor_seconds: f32,
     show_inspector: bool,
     inspect_sel: Option<(u8, u8, &'static str)>,
+    ntrip_config: ntrip::Config,
+    ntrip: Option<Ntrip>,
 }
 
 impl App {
@@ -137,7 +146,7 @@ impl App {
         } else {
             Source::Street
         };
-        Self {
+        let mut app = Self {
             manager,
             active: None,
             view: View::Fly,
@@ -169,7 +178,13 @@ impl App {
             motor_seconds: 2.0,
             show_inspector: false,
             inspect_sel: None,
+            ntrip_config: settings.ntrip.clone(),
+            ntrip: None,
+        };
+        if settings.ntrip_on {
+            app.start_ntrip(ctx);
         }
+        app
     }
 
     fn cmd(&self, cmd: VehicleCmd) {
@@ -278,6 +293,7 @@ impl App {
                     }
                 });
                 self.link_button(ui, s);
+                self.rtk_chip(ui);
             });
         });
     }
@@ -340,6 +356,10 @@ impl eframe::App for App {
             .or_else(|| s.vehicles.keys().next().copied());
         let empty = VehicleCtx::default();
         let vc = self.active.and_then(|id| s.vehicles.get(&id)).unwrap_or(&empty);
+        if let Some(n) = &self.ntrip {
+            let v = &vc.vehicle;
+            n.set_position(v.position.map(|(lat, lon)| (lat, lon, v.alt_amsl_m)));
+        }
 
         if (self.active, vc.mission_rev) != self.plan_rev {
             self.plan = vc.vehicle_mission.clone();
@@ -400,6 +420,8 @@ impl eframe::App for App {
             satellite: self.map.source == Source::Satellite,
             takeoff_alt: self.takeoff_alt,
             plan_alt: self.plan_alt,
+            ntrip: self.ntrip_config.clone(),
+            ntrip_on: self.ntrip.is_some(),
         };
         if let Ok(json) = serde_json::to_string(&settings) {
             storage.set_string(SETTINGS_KEY, json);

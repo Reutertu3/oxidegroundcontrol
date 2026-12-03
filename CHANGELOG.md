@@ -4,6 +4,15 @@ All important changes to OxideGroundControl are in this file. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version numbers follow
 [Semantic Versioning](https://semver.org/). The text follows ASD-STE100 (Simplified Technical English).
 
+## [Unreleased]
+
+### Added
+
+- **RTK:** NTRIP client in the Connections window. It forwards RTCM3 from a caster to every vehicle as
+  GPS_RTCM_DATA, sends the vehicle position as GGA, filters message types and shows the received types. The
+  RTCM annunciator in the top bar shows when the corrections stop. The client connects again after a fault and
+  stops with the list of mountpoints when the mountpoint is not known.
+
 ## [0.1.0] - 2026-12-03
 
 The first release. The functions are not yet tested on real hardware. Refer to [TODO.md](https://github.com/Reutertu3/oxidegroundcontrol/blob/master/TODO.md).

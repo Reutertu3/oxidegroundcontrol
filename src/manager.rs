@@ -67,6 +67,8 @@ pub enum Command {
     PauseSerial(bool),
     /// Sends the gamepad to this vehicle as MANUAL_CONTROL, or stops with `None`.
     Joystick(Option<u8>),
+    /// One RTCM3 frame for the GPS of every vehicle.
+    Rtcm(Vec<u8>),
 }
 
 /// Everything known about one vehicle.
@@ -201,6 +203,7 @@ impl Manager {
             paused_links: Vec::new(),
             joystick: None,
             last_manual: None,
+            rtcm_sequence: 0,
         };
         for kind in settings.manual {
             worker.add_link(kind, false);
@@ -211,6 +214,20 @@ impl Manager {
 
     pub fn send(&self, cmd: Command) {
         let _ = self.tx.send(Event::Ui(cmd));
+    }
+
+    /// A sender for other threads.
+    pub fn sender(&self) -> CommandSender {
+        CommandSender(self.tx.clone())
+    }
+}
+
+#[derive(Clone)]
+pub struct CommandSender(Sender<Event>);
+
+impl CommandSender {
+    pub fn send(&self, cmd: Command) {
+        let _ = self.0.send(Event::Ui(cmd));
     }
 }
 
@@ -230,6 +247,7 @@ struct Worker {
     paused_links: Vec<LinkKind>,
     joystick: Option<Joystick>,
     last_manual: Option<Instant>,
+    rtcm_sequence: u8,
 }
 
 pub fn command(target: Target, command: MavCmd, p: [f32; 7]) -> MavMessage {
@@ -397,6 +415,11 @@ impl Worker {
                 s.udp_listen = udp;
             }
             Command::Joystick(target) => self.shared.lock().unwrap().joystick_target = target,
+            Command::Rtcm(frame) => {
+                let msgs = crate::ntrip::to_mavlink(self.rtcm_sequence, &frame);
+                self.rtcm_sequence = self.rtcm_sequence.wrapping_add(1);
+                self.send(msgs);
+            }
             Command::PauseSerial(pause) => {
                 self.shared.lock().unwrap().serial_paused = pause;
                 if pause {

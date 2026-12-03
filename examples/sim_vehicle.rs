@@ -27,6 +27,8 @@ struct Sim {
     mission_index: Option<usize>,
     /// Calibration messages, sent one per second.
     cal_script: VecDeque<MavMessage>,
+    /// GPS_RTCM_DATA fragments being joined: (sequence, bytes).
+    rtcm: (u8, Vec<u8>),
 }
 
 impl Sim {
@@ -120,6 +122,7 @@ impl Sim {
             mission_upload: None,
             mission_index: None,
             cal_script: VecDeque::new(),
+            rtcm: (0, Vec::new()),
         }
     }
 
@@ -214,6 +217,21 @@ impl Sim {
         let mut out = Vec::new();
         let ack = |command, result| MavMessage::COMMAND_ACK(apm::COMMAND_ACK_DATA { command, result });
         match msg {
+            MavMessage::GPS_RTCM_DATA(d) => {
+                let chunk = &d.data[..(d.len as usize).min(180)];
+                let (fragmented, fragment, sequence) = (d.flags & 1 == 1, (d.flags >> 1) & 3, d.flags >> 3);
+                if !fragmented {
+                    rtcm_received(chunk);
+                } else {
+                    if fragment == 0 || self.rtcm.0 != sequence {
+                        self.rtcm = (sequence, Vec::new());
+                    }
+                    self.rtcm.1.extend_from_slice(chunk);
+                    if chunk.len() < 180 || fragment == 3 {
+                        rtcm_received(&std::mem::take(&mut self.rtcm.1));
+                    }
+                }
+            }
             MavMessage::LOG_REQUEST_LIST(_) => {
                 for (i, size) in LOG_SIZES.iter().enumerate() {
                     out.push(MavMessage::LOG_ENTRY(apm::LOG_ENTRY_DATA {
@@ -557,5 +575,18 @@ fn main() -> std::io::Result<()> {
             header.sequence = header.sequence.wrapping_add(1);
         }
         std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Prints a joined RTCM3 frame with its type and the result of its length check.
+fn rtcm_received(frame: &[u8]) {
+    if let [0xd3, a, b, t0, t1, ..] = frame {
+        let length_ok = frame.len() == 3 + ((((*a & 3) as usize) << 8) | *b as usize) + 3;
+        let kind = ((*t0 as u16) << 4) | (*t1 as u16 >> 4);
+        println!(
+            "RTCM {kind}: {} bytes, length {}",
+            frame.len(),
+            if length_ok { "ok" } else { "WRONG" }
+        );
     }
 }

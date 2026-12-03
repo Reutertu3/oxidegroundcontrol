@@ -1,0 +1,601 @@
+//! NTRIP client: RTCM3 corrections from a caster, forwarded to the vehicles as GPS_RTCM_DATA.
+
+use std::collections::BTreeMap;
+use std::io::{ErrorKind, Read, Write};
+use std::net::{TcpStream, ToSocketAddrs};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use base64::Engine;
+use eframe::egui;
+use mavlink::dialects::ardupilotmega::{GPS_RTCM_DATA_DATA, MavMessage};
+use serde::{Deserialize, Serialize};
+
+const GGA_INTERVAL: Duration = Duration::from_secs(5);
+const DATA_TIMEOUT: Duration = Duration::from_secs(30);
+const RETRY_DELAY: Duration = Duration::from_secs(3);
+const FRAGMENT: usize = 180;
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    pub host: String,
+    pub port: u16,
+    pub mountpoint: String,
+    pub user: String,
+    pub password: String,
+    /// RTCM message types to forward, separated by commas. Empty forwards all.
+    pub whitelist: String,
+    /// Sends the vehicle position as NMEA GGA, which casters with virtual reference stations need.
+    pub send_gga: bool,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            host: String::new(),
+            port: 2101,
+            mountpoint: String::new(),
+            user: String::new(),
+            password: String::new(),
+            whitelist: String::new(),
+            send_gga: true,
+        }
+    }
+}
+
+impl Config {
+    fn allowed(&self) -> Vec<u16> {
+        self.whitelist
+            .split(',')
+            .filter_map(|t| t.trim().parse().ok())
+            .collect()
+    }
+}
+
+#[derive(Clone, PartialEq, Default)]
+pub enum State {
+    #[default]
+    Connecting,
+    Connected,
+    /// The client connects again after the delay.
+    Retrying(String),
+    /// The client stopped: the settings must change first.
+    Stopped(String),
+}
+
+#[derive(Default)]
+pub struct Status {
+    pub state: State,
+    pub bytes: u64,
+    /// Forwarded messages by RTCM type.
+    pub messages: BTreeMap<u16, u32>,
+    /// Frames over 720 bytes, which GPS_RTCM_DATA cannot carry.
+    pub dropped: u32,
+    pub last_rx: Option<Instant>,
+}
+
+/// A running client. Dropping it disconnects.
+pub struct Ntrip {
+    stop: Arc<AtomicBool>,
+    pub status: Arc<Mutex<Status>>,
+    position: Arc<Mutex<Option<(f64, f64, f32)>>>,
+}
+
+impl Drop for Ntrip {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+enum Error {
+    Retry(String),
+    Stop(String),
+}
+
+impl From<std::io::Error> for Error {
+    fn from(e: std::io::Error) -> Self {
+        Error::Retry(e.to_string())
+    }
+}
+
+impl Ntrip {
+    /// `sink` receives each complete RTCM3 frame that passes the whitelist.
+    pub fn start(config: Config, sink: impl Fn(Vec<u8>) + Send + 'static, ctx: egui::Context) -> Self {
+        let client = Self {
+            stop: Arc::default(),
+            status: Arc::default(),
+            position: Arc::default(),
+        };
+        let (stop, status, position) = (client.stop.clone(), client.status.clone(), client.position.clone());
+        std::thread::spawn(move || {
+            while !stop.load(Ordering::Relaxed) {
+                status.lock().unwrap().state = State::Connecting;
+                ctx.request_repaint();
+                let result = session(&config, &sink, &stop, &status, &position, &ctx);
+                let state = match result {
+                    Ok(()) => return,
+                    Err(Error::Retry(why)) => State::Retrying(why),
+                    Err(Error::Stop(why)) => State::Stopped(why),
+                };
+                let stopped = matches!(state, State::Stopped(_));
+                status.lock().unwrap().state = state;
+                ctx.request_repaint();
+                if stopped {
+                    return;
+                }
+                let until = Instant::now() + RETRY_DELAY;
+                while Instant::now() < until && !stop.load(Ordering::Relaxed) {
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            }
+        });
+        client
+    }
+
+    /// The position for GGA: latitude and longitude in degrees, altitude above mean sea level in metres.
+    pub fn set_position(&self, position: Option<(f64, f64, f32)>) {
+        *self.position.lock().unwrap() = position;
+    }
+}
+
+fn session(
+    config: &Config,
+    sink: &impl Fn(Vec<u8>),
+    stop: &AtomicBool,
+    status: &Mutex<Status>,
+    position: &Mutex<Option<(f64, f64, f32)>>,
+    ctx: &egui::Context,
+) -> Result<(), Error> {
+    let address = (config.host.trim(), config.port)
+        .to_socket_addrs()?
+        .next()
+        .ok_or_else(|| Error::Retry("The host name has no address".into()))?;
+    let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(10))?;
+    stream.set_read_timeout(Some(Duration::from_secs(1)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(5)))?;
+    stream.write_all(request(config).as_bytes())?;
+
+    let mut pending = read_header(&mut stream, stop)?;
+    let allowed = config.allowed();
+    let mut framer = Framer::default();
+    let mut last_gga: Option<Instant> = None;
+    let mut last_rx = Instant::now();
+    let mut buf = vec![0; 4096];
+    status.lock().unwrap().state = State::Connected;
+
+    while !stop.load(Ordering::Relaxed) {
+        if config.send_gga
+            && last_gga.is_none_or(|t| t.elapsed() >= GGA_INTERVAL)
+            && let Some((lat, lon, alt)) = *position.lock().unwrap()
+        {
+            stream.write_all(gga(lat, lon, alt, SystemTime::now()).as_bytes())?;
+            last_gga = Some(Instant::now());
+        }
+        // Data that came with the reply header is handled before the next read can fail.
+        if pending.is_empty() {
+            let n = match stream.read(&mut buf) {
+                Ok(0) => return Err(Error::Retry("The caster closed the connection".into())),
+                Ok(n) => n,
+                Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => 0,
+                Err(e) => return Err(e.into()),
+            };
+            pending.extend_from_slice(&buf[..n]);
+        }
+        if pending.is_empty() {
+            if last_rx.elapsed() > DATA_TIMEOUT {
+                return Err(Error::Retry("No data from the caster for 30 s".into()));
+            }
+            continue;
+        }
+        last_rx = Instant::now();
+        let frames = framer.push(&pending);
+        let mut s = status.lock().unwrap();
+        s.bytes += pending.len() as u64;
+        s.last_rx = Some(last_rx);
+        pending.clear();
+        for frame in frames {
+            let kind = message_type(&frame);
+            if frame.len() > 4 * FRAGMENT {
+                s.dropped += 1;
+            } else if allowed.is_empty() || allowed.contains(&kind) {
+                *s.messages.entry(kind).or_default() += 1;
+                sink(frame);
+            }
+        }
+        drop(s);
+        ctx.request_repaint();
+    }
+    Ok(())
+}
+
+/// An NTRIP 1.0 request, which all casters accept. NTRIP 2.0 casters answer it without chunked encoding.
+fn request(config: &Config) -> String {
+    let auth = if config.user.is_empty() {
+        String::new()
+    } else {
+        let token = base64::engine::general_purpose::STANDARD.encode(format!("{}:{}", config.user, config.password));
+        format!("Authorization: Basic {token}\r\n")
+    };
+    format!(
+        "GET /{} HTTP/1.0\r\nUser-Agent: NTRIP OxideGroundControl/{}\r\nAccept: */*\r\n{auth}Connection: close\r\n\r\n",
+        config.mountpoint.trim().trim_start_matches('/'),
+        env!("CARGO_PKG_VERSION"),
+    )
+}
+
+/// Reads the reply up to the start of the data and returns the data received with it.
+fn read_header(stream: &mut TcpStream, stop: &AtomicBool) -> Result<Vec<u8>, Error> {
+    let started = Instant::now();
+    let mut reply = Vec::new();
+    let mut buf = [0; 1024];
+    loop {
+        if let Some(end) = header_end(&reply) {
+            let header = String::from_utf8_lossy(&reply[..end]).into_owned();
+            let mut rest = reply.split_off(end);
+            let (status_line, _) = header.split_once("\r\n").unwrap_or((&header, ""));
+            if status_line.starts_with("ICY 200") || (status_line.contains(" 200") && !is_source_table(&header)) {
+                return Ok(rest);
+            }
+            if is_source_table(&header) {
+                // The table ends with ENDSOURCETABLE; it is short, so read until it arrives or the caster closes.
+                while !String::from_utf8_lossy(&rest).contains("ENDSOURCETABLE") && started.elapsed().as_secs() < 10 {
+                    match stream.read(&mut buf) {
+                        Ok(0) => break,
+                        Ok(n) => rest.extend_from_slice(&buf[..n]),
+                        Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
+                        Err(e) => return Err(e.into()),
+                    }
+                }
+                return Err(Error::Stop(format!(
+                    "Mountpoint not found. The caster has: {}",
+                    mountpoints(&String::from_utf8_lossy(&rest)).join(", ")
+                )));
+            }
+            if status_line.contains(" 401") {
+                return Err(Error::Stop(
+                    "The caster did not accept the user name or password".into(),
+                ));
+            }
+            return Err(Error::Retry(format!("The caster replied: {}", status_line.trim())));
+        }
+        if reply.len() > 16 * 1024 || started.elapsed() > Duration::from_secs(10) || stop.load(Ordering::Relaxed) {
+            return Err(Error::Retry("The caster sent no valid reply".into()));
+        }
+        match stream.read(&mut buf) {
+            Ok(0) => return Err(Error::Retry("The caster closed the connection".into())),
+            Ok(n) => reply.extend_from_slice(&buf[..n]),
+            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+}
+
+/// End of the reply header. An NTRIP 1.0 "ICY 200 OK" line can come without the empty line after it.
+fn header_end(reply: &[u8]) -> Option<usize> {
+    if let Some(i) = reply.windows(4).position(|w| w == b"\r\n\r\n") {
+        return Some(i + 4);
+    }
+    let first_line = reply.windows(2).position(|w| w == b"\r\n")? + 2;
+    (reply.starts_with(b"ICY 200") && reply.len() > first_line).then_some(first_line)
+}
+
+fn is_source_table(header: &str) -> bool {
+    header.starts_with("SOURCETABLE") || header.to_ascii_lowercase().contains("gnss/sourcetable")
+}
+
+/// The mountpoint names of the STR lines in a source table.
+pub fn mountpoints(table: &str) -> Vec<String> {
+    table
+        .lines()
+        .filter_map(|l| l.strip_prefix("STR;")?.split(';').next())
+        .map(str::to_string)
+        .collect()
+}
+
+/// Cuts a byte stream into RTCM3 frames with a correct CRC-24Q. Other bytes are skipped.
+#[derive(Default)]
+pub struct Framer {
+    buf: Vec<u8>,
+}
+
+impl Framer {
+    pub fn push(&mut self, data: &[u8]) -> Vec<Vec<u8>> {
+        self.buf.extend_from_slice(data);
+        let mut frames = Vec::new();
+        loop {
+            match self.buf.iter().position(|&b| b == 0xd3) {
+                Some(i) => drop(self.buf.drain(..i)),
+                None => {
+                    self.buf.clear();
+                    break;
+                }
+            }
+            if self.buf.len() < 3 {
+                break;
+            }
+            let len = (((self.buf[1] & 0x03) as usize) << 8) | self.buf[2] as usize;
+            let total = 3 + len + 3;
+            if self.buf[1] & 0xfc != 0 {
+                self.buf.drain(..1);
+                continue;
+            }
+            if self.buf.len() < total {
+                break;
+            }
+            let crc = u32::from_be_bytes([0, self.buf[total - 3], self.buf[total - 2], self.buf[total - 1]]);
+            if crc24q(&self.buf[..total - 3]) == crc {
+                frames.push(self.buf.drain(..total).collect());
+            } else {
+                self.buf.drain(..1);
+            }
+        }
+        frames
+    }
+}
+
+pub fn crc24q(data: &[u8]) -> u32 {
+    let mut crc = 0u32;
+    for &b in data {
+        crc ^= (b as u32) << 16;
+        for _ in 0..8 {
+            crc <<= 1;
+            if crc & 0x0100_0000 != 0 {
+                crc ^= 0x0186_4cfb;
+            }
+        }
+    }
+    crc & 0x00ff_ffff
+}
+
+/// The 12-bit message number at the start of the payload.
+pub fn message_type(frame: &[u8]) -> u16 {
+    match frame {
+        [_, _, _, a, b, ..] => ((*a as u16) << 4) | (*b as u16 >> 4),
+        _ => 0,
+    }
+}
+
+/// GPS_RTCM_DATA messages for one RTCM frame. A frame of 180 bytes or more is sent in up to four fragments;
+/// an empty fragment closes a frame that fills its last fragment. Frames over 720 bytes cannot be sent.
+pub fn to_mavlink(sequence: u8, frame: &[u8]) -> Vec<MavMessage> {
+    let message = |flags: u8, chunk: &[u8]| {
+        let mut data = [0; FRAGMENT];
+        data[..chunk.len()].copy_from_slice(chunk);
+        MavMessage::GPS_RTCM_DATA(GPS_RTCM_DATA_DATA {
+            flags,
+            len: chunk.len() as u8,
+            data,
+        })
+    };
+    let sequence = (sequence & 0x1f) << 3;
+    if frame.len() < FRAGMENT {
+        return vec![message(sequence, frame)];
+    }
+    if frame.len() > 4 * FRAGMENT {
+        return Vec::new();
+    }
+    let mut chunks: Vec<&[u8]> = frame.chunks(FRAGMENT).collect();
+    if chunks.len() < 4 && frame.len().is_multiple_of(FRAGMENT) {
+        chunks.push(&[]);
+    }
+    chunks
+        .iter()
+        .enumerate()
+        .map(|(i, chunk)| message(1 | ((i as u8) << 1) | sequence, chunk))
+        .collect()
+}
+
+/// An NMEA GGA sentence with a 3D fix, as casters with virtual reference stations expect.
+pub fn gga(lat: f64, lon: f64, alt_m: f32, now: SystemTime) -> String {
+    let secs = now.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()) % 86_400;
+    let angle = |v: f64, width: usize| {
+        let minutes_e5 = (v.abs() * 60.0 * 1e5).round() as u64;
+        let (degrees, rest) = (minutes_e5 / 6_000_000, minutes_e5 % 6_000_000);
+        format!("{degrees:0width$}{:02}.{:05}", rest / 100_000, rest % 100_000)
+    };
+    let body = format!(
+        "GPGGA,{:02}{:02}{:02}.00,{},{},{},{},1,12,1.0,{:.1},M,0.0,M,,",
+        secs / 3600,
+        secs / 60 % 60,
+        secs % 60,
+        angle(lat, 2),
+        if lat < 0.0 { 'S' } else { 'N' },
+        angle(lon, 3),
+        if lon < 0.0 { 'W' } else { 'E' },
+        alt_m,
+    );
+    format!("${body}*{:02X}\r\n", nmea_checksum(&body))
+}
+
+fn nmea_checksum(body: &str) -> u8 {
+    body.bytes().fold(0, |acc, b| acc ^ b)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn frame(kind: u16, payload_len: usize) -> Vec<u8> {
+        let mut payload = vec![0u8; payload_len.max(2)];
+        payload[0] = (kind >> 4) as u8;
+        payload[1] = ((kind & 0x0f) << 4) as u8;
+        let mut f = vec![0xd3, (payload.len() >> 8) as u8, payload.len() as u8];
+        f.extend_from_slice(&payload);
+        let crc = crc24q(&f);
+        f.extend_from_slice(&crc.to_be_bytes()[1..]);
+        f
+    }
+
+    #[test]
+    fn crc24q_check_value() {
+        assert_eq!(crc24q(b"123456789"), 0x00cd_e703);
+    }
+
+    #[test]
+    fn framer_finds_frames_in_noise_and_across_reads() {
+        let a = frame(1005, 19);
+        let b = frame(1077, 300);
+        let mut stream = vec![0x00, 0xd3, 0xff, 0x42];
+        stream.extend_from_slice(&a);
+        stream.extend_from_slice(&[0xd3, 0x00, 0x05, 1, 2]); // bad CRC
+        stream.extend_from_slice(&b);
+        let mut framer = Framer::default();
+        let (first, second) = stream.split_at(stream.len() - 100);
+        let mut frames = framer.push(first);
+        frames.extend(framer.push(second));
+        assert_eq!(frames, vec![a, b]);
+        assert_eq!(message_type(&frames[1]), 1077);
+    }
+
+    #[test]
+    fn fragments_follow_the_flags_layout() {
+        let small = to_mavlink(33, &[7; 100]);
+        assert!(matches!(&small[..], [MavMessage::GPS_RTCM_DATA(m)] if m.flags == (1 << 3) && m.len == 100));
+
+        let big = to_mavlink(2, &[7; 400]);
+        let flags: Vec<(u8, u8)> = big
+            .iter()
+            .map(|m| match m {
+                MavMessage::GPS_RTCM_DATA(d) => (d.flags, d.len),
+                _ => unreachable!(),
+            })
+            .collect();
+        assert_eq!(flags, vec![(0b10001, 180), (0b10011, 180), (0b10101, 40)]);
+
+        let exact = to_mavlink(0, &[7; 360]);
+        assert_eq!(
+            exact.len(),
+            3,
+            "an empty fragment closes a frame that fills its fragments"
+        );
+        assert!(to_mavlink(0, &[7; 721]).is_empty());
+    }
+
+    #[test]
+    fn fragments_survive_mavlink_encoding() {
+        let original = frame(1077, 400);
+        let mut joined = Vec::new();
+        for msg in to_mavlink(5, &original) {
+            let mut wire = Vec::new();
+            let header = mavlink::MavHeader::default();
+            mavlink::write_versioned_msg(&mut wire, mavlink::MavlinkVersion::V2, header, &msg).unwrap();
+            let (_, back) = mavlink::MavlinkReader::new(&wire[..])
+                .read_any_message::<MavMessage>()
+                .unwrap();
+            match back {
+                MavMessage::GPS_RTCM_DATA(d) => joined.extend_from_slice(&d.data[..d.len as usize]),
+                other => panic!("{other:?}"),
+            }
+        }
+        assert_eq!(joined, original);
+    }
+
+    #[test]
+    fn gga_matches_the_nmea_format() {
+        // 12:35:19 UTC, 48°07.038' N, 11°31.000' E
+        let t = UNIX_EPOCH + Duration::from_secs(12 * 3600 + 35 * 60 + 19);
+        let s = gga(48.1173, 11.516_666_67, 545.4, t);
+        assert!(s.starts_with("$GPGGA,123519.00,4807.03800,N,01131.00000,E,1,12,1.0,545.4,M,0.0,M,,*"));
+        let body = &s[1..s.find('*').unwrap()];
+        assert_eq!(&s[s.len() - 4..s.len() - 2], format!("{:02X}", nmea_checksum(body)));
+        assert!(gga(-33.5, -70.25, 0.0, t).contains("3330.00000,S,07015.00000,W"));
+        assert!(
+            gga(10.999_999_999, 0.0, 0.0, t).contains(",1100.00000,N,"),
+            "minutes never round to 60"
+        );
+    }
+
+    #[test]
+    fn nmea_checksum_of_a_known_sentence() {
+        assert_eq!(
+            nmea_checksum("GPGGA,092750.000,5321.6802,N,00630.3372,W,1,8,1.03,61.7,M,55.2,M,,"),
+            0x76
+        );
+    }
+
+    #[test]
+    fn reply_headers() {
+        assert_eq!(header_end(b"ICY 200 OK\r\n\xd3\x00"), Some(12));
+        assert_eq!(header_end(b"ICY 200 OK\r\n"), None);
+        assert_eq!(header_end(b"HTTP/1.1 200 OK\r\nServer: x\r\n\r\n\xd3"), Some(30));
+        let table = "STR;MOUNT1;Berlin;RTCM 3.2\r\nCAS;x\r\nSTR;MOUNT2;Bonn;RTCM 3.3\r\nENDSOURCETABLE\r\n";
+        assert_eq!(mountpoints(table), vec!["MOUNT1", "MOUNT2"]);
+        let config = Config {
+            mountpoint: "/MOUNT1".into(),
+            user: "a".into(),
+            password: "b".into(),
+            ..Default::default()
+        };
+        let r = request(&config);
+        assert!(r.starts_with("GET /MOUNT1 HTTP/1.0\r\n") && r.contains("Authorization: Basic YTpi\r\n"));
+    }
+
+    /// An unknown mountpoint gets the source table; the client stops and names the mountpoints.
+    #[test]
+    fn unknown_mountpoint_stops_with_the_list() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let _ = s.read(&mut [0; 512]).unwrap();
+            s.write_all(b"SOURCETABLE 200 OK\r\n\r\nSTR;A1;x\r\nSTR;B2;y\r\nENDSOURCETABLE\r\n")
+                .unwrap();
+        });
+        let config = Config {
+            host: "127.0.0.1".into(),
+            port,
+            mountpoint: "NOPE".into(),
+            ..Default::default()
+        };
+        let client = Ntrip::start(config, |_| {}, egui::Context::default());
+        let until = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let State::Stopped(why) = &client.status.lock().unwrap().state {
+                assert!(why.ends_with("A1, B2"), "{why}");
+                break;
+            }
+            assert!(Instant::now() < until, "the client did not stop");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// A local caster that checks the request, sends noise and two frames, then closes.
+    #[test]
+    fn session_against_a_local_caster() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (a, b) = (frame(1005, 19), frame(1230, 8));
+        let sent = [a.clone(), b.clone()].concat();
+        std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut req = [0; 512];
+            let n = s.read(&mut req).unwrap();
+            assert!(String::from_utf8_lossy(&req[..n]).starts_with("GET /M HTTP/1.0"));
+            s.write_all(b"ICY 200 OK\r\n").unwrap();
+            s.write_all(&[0x55, 0x55]).unwrap();
+            s.write_all(&sent).unwrap();
+        });
+        let received = Arc::new(Mutex::new(Vec::new()));
+        let r = received.clone();
+        let config = Config {
+            host: "127.0.0.1".into(),
+            port,
+            mountpoint: "M".into(),
+            whitelist: "1005".into(),
+            ..Default::default()
+        };
+        let client = Ntrip::start(config, move |f| r.lock().unwrap().push(f), egui::Context::default());
+        let until = Instant::now() + Duration::from_secs(5);
+        while received.lock().unwrap().is_empty() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(
+            *received.lock().unwrap(),
+            vec![a],
+            "only the whitelisted frame is forwarded"
+        );
+        assert_eq!(client.status.lock().unwrap().messages.get(&1005), Some(&1));
+    }
+}

@@ -253,6 +253,8 @@ impl App {
                         ui.label(theme::caption(why));
                     }
                 });
+                ui.separator();
+                self.ntrip_section(ui);
             });
         self.show_links = open;
     }

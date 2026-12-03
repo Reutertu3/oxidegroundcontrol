@@ -8,6 +8,7 @@ mod joystick;
 mod logs;
 mod manager;
 mod mission;
+mod ntrip;
 mod params;
 mod plan_file;
 #[cfg(all(feature = "openh264", not(feature = "video")))]

@@ -104,6 +104,19 @@ Start the AppImage on several distributions: for example Ubuntu 22.04, Fedora, A
 on Wayland. On a computer without FUSE, start it with `--appimage-extract-and-run`. Make sure that the serial
 ports and the video operate.
 
+### 1.10 RTK corrections (NTRIP)
+
+The client was tested against a local test caster and the simulated vehicle only.
+
+1. Connect to a real caster (for example a national CORS network or RTK2go) with a vehicle that has an RTK GPS.
+   Make sure that the GPS readout changes to "RTK float" and then to "RTK fixed".
+2. Use a caster with virtual reference stations. Make sure that it accepts the GGA position and sends data.
+3. Type a wrong mountpoint. Make sure that the software shows the mountpoints of the caster.
+4. Type a wrong password. Make sure that the software stops and shows the error.
+5. Disconnect the network for 1 minute. Make sure that the RTCM annunciator shows RTCM LOST and that the client
+   connects again.
+6. Do the steps 1 and 5 with PX4 and with ArduPilot.
+
 ## 2. Work that is not done
 
 ### 2.1 Missing functions
@@ -116,7 +129,8 @@ ports and the video operate.
 - PID tuning with live graphs. At this time, the Tuning tab shows the gains as numbers only.
 - Current sensor calibration. At this time, only the voltage divider has a calibration step.
 - Joystick button assignment. At this time, only the sticks are sent.
-- RTK GPS base station.
+- RTK GPS base station on a serial port (survey-in, fixed position). The NTRIP client is done.
+- NTRIP over TLS, and NTRIP 2.0 with chunked transfer encoding.
 - Unit settings (metric and imperial).
 - RTSP and H.265 video in the Windows package. At this time, it receives only RTP/H.264 on UDP.
 

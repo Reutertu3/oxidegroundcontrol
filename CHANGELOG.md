@@ -4,6 +4,21 @@ All important changes to OxideGroundControl are in this file. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version numbers follow
 [Semantic Versioning](https://semver.org/). The text follows ASD-STE100 (Simplified Technical English).
 
+## [Unreleased]
+
+### Added
+
+- **RTK:** "List mountpoints" gets the source table of the NTRIP caster. Each mountpoint shows a short
+  explanation (VRS, MAC, FKP, single station, RTCM version and satellite systems). A click selects it.
+- **Settings:** GPS tab. It shows the fix, HDOP and accuracy of the vehicle GPS, and one signal bar for each
+  satellite of the vehicle (GPS_STATUS) and of the u-blox base station (UBX-NAV-SAT).
+
+### Changed
+
+- **Settings:** Application settings have tabs: General, Map, Video, Connections, Fly and Plan, NTRIP,
+  RTK base station and GPS.
+- **Map:** Without a vehicle position, the map shows 51.4937° N, 7.4201° E at street zoom, not the full world.
+
 ## [0.1.1] - 2026-12-03
 
 ### Added

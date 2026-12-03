@@ -154,7 +154,16 @@ fn session(
     let mut stream = connect(config)?;
     stream.write_all(request(config).as_bytes())?;
 
-    let mut pending = read_header(&mut *stream, stop)?;
+    let mut pending = match read_header(&mut *stream, stop)? {
+        Reply::Data(data) => data,
+        Reply::SourceTable(table) => {
+            let names: Vec<String> = mountpoints(&table).into_iter().map(|m| m.name).collect();
+            return Err(Error::Stop(format!(
+                "Mountpoint not found. The caster has: {}",
+                names.join(", ")
+            )));
+        }
+    };
     let allowed = config.allowed();
     let mut framer = Framer::default();
     let mut last_gga: Option<Instant> = None;
@@ -245,8 +254,14 @@ fn request(config: &Config) -> String {
     )
 }
 
-/// Reads the reply up to the start of the data and returns the data received with it.
-fn read_header(stream: &mut dyn Stream, stop: &AtomicBool) -> Result<Vec<u8>, Error> {
+enum Reply {
+    /// The data that came with the reply header.
+    Data(Vec<u8>),
+    SourceTable(String),
+}
+
+/// Reads the reply up to the start of the data, or the full source table.
+fn read_header(stream: &mut dyn Stream, stop: &AtomicBool) -> Result<Reply, Error> {
     let started = Instant::now();
     let mut reply = Vec::new();
     let mut buf = [0; 1024];
@@ -256,7 +271,7 @@ fn read_header(stream: &mut dyn Stream, stop: &AtomicBool) -> Result<Vec<u8>, Er
             let mut rest = reply.split_off(end);
             let (status_line, _) = header.split_once("\r\n").unwrap_or((&header, ""));
             if status_line.starts_with("ICY 200") || (status_line.contains(" 200") && !is_source_table(&header)) {
-                return Ok(rest);
+                return Ok(Reply::Data(rest));
             }
             if is_source_table(&header) {
                 // The table ends with ENDSOURCETABLE; it is short, so read until it arrives or the caster closes.
@@ -268,10 +283,7 @@ fn read_header(stream: &mut dyn Stream, stop: &AtomicBool) -> Result<Vec<u8>, Er
                         Err(e) => return Err(e.into()),
                     }
                 }
-                return Err(Error::Stop(format!(
-                    "Mountpoint not found. The caster has: {}",
-                    mountpoints(&String::from_utf8_lossy(&rest)).join(", ")
-                )));
+                return Ok(Reply::SourceTable(String::from_utf8_lossy(&rest).into_owned()));
             }
             if status_line.contains(" 401") {
                 return Err(Error::Stop(
@@ -305,13 +317,82 @@ fn is_source_table(header: &str) -> bool {
     header.starts_with("SOURCETABLE") || header.to_ascii_lowercase().contains("gnss/sourcetable")
 }
 
-/// The mountpoint names of the STR lines in a source table.
-pub fn mountpoints(table: &str) -> Vec<String> {
+/// A mountpoint from an STR line of a source table.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Mount {
+    pub name: String,
+    /// For example "RTCM 3" or "RTCM 3.2".
+    pub format: String,
+    /// For example "GPS+GLO+GAL".
+    pub systems: String,
+    /// The caster needs the position of the receiver (NMEA GGA).
+    pub nmea: bool,
+    /// The corrections come from a network of stations, not from one station.
+    pub network: bool,
+}
+
+impl Mount {
+    /// A short explanation in plain words, from the name and the STR fields.
+    pub fn description(&self) -> String {
+        let name = self.name.to_ascii_uppercase();
+        let kind = if !self.format.contains("RTCM 3") {
+            "Not usable: this application sends only RTCM 3 to the vehicle."
+        } else if name.contains("VRS") {
+            "Virtual reference station: the caster makes corrections for your position. Needs GGA."
+        } else if name.contains("MAC") {
+            "Master-auxiliary corrections from a network of stations."
+        } else if name.contains("FKP") {
+            "Area correction parameters (FKP). Few receivers use them; prefer VRS or MAC."
+        } else if self.network {
+            "Corrections from a network of stations."
+        } else {
+            "Corrections from one reference station. Accuracy drops with the distance to it."
+        };
+        let gga = if self.nmea && !kind.contains("GGA") {
+            " Needs GGA."
+        } else {
+            ""
+        };
+        format!("{kind}{gga} {}, {}", self.format, self.systems.replace('+', ", "))
+    }
+}
+
+/// The STR lines of a source table.
+pub fn mountpoints(table: &str) -> Vec<Mount> {
     table
         .lines()
-        .filter_map(|l| l.strip_prefix("STR;")?.split(';').next())
-        .map(str::to_string)
+        .filter_map(|l| {
+            let f: Vec<&str> = l.strip_prefix("STR;")?.split(';').collect();
+            let field = |i: usize| f.get(i).map_or("", |v| v.trim());
+            Some(Mount {
+                name: field(0).to_string(),
+                format: field(2).to_string(),
+                systems: field(5).to_string(),
+                nmea: field(10) == "1",
+                network: field(11) == "1",
+            })
+        })
+        .filter(|m| !m.name.is_empty())
         .collect()
+}
+
+/// Asks the caster for its source table. Blocks for at most some seconds.
+pub fn fetch_mounts(config: &Config) -> Result<Vec<Mount>, String> {
+    let config = Config {
+        mountpoint: String::new(),
+        ..config.clone()
+    };
+    let text = |e: Error| match e {
+        Error::Retry(why) | Error::Stop(why) => why,
+    };
+    let mut stream = connect(&config).map_err(text)?;
+    stream
+        .write_all(request(&config).as_bytes())
+        .map_err(|e| e.to_string())?;
+    match read_header(&mut *stream, &AtomicBool::new(false)).map_err(text)? {
+        Reply::SourceTable(table) => Ok(mountpoints(&table)),
+        Reply::Data(_) => Err("The caster sent data, not a list of mountpoints".into()),
+    }
 }
 
 /// Cuts a byte stream into RTCM3 frames with a correct CRC-24Q. Other bytes are skipped.
@@ -541,7 +622,8 @@ mod tests {
         assert_eq!(header_end(b"ICY 200 OK\r\n"), None);
         assert_eq!(header_end(b"HTTP/1.1 200 OK\r\nServer: x\r\n\r\n\xd3"), Some(30));
         let table = "STR;MOUNT1;Berlin;RTCM 3.2\r\nCAS;x\r\nSTR;MOUNT2;Bonn;RTCM 3.3\r\nENDSOURCETABLE\r\n";
-        assert_eq!(mountpoints(table), vec!["MOUNT1", "MOUNT2"]);
+        let names: Vec<String> = mountpoints(table).into_iter().map(|m| m.name).collect();
+        assert_eq!(names, vec!["MOUNT1", "MOUNT2"]);
         let config = Config {
             mountpoint: "/MOUNT1".into(),
             user: "a".into(),
@@ -579,6 +661,54 @@ mod tests {
             assert!(Instant::now() < until, "the client did not stop");
             std::thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    /// STR lines of a SAPOS caster: the fields and the explanation of each kind.
+    #[test]
+    fn source_table_lines() {
+        let table = "SOURCETABLE 200 OK\r\n\
+            STR;VRS_3_4G_NW;VRS_3_4G_NW;RTCM 3;;2;GPS+GLO+GAL+BDS;;;50.68;7.16;1;1;Leica GNSS Spider;none;B;Y;9600;\r\n\
+            STR;EPS_NW;EPS_NW;RTCM 2;;0;GPS;SAPOS-NW_EPS;DEU;50.68;7.16;0;0;Leica GNSS Spider;none;B;Y;9600;\r\n\
+            STR;;broken\r\nENDSOURCETABLE\r\n";
+        let m = mountpoints(table);
+        assert_eq!(m.len(), 2);
+        assert_eq!(
+            m[0],
+            Mount {
+                name: "VRS_3_4G_NW".into(),
+                format: "RTCM 3".into(),
+                systems: "GPS+GLO+GAL+BDS".into(),
+                nmea: true,
+                network: true,
+            }
+        );
+        assert!(m[0].description().starts_with("Virtual reference station"));
+        assert!(m[0].description().ends_with("GPS, GLO, GAL, BDS"));
+        assert!(!m[1].nmea && m[1].description().starts_with("Not usable"));
+    }
+
+    /// The source table request has no mountpoint and returns the parsed list.
+    #[test]
+    fn fetch_mounts_from_a_local_caster() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut req = [0; 512];
+            let n = s.read(&mut req).unwrap();
+            assert!(String::from_utf8_lossy(&req[..n]).starts_with("GET / HTTP/1.0"));
+            s.write_all(b"SOURCETABLE 200 OK\r\n\r\nSTR;A1;x;RTCM 3.2\r\nENDSOURCETABLE\r\n")
+                .unwrap();
+        });
+        let config = Config {
+            host: "127.0.0.1".into(),
+            port,
+            mountpoint: "OLD".into(),
+            ..Default::default()
+        };
+        let m = fetch_mounts(&config).unwrap_or_default();
+        assert_eq!(m.len(), 1);
+        assert_eq!(m[0].name, "A1");
     }
 
     /// A local caster that checks the request, sends noise and two frames, then closes.
@@ -632,7 +762,7 @@ mod tests {
         stream.write_all(request(&config).as_bytes()).unwrap();
         // A web server is not a caster; any HTTP reply shows that TLS works.
         match read_header(&mut *stream, &AtomicBool::new(false)) {
-            Ok(_) => {}
+            Ok(Reply::Data(_) | Reply::SourceTable(_)) => {}
             Err(Error::Retry(why)) => assert!(why.contains("replied: HTTP/"), "{why}"),
             Err(Error::Stop(why)) => panic!("{why}"),
         }

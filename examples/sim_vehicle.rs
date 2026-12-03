@@ -560,6 +560,18 @@ impl Sim {
             MavMessage::GPS_RAW_INT(apm::GPS_RAW_INT_DATA {
                 fix_type: apm::GpsFixType::GPS_FIX_TYPE_3D_FIX,
                 satellites_visible: 14,
+                eph: 80,
+                h_acc: 900,
+                v_acc: 1400,
+                ..Default::default()
+            }),
+            MavMessage::GPS_STATUS(apm::GPS_STATUS_DATA {
+                satellites_visible: 14,
+                satellite_prn: std::array::from_fn(|i| {
+                    [2, 5, 7, 9, 13, 15, 18, 20, 23, 27, 66, 72, 81, 88, 0, 0, 0, 0, 0, 0][i]
+                }),
+                satellite_used: std::array::from_fn(|i| u8::from(i < 11)),
+                satellite_snr: std::array::from_fn(|i| (48 - (i as f32 * 2.5) as u8 + (t as u8 % 3)).max(12)),
                 ..Default::default()
             }),
             MavMessage::SYS_STATUS(apm::SYS_STATUS_DATA {

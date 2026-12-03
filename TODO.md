@@ -129,7 +129,8 @@ ports and the video operate.
 
 ### 1.10 RTK corrections (NTRIP and base station)
 
-The NTRIP client was tested against a local test caster and the simulated vehicle only. The base station was tested
+The NTRIP client was tested against a local test caster and the simulated vehicle only. "List mountpoints" was
+tested against the SAPOS NRW caster. The base station was tested
 against a simulated u-blox receiver on a pseudo-terminal only.
 
 1. Connect to a real caster (for example a national CORS network or RTK2go) with a vehicle that has an RTK GPS.
@@ -146,6 +147,9 @@ against a simulated u-blox receiver on a pseudo-terminal only.
 8. Do step 7 with a u-blox M8P (legacy configuration messages).
 9. Start the F9P base with a fixed position. Make sure that the RTCM output starts at once.
 10. Connect to a caster that needs TLS, with "Use TLS". Make sure that the corrections arrive.
+11. Open Application settings, GPS, with a real vehicle. Make sure that the fix, HDOP and accuracy show. If the
+    autopilot sends GPS_STATUS, make sure that the signal bars show.
+12. Start the F9P and the M8P base. Make sure that the GPS tab shows the satellites of the receiver (UBX-NAV-SAT).
 
 ## 2. Work that is not done
 

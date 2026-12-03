@@ -28,7 +28,7 @@
 | **Setup** | Sensor and radio calibration, flight modes, frame, power, motor test, output assignment, safety, tuning with live rate graphs, gamepad sticks and buttons, logs, firmware download and flashing. |
 | **Parameters** | Complete download with retry, search, and changes that the vehicle confirms. |
 | **Connections** | USB and SiK/RFD radios connect automatically and reconnect after a fault. Serial, UDP and TCP links. Many vehicles at a time. |
-| **RTK** | NTRIP client with GGA for VRS casters, and a u-blox base station with survey-in or a fixed position. |
+| **RTK** | NTRIP client with a mountpoint list and GGA for VRS casters, a u-blox base station with survey-in or a fixed position, and satellite signal bars. |
 | **Tools** | MAVLink inspector, ADS-B traffic, offline satellite maps. |
 | **Settings** | Bright and dark theme, units, video source, map imagery, autoconnect and flight defaults. |
 

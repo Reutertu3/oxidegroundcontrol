@@ -161,6 +161,11 @@ pub struct App {
     offline_bytes: Option<(Source, u64)>,
     notice: Option<(String, Instant)>,
     setup_tab: setup::Tab,
+    settings_tab: settings::Tab,
+    /// The source table of the NTRIP caster, while or after it is fetched.
+    mounts: Option<rtk::MountList>,
+    /// The GPS tab asked the vehicle for GPS_STATUS.
+    gps_status_rate: bool,
     tuning_axis: usize,
     /// The Tuning tab asked the vehicle for fast attitude messages.
     fast_rates: bool,
@@ -240,6 +245,9 @@ impl App {
             setup_tab: setup::Tab::default(),
             tuning_axis: 0,
             fast_rates: false,
+            settings_tab: settings::Tab::default(),
+            mounts: None,
+            gps_status_rate: false,
             setup_edit: None,
             rc_cal: None,
             firmware_file: None,
@@ -472,6 +480,16 @@ impl eframe::App for App {
                 ));
             }
         }
+        let gps = self.view == View::Settings && self.settings_tab == settings::Tab::Gps && vc.vehicle.connected();
+        if gps != self.gps_status_rate {
+            self.gps_status_rate = gps;
+            let interval = if gps { 1_000_000.0 } else { 0.0 };
+            // GPS_STATUS (25).
+            self.cmd(VehicleCmd::Command(
+                MavCmd::MAV_CMD_SET_MESSAGE_INTERVAL,
+                [25.0, interval, 0.0, 0.0, 0.0, 0.0, 0.0],
+            ));
+        }
         if self.confirm.is_some_and(|(_, t)| t.elapsed() >= CONFIRM_WINDOW) {
             self.confirm = None;
         }
@@ -534,7 +552,7 @@ impl eframe::App for App {
             View::Plan => self.plan_panel(&ctx, vc),
             View::Setup => self.setup_panel(&ctx, &s, vc),
             View::Params => self.params_panel(&ctx, vc),
-            View::Settings => self.settings_panel(&ctx, &s),
+            View::Settings => self.settings_panel(&ctx, &s, vc),
         }
         if self.show_links {
             self.links_window(&ctx, &s);

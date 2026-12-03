@@ -49,6 +49,12 @@ pub struct Vehicle {
     pub climb_rate: f32,
     pub gps_fix: apm::GpsFixType,
     pub satellites: u8,
+    /// Horizontal dilution of precision.
+    pub hdop: Option<f32>,
+    /// Horizontal and vertical accuracy in metres, if the GPS sends them.
+    pub gps_accuracy: Option<(f32, f32)>,
+    /// From GPS_STATUS, which not all autopilots send.
+    pub sky: Vec<Satellite>,
     pub battery_pct: Option<u8>,
     pub battery_v: Option<f32>,
     pub battery_a: Option<f32>,
@@ -208,6 +214,18 @@ fn frame_of(mav_type: apm::MavType) -> Frame {
         12 => Frame::Sub,
         _ => Frame::Other,
     }
+}
+
+/// One satellite in view of a GPS receiver.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Satellite {
+    /// One-letter GNSS code (G, R, E, C, S, J), or empty if unknown.
+    pub system: &'static str,
+    pub id: u8,
+    /// Signal-to-noise ratio (C/N0) in dB-Hz.
+    pub snr: u8,
+    /// The receiver uses it for the solution.
+    pub used: bool,
 }
 
 fn clean(name: impl std::fmt::Debug, prefix: &str) -> String {
@@ -430,6 +448,19 @@ impl Vehicle {
             MavMessage::GPS_RAW_INT(g) => {
                 self.gps_fix = g.fix_type;
                 self.satellites = g.satellites_visible;
+                self.hdop = (g.eph != u16::MAX).then(|| g.eph as f32 / 100.0);
+                self.gps_accuracy = (g.h_acc > 0).then(|| (g.h_acc as f32 / 1000.0, g.v_acc as f32 / 1000.0));
+            }
+            MavMessage::GPS_STATUS(g) => {
+                let n = (g.satellites_visible as usize).min(g.satellite_prn.len());
+                self.sky = (0..n)
+                    .map(|i| Satellite {
+                        system: "",
+                        id: g.satellite_prn[i],
+                        snr: g.satellite_snr[i],
+                        used: g.satellite_used[i] != 0,
+                    })
+                    .collect();
             }
             MavMessage::SYS_STATUS(s) => {
                 self.battery_pct = u8::try_from(s.battery_remaining).ok();
@@ -524,6 +555,38 @@ mod tests {
         );
         px4.apply(&header(1, 1), &attitude);
         assert!((px4.rates.measured[1][0].1 - 57.3).abs() < 0.1);
+    }
+
+    #[test]
+    fn gps_details_and_satellites() {
+        let mut v = Vehicle::default();
+        let px4 = heartbeat(
+            apm::MavAutopilot::MAV_AUTOPILOT_PX4,
+            apm::MavType::MAV_TYPE_QUADROTOR,
+            0,
+        );
+        v.apply(&header(1, 1), &px4);
+        let raw = MavMessage::GPS_RAW_INT(apm::GPS_RAW_INT_DATA {
+            eph: 120,
+            h_acc: 900,
+            v_acc: 1400,
+            satellites_visible: 2,
+            ..Default::default()
+        });
+        v.apply(&header(1, 1), &raw);
+        assert_eq!(v.hdop, Some(1.2));
+        assert_eq!(v.gps_accuracy, Some((0.9, 1.4)));
+        let status = MavMessage::GPS_STATUS(apm::GPS_STATUS_DATA {
+            satellites_visible: 2,
+            satellite_prn: std::array::from_fn(|i| i as u8 + 3),
+            satellite_used: std::array::from_fn(|i| u8::from(i == 0)),
+            satellite_snr: std::array::from_fn(|i| 40 - i as u8),
+            ..Default::default()
+        });
+        v.apply(&header(1, 1), &status);
+        assert_eq!(v.sky.len(), 2);
+        assert_eq!((v.sky[0].id, v.sky[0].snr, v.sky[0].used), (3, 40, true));
+        assert_eq!((v.sky[1].id, v.sky[1].snr, v.sky[1].used), (4, 39, false));
     }
 
     #[test]

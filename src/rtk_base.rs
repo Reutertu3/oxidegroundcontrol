@@ -11,6 +11,7 @@ use eframe::egui;
 use serde::{Deserialize, Serialize};
 
 use crate::ntrip::{self, State, Status};
+use crate::vehicle::Satellite;
 
 const RETRY_DELAY: Duration = Duration::from_secs(3);
 const DATA_TIMEOUT: Duration = Duration::from_secs(10);
@@ -20,6 +21,7 @@ const CLASS_NAV: u8 = 0x01;
 const CLASS_CFG: u8 = 0x06;
 const CLASS_RTCM: u8 = 0xF5;
 const NAV_SVIN: u8 = 0x3B;
+const NAV_SAT: u8 = 0x35;
 const CFG_PRT: u8 = 0x00;
 const CFG_MSG: u8 = 0x01;
 const CFG_TMODE3: u8 = 0x71;
@@ -39,6 +41,7 @@ const TMODE_SVIN_ACC_LIMIT: u32 = 0x4003_0011;
 const USBOUTPROT_UBX: u32 = 0x1078_0001;
 const USBOUTPROT_RTCM3X: u32 = 0x1078_0004;
 const MSGOUT_NAV_SVIN_USB: u32 = 0x2091_008b;
+const MSGOUT_NAV_SAT_USB: u32 = 0x2091_0018;
 
 /// RTCM3 output: station position (1005), MSM7 of GPS, GLONASS, Galileo and BeiDou, and GLONASS biases (1230).
 /// (USB key, legacy message ID).
@@ -97,6 +100,8 @@ pub struct Survey {
 pub struct BaseStatus {
     pub rtcm: Status,
     pub survey: Option<Survey>,
+    /// From UBX-NAV-SAT.
+    pub sky: Vec<Satellite>,
 }
 
 pub struct Base {
@@ -182,6 +187,10 @@ fn session(
                         }
                     }
                 }
+                Frame::Ubx(CLASS_NAV, NAV_SAT, payload) => {
+                    s.sky = parse_sat(&payload);
+                    s.rtcm.state = State::Connected;
+                }
                 Frame::Ubx(..) => s.rtcm.state = State::Connected,
                 Frame::Rtcm(frame) => {
                     s.rtcm.state = State::Connected;
@@ -207,6 +216,9 @@ fn configuration(config: &Config) -> Vec<Vec<u8>> {
         // Leave any previous time mode before the new one.
         valset(&[(TMODE_MODE, 0)]),
         ubx(CLASS_CFG, CFG_TMODE3, &tmode3(0, &[0; 3], &[0; 3], 0, 0, 0)),
+        // Satellite signal levels for the GPS view, once per second.
+        valset(&[(MSGOUT_NAV_SAT_USB, 1)]),
+        ubx(CLASS_CFG, CFG_MSG, &[CLASS_NAV, NAV_SAT, 1]),
     ];
     if config.survey {
         let accuracy = tenth_mm(config.survey_accuracy_m);
@@ -327,6 +339,30 @@ fn checksum(data: &[u8]) -> (u8, u8) {
         let a = a.wrapping_add(x);
         (a, b.wrapping_add(a))
     })
+}
+
+/// UBX-NAV-SAT: an 8-byte header, then 12 bytes per satellite.
+fn parse_sat(p: &[u8]) -> Vec<Satellite> {
+    p.get(8..)
+        .unwrap_or_default()
+        .as_chunks::<12>()
+        .0
+        .iter()
+        .map(|b| Satellite {
+            system: match b[0] {
+                0 => "G",
+                1 => "S",
+                2 => "E",
+                3 => "C",
+                5 => "J",
+                6 => "R",
+                _ => "",
+            },
+            id: b[1],
+            snr: b[2],
+            used: b[8] & 0x08 != 0,
+        })
+        .collect()
 }
 
 fn parse_svin(p: &[u8]) -> Option<Survey> {
@@ -521,6 +557,19 @@ mod tests {
         assert_eq!(&t[2..4], &[0x02, 0x01]);
         assert_eq!(i32::from_le_bytes(t[4..8].try_into().unwrap()), 471_234_567);
         assert_eq!(t[16] as i8, 89);
+    }
+
+    #[test]
+    fn satellites_from_nav_sat() {
+        let mut p = vec![0; 8];
+        p.extend([6, 12, 41, 30, 0, 1, 0, 0, 0x0F, 0, 0, 0]); // GLONASS 12, used
+        p.extend([2, 5, 18, 10, 0, 0, 0, 0, 0x04, 0, 0, 0]); // Galileo 5, not used
+        p.extend([0, 1, 2]); // cut off
+        let sky = parse_sat(&p);
+        assert_eq!(sky.len(), 2);
+        assert_eq!((sky[0].system, sky[0].id, sky[0].snr, sky[0].used), ("R", 12, 41, true));
+        assert_eq!((sky[1].system, sky[1].id, sky[1].snr, sky[1].used), ("E", 5, 18, false));
+        assert!(parse_sat(&[1, 2]).is_empty());
     }
 
     #[test]

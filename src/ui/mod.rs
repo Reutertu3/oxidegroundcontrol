@@ -173,6 +173,8 @@ pub struct App {
     takeoff_alt: f32,
     confirm: Option<(Action, Instant)>,
     param_filter: String,
+    /// The group that the parameter view shows; `None` shows all parameters.
+    param_group: Option<&'static str>,
     param_edit: Option<(String, String)>,
     show_links: bool,
     new_link: links::NewLink,
@@ -279,6 +281,8 @@ impl App {
             takeoff_alt: settings.takeoff_alt,
             confirm: None,
             param_filter: String::new(),
+            // Not a group: the view selects the first group when the parameters come.
+            param_group: Some(""),
             param_edit: None,
             show_links: false,
             new_link: links::NewLink::default(),

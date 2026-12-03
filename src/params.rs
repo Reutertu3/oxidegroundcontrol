@@ -67,6 +67,101 @@ pub fn encode(value: f64, ptype: MavParamType, bytewise: bool) -> f32 {
     f32::from_bits(bits)
 }
 
+/// Name prefixes (the text before the first `_`) of PX4 and ArduPilot, and the function group they belong to.
+const GROUPS: &[(&str, &str)] = &[
+    ("ACRO", "Flight modes"),
+    ("ADSB", "ADS-B"),
+    ("AHRS", "Estimator"),
+    ("ANGLE", "Attitude control"),
+    ("ARMING", "Arming"),
+    ("ARSPD", "Airspeed"),
+    ("ASPD", "Airspeed"),
+    ("ATC", "Attitude control"),
+    ("BAT", "Battery"),
+    ("BAT1", "Battery"),
+    ("BAT2", "Battery"),
+    ("BATT", "Battery"),
+    ("BATT2", "Battery"),
+    ("BRD", "Board"),
+    ("CA", "Motors and outputs"),
+    ("CAL", "Sensor calibration"),
+    ("CAM", "Camera"),
+    ("CAN", "CAN bus"),
+    ("CBRK", "Circuit breakers"),
+    ("COM", "Commander"),
+    ("COMPASS", "Sensor calibration"),
+    ("EK2", "Estimator"),
+    ("EK3", "Estimator"),
+    ("EKF2", "Estimator"),
+    ("FENCE", "Geofence"),
+    ("FLOW", "Optical flow"),
+    ("FLTMODE", "Flight modes"),
+    ("FRAME", "Frame"),
+    ("FS", "Failsafe"),
+    ("FW", "Fixed wing"),
+    ("GF", "Geofence"),
+    ("GND", "Barometer"),
+    ("GPS", "GPS"),
+    ("GPS1", "GPS"),
+    ("GPS2", "GPS"),
+    ("IMU", "Sensors"),
+    ("INS", "Sensor calibration"),
+    ("LAND", "Landing"),
+    ("LNDMC", "Landing"),
+    ("LOG", "Logging"),
+    ("MAV", "MAVLink"),
+    ("MC", "Attitude control"),
+    ("MIS", "Mission"),
+    ("MNT", "Gimbal"),
+    ("MNT1", "Gimbal"),
+    ("MOT", "Motors and outputs"),
+    ("MPC", "Position control"),
+    ("NAV", "Navigation"),
+    ("NTF", "Notification"),
+    ("OSD", "OSD"),
+    ("PILOT", "Pilot input"),
+    ("PRX", "Proximity"),
+    ("PSC", "Position control"),
+    ("PWM", "Motors and outputs"),
+    ("Q", "VTOL"),
+    ("RC", "Radio"),
+    ("RCMAP", "Radio"),
+    ("RNGFND", "Rangefinder"),
+    ("RNGFND1", "Rangefinder"),
+    ("RTL", "Return"),
+    ("SCR", "Scripting"),
+    ("SDLOG", "Logging"),
+    ("SENS", "Sensors"),
+    ("SERIAL", "Serial ports"),
+    ("SER", "Serial ports"),
+    ("SERVO", "Motors and outputs"),
+    ("SIM", "Simulation"),
+    ("SIH", "Simulation"),
+    ("SR0", "Telemetry rates"),
+    ("SR1", "Telemetry rates"),
+    ("SR2", "Telemetry rates"),
+    ("SR3", "Telemetry rates"),
+    ("SYS", "System"),
+    ("SYSID", "MAVLink"),
+    ("TERRAIN", "Terrain"),
+    ("THR", "Throttle"),
+    ("UAVCAN", "CAN bus"),
+    ("VT", "VTOL"),
+    ("WP", "Navigation"),
+    ("WPNAV", "Navigation"),
+];
+
+/// The function group of a parameter, as QGroundControl shows them. Unknown prefixes go to "Other".
+pub fn group(name: &str) -> &'static str {
+    let prefix = name.split('_').next().unwrap_or(name);
+    // Numbered instances (RC1_MIN, SERVO8_FUNCTION, MOT_PWM) use the prefix without the number.
+    let base = prefix.trim_end_matches(|c: char| c.is_ascii_digit());
+    [prefix, base]
+        .iter()
+        .find_map(|p| GROUPS.iter().find(|(k, _)| k == p).map(|(_, g)| *g))
+        .unwrap_or("Other")
+}
+
 pub fn is_integer(ptype: MavParamType) -> bool {
     !matches!(
         ptype,
@@ -232,6 +327,23 @@ mod tests {
             param_id: name.into(),
             param_type: ptype,
         }
+    }
+
+    #[test]
+    fn groups_by_function() {
+        assert_eq!(group("ATC_RAT_RLL_P"), "Attitude control");
+        assert_eq!(group("MC_ROLLRATE_P"), "Attitude control");
+        assert_eq!(group("RC12_MAX"), "Radio");
+        assert_eq!(group("SERVO8_FUNCTION"), "Motors and outputs");
+        assert_eq!(group("BAT1_N_CELLS"), "Battery");
+        assert_eq!(group("SR0_POSITION"), "Telemetry rates");
+        assert_eq!(group("SYSID_THISMAV"), "MAVLink");
+        assert_eq!(group("DISARM_DELAY"), "Other");
+        assert_eq!(group("NOPREFIX"), "Other");
+        let mut keys: Vec<_> = GROUPS.iter().map(|(k, _)| k).collect();
+        keys.sort();
+        keys.dedup();
+        assert_eq!(keys.len(), GROUPS.len(), "a prefix is listed twice");
     }
 
     #[test]

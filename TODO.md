@@ -32,8 +32,11 @@ and a simulated bootloader.
    flies the curve without a stop at each waypoint.
 6. Formation (Plan, Formation) with three PX4 SITL vehicles and with three ArduCopter SITL vehicles. Upload, arm
    and start the formation. Make sure that the vehicles start the route together, that the outer vehicle flies
-   faster in a curve, and measure how far the formation drifts from its shape. The synchronisation is open
-   loop. If the drift is too large, add live speed corrections from the ground station.
+   faster in a curve, and measure how far the formation drifts from its shape. While the formation flies, the
+   ground station corrects the speed of the followers 2 times each second (the "FORMATION" chip in the top bar).
+   Make sure that the chip shows less than 1 s of lag, also with a strong wind. Click "Stop" on the chip and make
+   sure that the vehicles fly on with their missions. In the simulator, `--speed-error 0.1` makes each follower
+   10 % slower.
 
 ### 1.3 Sensor calibration
 
@@ -173,6 +176,18 @@ against a simulated u-blox receiver on a pseudo-terminal only.
 - NTRIP 2.0 requests (HTTP/1.1 with chunked transfer encoding). At this time, the client sends NTRIP 1.0, which
   NTRIP 2.0 casters also accept.
 - RTSP and H.265 video in the Windows package. At this time, it receives only RTP/H.264 on UDP.
+- Formation synchronisation without the ground station. At this time, the ground station corrects the speed of
+  the followers. If the link is lost, the vehicles fly their missions without corrections. Possible methods:
+  - An ArduPilot Lua script on each vehicle that flies a timetable against GNSS time. Upload the script and the
+    timetable with MAVLink FTP. PX4 has no scripts: it needs a companion computer or a custom firmware.
+  - ArduCopter Follow mode (`FOLL_OFS_TYPE` = 1, offset relative to the leader heading) and PX4 Follow Target.
+    The followers then follow the leader position, not a mission. The speed changes in curves are not used.
+  - A start at a set GNSS time (`NAV_DELAY` with a UTC time, ArduCopter only). Make sure that a start time near
+    midnight UTC does not wrap to the next day.
+  - Position targets streamed from the ground station (`SET_POSITION_TARGET_GLOBAL_INT`). PX4 Offboard mode
+    starts a failsafe when the stream stops.
+- Formation speed control: the leader is never slowed. If a follower is at its maximum speed and still falls
+  behind, the formation stretches. Slow the leader as well.
 
 ### 2.2 Known limits
 

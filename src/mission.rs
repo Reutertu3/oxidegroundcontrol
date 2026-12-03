@@ -858,4 +858,21 @@ mod tests {
             }
         );
     }
+
+    #[test]
+    fn formation_missions_survive_the_wire() {
+        let (lat, lon) = (51.493_689_362_5, 7.420_122_207_9);
+        let d = 150.0 / METRES_PER_DEG;
+        let items: Vec<_> = [(0.0, 0.0), (d, 0.0), (d, d)]
+            .iter()
+            .map(|&(a, b)| PlanItem::new(MavCmd::MAV_CMD_NAV_WAYPOINT, lat + a, lon + b, 20.0))
+            .collect();
+        let f = crate::formation::plan(&items, Default::default(), [None; 3]).unwrap();
+        for it in f.missions.iter().flatten() {
+            let MavMessage::MISSION_ITEM_INT(d) = it.to_wire(0, T, Kind::MAV_MISSION_TYPE_MISSION) else {
+                panic!("not an item")
+            };
+            assert_eq!(&PlanItem::from_wire(&d), it);
+        }
+    }
 }

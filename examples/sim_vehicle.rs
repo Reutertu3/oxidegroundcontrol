@@ -3,7 +3,8 @@
 //! cargo run --example sim_vehicle [-- --ardupilot] [--sysid N] [--count N] [ADDRESS]
 //!
 //! The default address is udpout:127.0.0.1:14550. `--count N` simulates N vehicles with the system IDs
-//! from `--sysid` up; they alternate between PX4 and ArduPilot and stand next to each other.
+//! from `--sysid` up; they alternate between PX4 and ArduPilot and stand next to each other. `--speed-error E`
+//! makes vehicle i fly (1 − i × E) of the commanded speed, to test formation speed control.
 
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
@@ -39,6 +40,11 @@ struct Sim {
     photos: i32,
     recording_since: Option<Instant>,
     gimbal: (f32, f32),
+    /// Commanded ground speed (DO_CHANGE_SPEED), and a factor for a speed error such as wind.
+    speed: f64,
+    speed_factor: f64,
+    /// End of the hold time at the current waypoint.
+    hold_until: Option<Instant>,
 }
 
 impl Sim {
@@ -139,6 +145,9 @@ impl Sim {
             photos: 0,
             recording_since: None,
             gimbal: (0.0, 0.0),
+            speed: SPEED,
+            speed_factor: 1.0,
+            hold_until: None,
             ardupilot,
             armed: false,
             custom_mode: if ardupilot { 5 } else { 3 << 16 },
@@ -249,6 +258,23 @@ impl Sim {
         }
     }
 
+    /// Goes to mission item `i`: speed changes take effect at once, the next navigation item becomes the target.
+    fn enter(&mut self, mut i: usize) {
+        while let Some(item) = self
+            .mission
+            .get(i)
+            .filter(|it| it.command == MavCmd::MAV_CMD_DO_CHANGE_SPEED)
+        {
+            if item.param2 > 0.0 {
+                self.speed = item.param2 as f64;
+            }
+            i += 1;
+        }
+        self.mission_index = (i < self.mission.len()).then_some(i);
+        self.target = self.mission_target(i);
+        self.hold_until = None;
+    }
+
     fn mission_target(&self, i: usize) -> Option<(f64, f64, f32)> {
         let item = self.mission.get(i)?;
         let (lat, lon) = if item.x == 0 && item.y == 0 {
@@ -342,7 +368,12 @@ impl Sim {
                 self.mission_upload = Some((c.mission_type, c.count));
                 out.push(mission_request(0, c.mission_type));
             }
-            MavMessage::MISSION_ITEM_INT(item) if self.mission_upload.is_some_and(|(k, _)| k == item.mission_type) => {
+            // A repeated item (a resend after a lost request) is not stored twice.
+            MavMessage::MISSION_ITEM_INT(item)
+                if self
+                    .mission_upload
+                    .is_some_and(|(k, _)| k == item.mission_type && item.seq as usize == self.list(k).len()) =>
+            {
                 let (kind, count) = self.mission_upload.unwrap_or_default();
                 let list = self.list(kind);
                 list.push(item);
@@ -405,9 +436,13 @@ impl Sim {
                     }
                     MavCmd::MAV_CMD_MISSION_START if self.armed && !self.mission.is_empty() => {
                         let first = usize::from(self.ardupilot);
-                        self.mission_index = Some(first);
-                        self.target = self.mission_target(first);
+                        self.speed = SPEED;
+                        self.enter(first);
                         out.push(self.text("Mission started"));
+                        apm::MavResult::MAV_RESULT_ACCEPTED
+                    }
+                    MavCmd::MAV_CMD_DO_CHANGE_SPEED if c.param2 > 0.0 => {
+                        self.speed = c.param2 as f64;
                         apm::MavResult::MAV_RESULT_ACCEPTED
                     }
                     MavCmd::MAV_CMD_PREFLIGHT_CALIBRATION if !self.armed => {
@@ -485,7 +520,7 @@ impl Sim {
         let de = (lon - self.pos.1) * METERS_PER_DEG * self.pos.0.to_radians().cos();
         let dist = (dn * dn + de * de).sqrt();
         if dist > 0.5 {
-            let step = (SPEED * dt).min(dist);
+            let step = (self.speed * self.speed_factor * dt).min(dist);
             self.pos.0 += dn / dist * step / METERS_PER_DEG;
             self.pos.1 += de / dist * step / (METERS_PER_DEG * self.pos.0.to_radians().cos());
             self.heading = de.atan2(dn).to_degrees().rem_euclid(360.0) as f32;
@@ -495,9 +530,16 @@ impl Sim {
         if dist <= 0.5 && dz.abs() < 0.2 {
             match self.mission_index {
                 Some(i) if i + 1 < self.mission.len() => {
-                    self.mission_index = Some(i + 1);
-                    self.target = self.mission_target(i + 1);
-                    out.push(self.text(&format!("Reached waypoint {}", i + 1)));
+                    let hold = self.mission[i].param1;
+                    if self.mission[i].command == MavCmd::MAV_CMD_NAV_WAYPOINT && hold > 0.0 {
+                        let until = *self
+                            .hold_until
+                            .get_or_insert(Instant::now() + Duration::from_secs_f32(hold));
+                        if Instant::now() < until {
+                            return out;
+                        }
+                    }
+                    self.enter(i + 1);
                 }
                 _ => {
                     self.mission_index = None;
@@ -513,6 +555,17 @@ impl Sim {
     }
 
     fn telemetry(&self, t: f32) -> Vec<MavMessage> {
+        let mut out = self.telemetry_base(t);
+        if let Some(i) = self.mission_index {
+            out.push(MavMessage::MISSION_CURRENT(apm::MISSION_CURRENT_DATA {
+                seq: i as u16,
+                ..Default::default()
+            }));
+        }
+        out
+    }
+
+    fn telemetry_base(&self, t: f32) -> Vec<MavMessage> {
         let (roll, pitch) = if self.target.is_some() {
             (0.08 * (t * 0.7).sin(), -0.12)
         } else {
@@ -554,7 +607,11 @@ impl Sim {
                 ..Default::default()
             }),
             MavMessage::VFR_HUD(apm::VFR_HUD_DATA {
-                groundspeed: if self.target.is_some() { SPEED as f32 } else { 0.0 },
+                groundspeed: if self.target.is_some() {
+                    (self.speed * self.speed_factor) as f32
+                } else {
+                    0.0
+                },
                 ..Default::default()
             }),
             MavMessage::GPS_RAW_INT(apm::GPS_RAW_INT_DATA {
@@ -644,17 +701,27 @@ fn main() -> std::io::Result<()> {
     };
     let first = value("--sysid").unwrap_or(1);
     let count = value("--count").unwrap_or(1).max(1);
+    // Vehicle i flies (1 − i × error) of the commanded speed, as with a head wind.
+    let speed_error: f64 = args
+        .iter()
+        .position(|a| a == "--speed-error")
+        .and_then(|i| args.get(i + 1)?.parse().ok())
+        .unwrap_or(0.0);
     let address = args
         .iter()
         .enumerate()
-        .find(|(i, a)| !a.starts_with("--") && (*i == 0 || !matches!(args[i - 1].as_str(), "--sysid" | "--count")))
+        .find(|(i, a)| {
+            !a.starts_with("--")
+                && (*i == 0 || !matches!(args[i - 1].as_str(), "--sysid" | "--count" | "--speed-error"))
+        })
         .map(|(_, a)| a.clone())
         .unwrap_or("udpout:127.0.0.1:14550".into());
 
     let vehicles: Vec<_> = (0..count)
         .map(|i| {
             let address = address.clone();
-            std::thread::spawn(move || run(&address, first + i, ardupilot ^ (i % 2 == 1)))
+            let factor = 1.0 - speed_error * i as f64;
+            std::thread::spawn(move || run(&address, first + i, ardupilot ^ (i % 2 == 1), factor))
         })
         .collect();
     for v in vehicles {
@@ -664,7 +731,7 @@ fn main() -> std::io::Result<()> {
 }
 
 /// One vehicle with its own connection.
-fn run(address: &str, sysid: u32, ardupilot: bool) -> std::io::Result<()> {
+fn run(address: &str, sysid: u32, ardupilot: bool, speed_factor: f64) -> std::io::Result<()> {
     let conn = mavlink::connect::<MavMessage>(address)?;
     let mut header = mavlink::MavHeader {
         system_id: sysid,
@@ -672,6 +739,7 @@ fn run(address: &str, sysid: u32, ardupilot: bool) -> std::io::Result<()> {
         sequence: 0,
     };
     let mut sim = Sim::new(ardupilot);
+    sim.speed_factor = speed_factor;
     // Spread extra vehicles out so they do not overlap on the map.
     sim.pos.1 += (sysid as f64 - 1.0) * 0.0008;
     println!(

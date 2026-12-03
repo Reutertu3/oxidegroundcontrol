@@ -157,6 +157,10 @@ pub struct App {
     formation_vehicles: [Option<u8>; 3],
     /// Computed while the Formation tab is open.
     formation_plan: Option<Result<formation::Formation, String>>,
+    /// The speed control of a formation in flight.
+    formation_flight: Option<plan::FormationFlight>,
+    /// The last upload: route, settings and result. The start points then come from the moving vehicles.
+    formation_uploaded: Option<(Vec<PlanItem>, formation::Settings, formation::Formation)>,
     /// (vehicle, mission revision) the plan was last synced from.
     plan_rev: (Option<u8>, u64),
     plan_alt: f32,
@@ -245,6 +249,8 @@ impl App {
             formation: formation::Settings::default(),
             formation_vehicles: [None; 3],
             formation_plan: None,
+            formation_flight: None,
+            formation_uploaded: None,
             plan_rev: (None, 0),
             plan_alt: settings.plan_alt,
             takeoff_alt: settings.takeoff_alt,
@@ -346,6 +352,7 @@ impl App {
                 (true, true) => theme::chip(ui, "ARMED", theme::caution()),
                 (true, false) => theme::chip(ui, "DISARMED", theme::engaged()),
             }
+            self.formation_chip(ui);
             if v.target.is_some() {
                 let modes = v.modes();
                 ui.add_enabled_ui(!modes.is_empty(), |ui| {
@@ -441,6 +448,15 @@ impl App {
                 };
                 self.manager.send(Command::Vehicle(*id, cmd));
             }
+            if action == Action::StartFormation
+                && let (Some(Ok(f)), [Some(a), Some(b), Some(c)]) = (&self.formation_plan, self.formation_vehicles)
+            {
+                self.formation_flight = Some(plan::FormationFlight::new(
+                    f.clone(),
+                    [a, b, c],
+                    self.formation.max_speed,
+                ));
+            }
             return;
         }
         self.cmd(match action {
@@ -514,6 +530,7 @@ impl eframe::App for App {
                 ));
             }
         }
+        self.formation_sync(&s);
         let gps = self.view == View::Settings && self.settings_tab == settings::Tab::Gps && vc.vehicle.connected();
         if gps != self.gps_status_rate {
             self.gps_status_rate = gps;
@@ -553,10 +570,14 @@ impl eframe::App for App {
         } else {
             Vec::new()
         };
-        self.formation_plan = (editing && self.plan_layer == map::Layer::Formation).then(|| {
-            let start = |id: Option<u8>| id.and_then(|id| s.vehicles.get(&id)?.vehicle.position);
-            formation::plan(&self.plan, self.formation, self.formation_vehicles.map(start))
-        });
+        self.formation_plan =
+            (editing && self.plan_layer == map::Layer::Formation).then(|| match &self.formation_uploaded {
+                Some((plan, set, f)) if *plan == self.plan && *set == self.formation => Ok(f.clone()),
+                _ => {
+                    let start = |id: Option<u8>| id.and_then(|id| s.vehicles.get(&id)?.vehicle.position);
+                    formation::plan(&self.plan, self.formation, self.formation_vehicles.map(start))
+                }
+            });
         let formation_paths = match &self.formation_plan {
             Some(Ok(f)) => f.paths.to_vec(),
             // A refused route still shows with the curve of the formation.

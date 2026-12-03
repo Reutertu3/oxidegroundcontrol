@@ -20,11 +20,24 @@ All important changes to OxideGroundControl are in this file. The format follows
   formation in tight curves. Each vehicle gets its own mission with speed changes (works on PX4 and ArduPilot). The method follows Rosewick (2024),
   "Optimierte Bewegungsplanung und Formationskontrolle für ein Multi-UAV-System".
 
+- **Plan:** Formation speed control. "Start the formation" also starts a speed control in the ground station.
+  Two times each second, it compares the position of each follower with the timetable of the leader and sends a
+  new speed (50 % to 150 % of the planned speed, at most the maximum speed). The "FORMATION" chip in the top bar
+  shows the largest lag. "Stop" on the chip stops the corrections. The speed control stops at the end of the route.
+
+- **Simulator:** `--speed-error E` makes vehicle i fly (1 − i × E) of the commanded speed. The simulated vehicles
+  obey speed changes, waypoint hold times and MISSION_CURRENT.
+
 ### Changed
 
 - **Plan:** The plan panel is on the left, below the Plan button.
 
 ### Fixed
+
+- **Plan:** A formation mission compared not equal to the mission on the vehicle after the upload, because the
+  upload rounds positions to 1e-7°. The formation tab then lost its route.
+
+- **Simulator:** A repeated mission item is not stored twice.
 
 - **Plan:** A drag on a waypoint, a fence vertex or a rally point moves it. Before, the map moved.
 

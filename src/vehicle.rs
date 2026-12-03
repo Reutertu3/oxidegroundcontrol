@@ -55,6 +55,8 @@ pub struct Vehicle {
     pub gps_accuracy: Option<(f32, f32)>,
     /// From GPS_STATUS, which not all autopilots send.
     pub sky: Vec<Satellite>,
+    /// Sequence number of the mission item the vehicle flies to (MISSION_CURRENT). ArduPilot counts home as 0.
+    pub mission_current: Option<u16>,
     pub battery_pct: Option<u8>,
     pub battery_v: Option<f32>,
     pub battery_a: Option<f32>,
@@ -469,6 +471,7 @@ impl Vehicle {
                 self.hdop = (g.eph != u16::MAX).then(|| g.eph as f32 / 100.0);
                 self.gps_accuracy = (g.h_acc > 0).then(|| (g.h_acc as f32 / 1000.0, g.v_acc as f32 / 1000.0));
             }
+            MavMessage::MISSION_CURRENT(m) => self.mission_current = Some(m.seq),
             MavMessage::GPS_STATUS(g) => {
                 let n = (g.satellites_visible as usize).min(g.satellite_prn.len());
                 self.sky = (0..n)
@@ -605,6 +608,12 @@ mod tests {
         assert_eq!(v.sky.len(), 2);
         assert_eq!((v.sky[0].id, v.sky[0].snr, v.sky[0].used), (3, 40, true));
         assert_eq!((v.sky[1].id, v.sky[1].snr, v.sky[1].used), (4, 39, false));
+        let current = MavMessage::MISSION_CURRENT(apm::MISSION_CURRENT_DATA {
+            seq: 7,
+            ..Default::default()
+        });
+        v.apply(&header(1, 1), &current);
+        assert_eq!(v.mission_current, Some(7));
     }
 
     #[test]

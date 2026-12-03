@@ -3,7 +3,7 @@ use mavlink::dialects::ardupilotmega::MavCmd;
 
 use super::map::Layer;
 use super::{Action, App, theme, units};
-use crate::formation::Shape;
+use crate::formation::{self, Shape};
 use crate::manager::{Command, Shared, VehicleCmd, VehicleCtx};
 use crate::mission::{self, FenceShape, Kind, PlanItem};
 use crate::plan_file;
@@ -46,7 +46,103 @@ enum Edit {
     InsertAfter(usize),
 }
 
+/// Speed corrections of a formation in flight, sent this often.
+const SYNC_INTERVAL: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// A formation in flight: the ground station keeps the followers on the leader's timetable.
+pub(super) struct FormationFlight {
+    formation: formation::Formation,
+    ids: [u8; 3],
+    max_speed: f32,
+    last: std::time::Instant,
+    /// Seconds each follower is behind the leader (negative: ahead), from the last correction.
+    behind: [Option<f32>; 2],
+}
+
+impl FormationFlight {
+    pub(super) fn new(formation: formation::Formation, ids: [u8; 3], max_speed: f32) -> Self {
+        Self {
+            formation,
+            ids,
+            max_speed,
+            last: std::time::Instant::now(),
+            behind: [None; 2],
+        }
+    }
+}
+
 impl App {
+    /// Each `SYNC_INTERVAL`: where each vehicle is on its timetable, and a new speed for each follower.
+    pub(super) fn formation_sync(&mut self, sh: &Shared) {
+        let Some(ff) = &mut self.formation_flight else { return };
+        if ff.last.elapsed() < SYNC_INTERVAL {
+            return;
+        }
+        ff.last = std::time::Instant::now();
+        // The mission item each vehicle flies to, without ArduPilot's home slot, and its position.
+        let state: Vec<Option<(usize, (f64, f64))>> = ff
+            .ids
+            .iter()
+            .map(|id| {
+                let v = &sh.vehicles.get(id)?.vehicle;
+                let home = usize::from(v.firmware == Firmware::ArduPilot);
+                Some(((v.mission_current? as usize).checked_sub(home)?, v.position?))
+            })
+            .collect();
+        let at = |k: usize| {
+            let (current, pos) = state[k]?;
+            Some((current, formation::progress(&ff.formation, k, current, pos)?))
+        };
+        let landing = state[0].is_some_and(|(current, _)| current + 1 >= ff.formation.missions[0].len());
+        if landing {
+            self.formation_flight = None;
+            self.notify("Formation route complete. The speed control has stopped.");
+            return;
+        }
+        let Some((_, leader)) = at(0) else {
+            ff.behind = [None; 2];
+            return;
+        };
+        for k in 1..3 {
+            let Some((current, t)) = at(k) else {
+                ff.behind[k - 1] = None;
+                continue;
+            };
+            let behind = leader - t;
+            ff.behind[k - 1] = Some(behind);
+            if let Some(v) = formation::sync_speed(&ff.formation, k, current, behind, ff.max_speed) {
+                let cmd = VehicleCmd::Command(MavCmd::MAV_CMD_DO_CHANGE_SPEED, [1.0, v, -1.0, 0.0, 0.0, 0.0, 0.0]);
+                self.manager.send(Command::Vehicle(ff.ids[k], cmd));
+            }
+        }
+    }
+
+    /// Top-bar annunciator while the speed control of a formation runs.
+    pub(super) fn formation_chip(&mut self, ui: &mut egui::Ui) {
+        let Some(ff) = &self.formation_flight else { return };
+        let worst = ff
+            .behind
+            .iter()
+            .flatten()
+            .map(|b| b.abs())
+            .fold(None, |m: Option<f32>, b| Some(m.map_or(b, |m| m.max(b))));
+        let (text, color) = match worst {
+            None => ("FORMATION".to_string(), theme::muted()),
+            Some(w) => (
+                format!("FORMATION ±{w:.1} s"),
+                if w < 1.0 { theme::engaged() } else { theme::caution() },
+            ),
+        };
+        theme::chip(ui, &text, color);
+        if ui
+            .small_button("Stop")
+            .on_hover_text("Stop the speed control. The vehicles fly on with their missions.")
+            .clicked()
+        {
+            self.formation_flight = None;
+        }
+    }
+
     pub(super) fn add_plan_item(&mut self, lat: f64, lon: f64, s: &VehicleCtx) {
         match self.plan_layer {
             Layer::Mission | Layer::Formation => {}
@@ -440,6 +536,19 @@ impl App {
                     self.manager.send(Command::Vehicle(*id, upload));
                 }
             }
+            self.formation_uploaded = Some((self.plan.clone(), self.formation, f.clone()));
+        }
+        if let Some(ff) = &self.formation_flight {
+            let text = |b: Option<f32>| match b {
+                None => "not on the route".to_string(),
+                Some(b) if b >= 0.0 => format!("{b:.1} s behind"),
+                Some(b) => format!("{:.1} s ahead", -b),
+            };
+            ui.label(theme::caption(format!(
+                "Speed control: F1 {}, F2 {}.",
+                text(ff.behind[0]),
+                text(ff.behind[1])
+            )));
         }
         let ready = distinct && idle && on_vehicles == 3;
         self.action_button(ui, Action::ArmFormation, ready);

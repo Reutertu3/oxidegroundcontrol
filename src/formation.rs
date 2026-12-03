@@ -3,8 +3,8 @@
 //! leader position plus its formation vector, turned to the route direction. Equal times per sample make the
 //! outer vehicle in a curve faster and the inner vehicle slower. Each vehicle gets a normal mission with
 //! DO_CHANGE_SPEED items, so the method works on PX4 and ArduPilot without a companion computer.
-//! ponytail: the synchronisation is open loop (equal start, equal times per leg). Wind and different
-//! accelerations make the formation drift; a closed loop needs live speed corrections from the GCS.
+//! In flight, [`progress`] and [`sync_speed`] let the ground station correct the follower speeds, so that wind
+//! and different accelerations do not pull the formation apart.
 
 use mavlink::dialects::ardupilotmega::MavCmd;
 
@@ -86,7 +86,7 @@ impl Default for Settings {
 }
 
 /// The result for leader, follower 1 and follower 2.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Formation {
     pub missions: [Vec<PlanItem>; 3],
     /// (lat, lon) of each route sample, for the map.
@@ -95,6 +95,49 @@ pub struct Formation {
     pub speeds: [(f32, f32); 3],
     /// Duration of the route in seconds, without the takeoff and the start hold.
     pub duration_s: f32,
+    /// The timetable: planned time of each route sample after the route start, in seconds.
+    pub times: Vec<f32>,
+    /// Index in the mission of each route sample, for each vehicle.
+    pub items: [Vec<usize>; 3],
+    /// Planned speed on the leg that ends at each route sample, for each vehicle.
+    pub leg_speeds: [Vec<f32>; 3],
+}
+
+/// 1 s behind the leader asks a follower for this much more speed.
+const SYNC_GAIN: f32 = 0.25;
+/// The correction changes the planned speed by this fraction at most.
+const MAX_CORRECTION: f32 = 0.5;
+/// No correction makes a vehicle slower than this.
+const MIN_SPEED: f32 = 0.3;
+
+/// Where vehicle `k` is on the timetable, in seconds after the route start. `current` is the index of the mission
+/// item it flies to. `None` before the route and after its end.
+pub fn progress(f: &Formation, k: usize, current: usize, (lat, lon): (f64, f64)) -> Option<f32> {
+    let i = f.items[k].iter().position(|&it| it >= current)?;
+    if i == 0 {
+        return None;
+    }
+    let (a, b) = (f.paths[k][i - 1], f.paths[k][i]);
+    let east = a.0.to_radians().cos();
+    let leg = ((b.1 - a.1) * east, b.0 - a.0);
+    let done = ((lon - a.1) * east, lat - a.0);
+    let length2 = leg.0 * leg.0 + leg.1 * leg.1;
+    let fraction = if length2 > 0.0 {
+        ((done.0 * leg.0 + done.1 * leg.1) / length2).clamp(0.0, 1.0)
+    } else {
+        1.0
+    };
+    Some(f.times[i - 1] + fraction as f32 * (f.times[i] - f.times[i - 1]))
+}
+
+/// The speed for vehicle `k` on the leg to mission item `current`: its planned speed, raised when it is
+/// `behind_s` seconds behind the leader and lowered when it is ahead.
+/// ponytail: the leader is the reference and is never corrected. A follower at `max_speed` that still falls
+/// behind stretches the formation; slow the leader as well if that shows up in SITL.
+pub fn sync_speed(f: &Formation, k: usize, current: usize, behind_s: f32, max_speed: f32) -> Option<f32> {
+    let i = f.items[k].iter().position(|&it| it >= current)?;
+    let factor = (1.0 + SYNC_GAIN * behind_s).clamp(1.0 - MAX_CORRECTION, 1.0 + MAX_CORRECTION);
+    Some((f.leg_speeds[k][i] * factor).clamp(MIN_SPEED, max_speed.max(MIN_SPEED)))
 }
 
 /// The route samples of the leader (lat, lon, alt, index of the route point they end on), and the index in
@@ -184,6 +227,9 @@ pub fn plan(items: &[PlanItem], s: Settings, starts: [Option<(f64, f64)>; 3]) ->
             paths: pos.map(|p| p.into_iter().map(to_global).collect()),
             speeds: [(0.0, 0.0); 3],
             duration_s: 0.0,
+            times: vec![0.0],
+            items: Default::default(),
+            leg_speeds: Default::default(),
         });
     }
 
@@ -191,7 +237,9 @@ pub fn plan(items: &[PlanItem], s: Settings, starts: [Option<(f64, f64)>; 3]) ->
     let length = |a: (f64, f64), b: (f64, f64)| (b.0 - a.0).hypot(b.1 - a.1);
     let mut speed = [vec![0.0f32; n], vec![0.0f32; n], vec![0.0f32; n]];
     let mut duration = 0.0;
+    let mut times = vec![0.0f32; n];
     for i in 1..n {
+        times[i] = duration as f32;
         let leader = length(p[i - 1], p[i]);
         if leader < 1e-6 {
             continue;
@@ -211,6 +259,7 @@ pub fn plan(items: &[PlanItem], s: Settings, starts: [Option<(f64, f64)>; 3]) ->
         let longest = legs.iter().cloned().fold(0.0, f64::max);
         let dt = (leader / s.speed as f64).max(longest / s.max_speed as f64);
         duration += dt;
+        times[i] = duration as f32;
         for k in 0..3 {
             speed[k][i] = (legs[k] / dt) as f32;
         }
@@ -238,6 +287,7 @@ pub fn plan(items: &[PlanItem], s: Settings, starts: [Option<(f64, f64)>; 3]) ->
     let mut missions: [Vec<PlanItem>; 3] = Default::default();
     let mut paths: [Vec<(f64, f64)>; 3] = Default::default();
     let mut speeds = [(0.0f32, 0.0f32); 3];
+    let mut route_items: [Vec<usize>; 3] = Default::default();
     for k in 0..3 {
         let at = |i: usize| to_global(pos[k][i]);
         let alt0 = samples[0].2 + offset[k];
@@ -249,6 +299,7 @@ pub fn plan(items: &[PlanItem], s: Settings, starts: [Option<(f64, f64)>; 3]) ->
         let (lat, lon) = at(0);
         let mut first = PlanItem::new(MavCmd::MAV_CMD_NAV_WAYPOINT, lat, lon, alt0);
         first.params[0] = START_HOLD_S + latest - transit[k];
+        route_items[k].push(m.len());
         m.push(first);
         let moving: Vec<f32> = speed[k][1..].iter().cloned().filter(|v| *v > 0.0).collect();
         speeds[k] = (
@@ -262,6 +313,7 @@ pub fn plan(items: &[PlanItem], s: Settings, starts: [Option<(f64, f64)>; 3]) ->
                 m.push(change_speed(v));
             }
             let (lat, lon) = at(i);
+            route_items[k].push(m.len());
             m.push(PlanItem::new(
                 MavCmd::MAV_CMD_NAV_WAYPOINT,
                 lat,
@@ -273,11 +325,18 @@ pub fn plan(items: &[PlanItem], s: Settings, starts: [Option<(f64, f64)>; 3]) ->
         m.push(PlanItem::new(MavCmd::MAV_CMD_NAV_LAND, lat, lon, 0.0));
         paths[k] = (0..n).map(at).collect();
     }
+    // The wire carries 1e-7 degrees: round so that the missions compare equal to the vehicles' copies.
+    for it in missions.iter_mut().flatten() {
+        (it.lat, it.lon) = ((it.lat * 1e7).round() / 1e7, (it.lon * 1e7).round() / 1e7);
+    }
     Ok(Formation {
         missions,
         paths,
         speeds,
         duration_s: duration as f32,
+        times,
+        items: route_items,
+        leg_speeds: speed,
     })
 }
 
@@ -472,5 +531,35 @@ mod tests {
         };
         assert!(bulge(0.0) < 0.01, "straight legs with factor 0");
         assert!(bulge(1.0) > bulge(0.5) && bulge(0.5) > 0.1);
+    }
+
+    /// A follower behind the leader on the timetable gets more speed, one ahead gets less.
+    #[test]
+    fn progress_and_speed_correction() {
+        let items = route(&[(0.0, 0.0), (0.0, 100.0), (0.0, 200.0)]);
+        let f = plan(&items, STRAIGHT, [None; 3]).unwrap();
+        assert_eq!(f.times, vec![0.0, 20.0, 40.0]);
+        // Leader half-way on the first leg: 10 s.
+        let mid = |k: usize, i: usize| {
+            let (a, b) = (f.paths[k][i - 1], f.paths[k][i]);
+            ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0)
+        };
+        let leg1 = f.items[0][1];
+        assert!((progress(&f, 0, leg1, mid(0, 1)).unwrap() - 10.0).abs() < 0.01);
+        assert_eq!(
+            progress(&f, 0, f.items[0][0], mid(0, 1)),
+            None,
+            "still on the way to the start"
+        );
+        assert_eq!(progress(&f, 0, f.missions[0].len() - 1, mid(0, 2)), None, "landing");
+        // Follower 1 at its start point while the leader is at 10 s: 10 s behind, so the most speed.
+        let f1 = progress(&f, 1, f.items[1][1], f.paths[1][0]).unwrap();
+        assert_eq!(f1, 0.0);
+        let fast = sync_speed(&f, 1, f.items[1][1], 10.0, 8.0).unwrap();
+        assert!((fast - 7.5).abs() < 1e-3, "5 m/s × 1.5 = {fast}");
+        let slow = sync_speed(&f, 1, f.items[1][1], -1.0, 8.0).unwrap();
+        assert!((slow - 3.75).abs() < 1e-3, "5 m/s × 0.75 = {slow}");
+        assert_eq!(sync_speed(&f, 1, f.items[1][1], 0.0, 8.0), Some(5.0));
+        assert!(sync_speed(&f, 1, f.items[1][1], 10.0, 6.0).unwrap() <= 6.0);
     }
 }

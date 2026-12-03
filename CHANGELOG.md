@@ -4,6 +4,13 @@ All important changes to OxideGroundControl are in this file. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version numbers follow
 [Semantic Versioning](https://semver.org/). The text follows ASD-STE100 (Simplified Technical English).
 
+## [Unreleased]
+
+### Added
+
+- **NTRIP:** The client sends an NTRIP 2.0 request (HTTP/1.1, with chunked transfer encoding). When the caster does
+  not accept it, the client sends an NTRIP 1.0 request on a new connection.
+
 ## [0.1.6] - 2026-12-03
 
 ### Added

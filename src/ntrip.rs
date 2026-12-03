@@ -151,11 +151,9 @@ fn session(
     position: &Mutex<Option<(f64, f64, f32)>>,
     ctx: &egui::Context,
 ) -> Result<(), Error> {
-    let mut stream = connect(config)?;
-    stream.write_all(request(config).as_bytes())?;
-
-    let mut pending = match read_header(&mut *stream, stop)? {
-        Reply::Data(data) => data,
+    let (mut stream, reply) = open(config, stop)?;
+    let (mut pending, mut dechunk) = match reply {
+        Reply::Data { data, chunked } => (data, chunked.then(Dechunk::default)),
         Reply::SourceTable(table) => {
             let names: Vec<String> = mountpoints(&table).into_iter().map(|m| m.name).collect();
             return Err(Error::Stop(format!(
@@ -196,7 +194,10 @@ fn session(
             continue;
         }
         last_rx = Instant::now();
-        let frames = framer.push(&pending);
+        let frames = match &mut dechunk {
+            Some(d) => framer.push(&d.push(&pending)?),
+            None => framer.push(&pending),
+        };
         let mut s = status.lock().unwrap();
         s.bytes += pending.len() as u64;
         s.last_rx = Some(last_rx);
@@ -239,24 +240,51 @@ fn connect(config: &Config) -> Result<Box<dyn Stream>, Error> {
     Ok(Box::new(rustls::StreamOwned::new(session, tcp)))
 }
 
-/// An NTRIP 1.0 request, which all casters accept. NTRIP 2.0 casters answer it without chunked encoding.
-fn request(config: &Config) -> String {
+/// Connects and sends an NTRIP 2.0 request. A caster that does not answer it gets an NTRIP 1.0 request on a new
+/// connection.
+fn open(config: &Config, stop: &AtomicBool) -> Result<(Box<dyn Stream>, Reply), Error> {
+    let attempt = |v2: bool| -> Result<(Box<dyn Stream>, Reply), Error> {
+        let mut stream = connect(config)?;
+        stream.write_all(request(config, v2).as_bytes())?;
+        let reply = read_header(&mut *stream, stop)?;
+        Ok((stream, reply))
+    };
+    match attempt(true) {
+        Err(Error::Retry(_)) if !stop.load(Ordering::Relaxed) => attempt(false),
+        result => result,
+    }
+}
+
+/// An NTRIP 2.0 request (HTTP/1.1), or an NTRIP 1.0 request, which old casters need.
+fn request(config: &Config, v2: bool) -> String {
     let auth = if config.user.is_empty() {
         String::new()
     } else {
         let token = base64::engine::general_purpose::STANDARD.encode(format!("{}:{}", config.user, config.password));
         format!("Authorization: Basic {token}\r\n")
     };
+    let version = if v2 {
+        format!(
+            "HTTP/1.1\r\nHost: {}:{}\r\nNtrip-Version: Ntrip/2.0",
+            config.host.trim(),
+            config.port
+        )
+    } else {
+        "HTTP/1.0".into()
+    };
     format!(
-        "GET /{} HTTP/1.0\r\nUser-Agent: NTRIP OxideGroundControl/{}\r\nAccept: */*\r\n{auth}Connection: close\r\n\r\n",
+        "GET /{} {version}\r\nUser-Agent: NTRIP OxideGroundControl/{}\r\nAccept: */*\r\n{auth}Connection: close\r\n\r\n",
         config.mountpoint.trim().trim_start_matches('/'),
         env!("CARGO_PKG_VERSION"),
     )
 }
 
 enum Reply {
-    /// The data that came with the reply header.
-    Data(Vec<u8>),
+    /// The data that came with the reply header. NTRIP 2.0 casters can send it in chunks (HTTP/1.1).
+    Data {
+        data: Vec<u8>,
+        chunked: bool,
+    },
     SourceTable(String),
 }
 
@@ -270,8 +298,9 @@ fn read_header(stream: &mut dyn Stream, stop: &AtomicBool) -> Result<Reply, Erro
             let header = String::from_utf8_lossy(&reply[..end]).into_owned();
             let mut rest = reply.split_off(end);
             let (status_line, _) = header.split_once("\r\n").unwrap_or((&header, ""));
+            let chunked = header.to_ascii_lowercase().contains("transfer-encoding: chunked");
             if status_line.starts_with("ICY 200") || (status_line.contains(" 200") && !is_source_table(&header)) {
-                return Ok(Reply::Data(rest));
+                return Ok(Reply::Data { data: rest, chunked });
             }
             if is_source_table(&header) {
                 // The table ends with ENDSOURCETABLE; it is short, so read until it arrives or the caster closes.
@@ -282,6 +311,9 @@ fn read_header(stream: &mut dyn Stream, stop: &AtomicBool) -> Result<Reply, Erro
                         Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
                         Err(e) => return Err(e.into()),
                     }
+                }
+                if chunked {
+                    rest = Dechunk::default().push(&rest)?;
                 }
                 return Ok(Reply::SourceTable(String::from_utf8_lossy(&rest).into_owned()));
             }
@@ -311,6 +343,58 @@ fn header_end(reply: &[u8]) -> Option<usize> {
     }
     let first_line = reply.windows(2).position(|w| w == b"\r\n")? + 2;
     (reply.starts_with(b"ICY 200") && reply.len() > first_line).then_some(first_line)
+}
+
+/// Removes the chunk sizes of HTTP/1.1 chunked transfer encoding from a byte stream.
+#[derive(Default)]
+struct Dechunk {
+    buf: Vec<u8>,
+    /// Bytes of the current chunk that did not arrive yet.
+    left: usize,
+    /// The line end after a chunk did not arrive yet.
+    line_end: bool,
+}
+
+impl Dechunk {
+    fn push(&mut self, data: &[u8]) -> Result<Vec<u8>, Error> {
+        self.buf.extend_from_slice(data);
+        let mut out = Vec::new();
+        loop {
+            if self.left > 0 {
+                let n = self.left.min(self.buf.len());
+                out.extend(self.buf.drain(..n));
+                self.left -= n;
+                if self.left > 0 {
+                    break;
+                }
+                self.line_end = true;
+            }
+            if self.line_end {
+                if self.buf.len() < 2 {
+                    break;
+                }
+                self.buf.drain(..2);
+                self.line_end = false;
+            }
+            let Some(end) = self.buf.windows(2).position(|w| w == b"\r\n") else {
+                if self.buf.len() > 64 {
+                    return Err(Error::Retry("The caster sent a bad chunk size".into()));
+                }
+                break;
+            };
+            let line = String::from_utf8_lossy(&self.buf[..end]).into_owned();
+            let size = line.split(';').next().unwrap_or_default().trim();
+            self.left =
+                usize::from_str_radix(size, 16).map_err(|_| Error::Retry("The caster sent a bad chunk size".into()))?;
+            self.buf.drain(..end + 2);
+            // The last chunk (size 0) ends the data. The caster then closes the connection.
+            if self.left == 0 {
+                self.buf.clear();
+                break;
+            }
+        }
+        Ok(out)
+    }
 }
 
 fn is_source_table(header: &str) -> bool {
@@ -385,13 +469,9 @@ pub fn fetch_mounts(config: &Config) -> Result<Vec<Mount>, String> {
     let text = |e: Error| match e {
         Error::Retry(why) | Error::Stop(why) => why,
     };
-    let mut stream = connect(&config).map_err(text)?;
-    stream
-        .write_all(request(&config).as_bytes())
-        .map_err(|e| e.to_string())?;
-    match read_header(&mut *stream, &AtomicBool::new(false)).map_err(text)? {
+    match open(&config, &AtomicBool::new(false)).map_err(text)?.1 {
         Reply::SourceTable(table) => Ok(mountpoints(&table)),
-        Reply::Data(_) => Err("The caster sent data, not a list of mountpoints".into()),
+        Reply::Data { .. } => Err("The caster sent data, not a list of mountpoints".into()),
     }
 }
 
@@ -630,8 +710,10 @@ mod tests {
             password: "b".into(),
             ..Default::default()
         };
-        let r = request(&config);
+        let r = request(&config, false);
         assert!(r.starts_with("GET /MOUNT1 HTTP/1.0\r\n") && r.contains("Authorization: Basic YTpi\r\n"));
+        let r = request(&config, true);
+        assert!(r.starts_with("GET /MOUNT1 HTTP/1.1\r\nHost: :2101\r\nNtrip-Version: Ntrip/2.0\r\n"));
     }
 
     /// An unknown mountpoint gets the source table; the client stops and names the mountpoints.
@@ -696,8 +778,11 @@ mod tests {
             let (mut s, _) = listener.accept().unwrap();
             let mut req = [0; 512];
             let n = s.read(&mut req).unwrap();
-            assert!(String::from_utf8_lossy(&req[..n]).starts_with("GET / HTTP/1.0"));
-            s.write_all(b"SOURCETABLE 200 OK\r\n\r\nSTR;A1;x;RTCM 3.2\r\nENDSOURCETABLE\r\n")
+            assert!(String::from_utf8_lossy(&req[..n]).starts_with("GET / HTTP/1.1"));
+            // NTRIP 2.0: the table comes in chunks, and a chunk ends inside a line.
+            s.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: gnss/sourcetable\r\nTransfer-Encoding: chunked\r\n\r\n")
+                .unwrap();
+            s.write_all(b"6\r\nSTR;A1\r\n1d\r\n;x;RTCM 3.2\r\nENDSOURCETABLE\r\n\r\n0\r\n\r\n")
                 .unwrap();
         });
         let config = Config {
@@ -721,6 +806,12 @@ mod tests {
         std::thread::spawn(move || {
             let (mut s, _) = listener.accept().unwrap();
             let mut req = [0; 512];
+            let n = s.read(&mut req).unwrap();
+            // An NTRIP 1.0 caster that does not know the NTRIP 2.0 request.
+            assert!(String::from_utf8_lossy(&req[..n]).starts_with("GET /M HTTP/1.1"));
+            s.write_all(b"HTTP/1.0 400 Bad Request\r\n\r\n").unwrap();
+            drop(s);
+            let (mut s, _) = listener.accept().unwrap();
             let n = s.read(&mut req).unwrap();
             assert!(String::from_utf8_lossy(&req[..n]).starts_with("GET /M HTTP/1.0"));
             s.write_all(b"ICY 200 OK\r\n").unwrap();
@@ -750,6 +841,56 @@ mod tests {
     }
 
     #[test]
+    fn chunks_across_reads() {
+        let mut d = Dechunk::default();
+        let mut out = Vec::new();
+        for part in [&b"3\r\nab"[..], b"c\r", b"\n2;ext=1\r\nde\r\n", b"0\r\n\r\n"] {
+            out.extend(d.push(part).unwrap_or_default());
+        }
+        assert_eq!(out, b"abcde");
+        assert!(Dechunk::default().push(b"zz\r\n").is_err());
+    }
+
+    /// An NTRIP 2.0 caster sends the data in chunks; a chunk ends inside an RTCM frame.
+    #[test]
+    fn ntrip2_session_with_chunks() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let a = frame(1005, 19);
+        let (first, second) = a.split_at(10);
+        let mut body = format!("{:x}\r\n", first.len()).into_bytes();
+        body.extend_from_slice(first);
+        body.extend_from_slice(format!("\r\n{:x}\r\n", second.len()).as_bytes());
+        body.extend_from_slice(second);
+        body.extend_from_slice(b"\r\n");
+        std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut req = [0; 512];
+            let n = s.read(&mut req).unwrap();
+            let req = String::from_utf8_lossy(&req[..n]).into_owned();
+            assert!(req.starts_with("GET /M HTTP/1.1") && req.contains("Ntrip-Version: Ntrip/2.0"));
+            s.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: gnss/data\r\nTransfer-Encoding: chunked\r\n\r\n")
+                .unwrap();
+            s.write_all(&body).unwrap();
+            std::thread::sleep(Duration::from_secs(2));
+        });
+        let received = Arc::new(Mutex::new(Vec::new()));
+        let r = received.clone();
+        let config = Config {
+            host: "127.0.0.1".into(),
+            port,
+            mountpoint: "M".into(),
+            ..Default::default()
+        };
+        let _client = Ntrip::start(config, move |f| r.lock().unwrap().push(f), egui::Context::default());
+        let until = Instant::now() + Duration::from_secs(5);
+        while received.lock().unwrap().is_empty() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(*received.lock().unwrap(), vec![a]);
+    }
+
+    #[test]
     #[ignore = "needs the network"]
     fn tls_handshake_and_request() {
         let config = Config {
@@ -759,10 +900,10 @@ mod tests {
             ..Config::default()
         };
         let mut stream = connect(&config).unwrap_or_else(|_| panic!("no TLS connection"));
-        stream.write_all(request(&config).as_bytes()).unwrap();
+        stream.write_all(request(&config, true).as_bytes()).unwrap();
         // A web server is not a caster; any HTTP reply shows that TLS works.
         match read_header(&mut *stream, &AtomicBool::new(false)) {
-            Ok(Reply::Data(_) | Reply::SourceTable(_)) => {}
+            Ok(Reply::Data { .. } | Reply::SourceTable(_)) => {}
             Err(Error::Retry(why)) => assert!(why.contains("replied: HTTP/"), "{why}"),
             Err(Error::Stop(why)) => panic!("{why}"),
         }

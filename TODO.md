@@ -172,8 +172,6 @@ against a simulated u-blox receiver on a pseudo-terminal only.
 - The geometry editor (motor positions and directions) and the per-output slider test of the PX4 Actuators page.
   At this time, Setup, Outputs sets the function and the limits of each output.
 - RTK base station: other receivers than u-blox (Septentrio, Trimble, Quectel).
-- NTRIP 2.0 requests (HTTP/1.1 with chunked transfer encoding). At this time, the client sends NTRIP 1.0, which
-  NTRIP 2.0 casters also accept.
 - RTSP and H.265 video in the Windows package. At this time, it receives only RTP/H.264 on UDP.
 - Formation synchronisation without the ground station. At this time, the ground station corrects the speed of
   the followers. If the link is lost, the vehicles fly their missions without corrections. Possible methods:

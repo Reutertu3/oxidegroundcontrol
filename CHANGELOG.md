@@ -16,7 +16,8 @@ All important changes to OxideGroundControl are in this file. The format follows
   message for 20 s. The messages panel keeps all messages of the vehicle in a scroll list.
 - **Settings:** Application settings view: bright and dark theme, units for distance and speed, map imagery and
   offline maps, video source, autoconnect, takeoff and mission altitudes, and RTK corrections. The settings stay
-  after a restart. A `--video` source on the command line is used for that run only.
+  after a restart. A `--video` source on the command line is used for that run only. Altitude and radius fields
+  show and accept the selected distance unit.
 - **Fly:** Camera panel: take a photo, start and stop video recording, and aim the gimbal (pitch and yaw, centre,
   point down). The panel is hidden until you open it.
 - **Setup:** Current sensor calibration in the Power page. It corrects the amps-per-volt parameter from a

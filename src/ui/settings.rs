@@ -148,5 +148,5 @@ fn combo<T: Copy + PartialEq>(
 
 /// Altitudes are stored and sent in metres.
 fn altitude(value: &mut f32, max: f32) -> egui::DragValue<'_> {
-    egui::DragValue::new(value).range(1.0..=max).speed(0.5).suffix(" m")
+    units::distance_field(value).range(1.0..=max)
 }

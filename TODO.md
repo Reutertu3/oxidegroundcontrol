@@ -146,8 +146,6 @@ The client was tested against a local test caster and the simulated vehicle only
 - Joystick button assignment. At this time, only the sticks are sent.
 - RTK GPS base station on a serial port (survey-in, fixed position). The NTRIP client is done.
 - NTRIP over TLS, and NTRIP 2.0 with chunked transfer encoding.
-- Units for the input fields. At this time, the units setting changes the shown values only. Altitude fields stay
-  in metres.
 - RTSP and H.265 video in the Windows package. At this time, it receives only RTP/H.264 on UDP.
 
 ### 2.2 Known limits

@@ -2,7 +2,7 @@ use eframe::egui::{self, Align2, RichText};
 use mavlink::dialects::ardupilotmega::MavCmd;
 
 use super::map::Layer;
-use super::{Action, App, theme};
+use super::{Action, App, theme, units};
 use crate::manager::{VehicleCmd, VehicleCtx};
 use crate::mission::{self, FenceShape, Kind, PlanItem};
 use crate::plan_file;
@@ -260,12 +260,7 @@ impl App {
         ));
         ui.horizontal(|ui| {
             ui.label("Altitude of new items");
-            ui.add(
-                egui::DragValue::new(&mut self.plan_alt)
-                    .range(1.0..=1000.0)
-                    .speed(0.5)
-                    .suffix(" m"),
-            );
+            ui.add(units::distance_field(&mut self.plan_alt).range(1.0..=1000.0));
         });
         ui.add_space(theme::SPACE_2);
         egui::ScrollArea::vertical().max_height(height).show(ui, |ui| {
@@ -383,12 +378,7 @@ impl App {
                             }
                             FenceShape::Circle { inclusion, item } => {
                                 ui.label(format!("{} circle", side(inclusion)));
-                                ui.add(
-                                    egui::DragValue::new(&mut self.fence[item].params[0])
-                                        .range(10.0..=100_000.0)
-                                        .speed(1.0)
-                                        .suffix(" m"),
-                                );
+                                ui.add(units::distance_field(&mut self.fence[item].params[0]).range(10.0..=100_000.0));
                                 if ui.button("✕").on_hover_text("Remove").clicked() {
                                     edit = Some(FenceEdit::Remove(item..item + 1));
                                 }
@@ -456,5 +446,5 @@ fn rally_list(ui: &mut egui::Ui, rally: &mut Vec<PlanItem>, height: f32) {
 }
 
 fn altitude(value: &mut f32) -> egui::DragValue<'_> {
-    egui::DragValue::new(value).range(0.0..=1000.0).speed(0.5).suffix(" m")
+    units::distance_field(value).range(0.0..=1000.0)
 }

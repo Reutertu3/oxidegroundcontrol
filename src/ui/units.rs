@@ -2,6 +2,7 @@
 
 use std::sync::atomic::{AtomicU8, Ordering};
 
+use eframe::egui;
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -91,6 +92,21 @@ pub fn distance(m: f32, precision: usize, signed: bool) -> String {
     }
 }
 
+/// A field for a distance stored in metres. It shows and accepts the selected unit.
+pub fn distance_field(metres: &mut f32) -> egui::DragValue<'_> {
+    let (factor, unit) = distance_unit().convert(1.0);
+    let factor = factor as f64;
+    egui::DragValue::new(metres)
+        .speed(0.5)
+        .custom_formatter(move |m, _| format!("{:.1} {unit}", m * factor))
+        .custom_parser(move |text| parse_distance(text, unit, factor))
+}
+
+fn parse_distance(text: &str, unit: &str, factor: f64) -> Option<f64> {
+    let number = text.trim().trim_end_matches(unit).trim();
+    number.parse::<f64>().ok().map(|v| v / factor)
+}
+
 pub fn speed(ms: f32, signed: bool) -> String {
     let (v, unit) = speed_unit().convert(ms);
     if signed {
@@ -103,6 +119,15 @@ pub fn speed(ms: f32, signed: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn distance_fields_parse_in_the_shown_unit() {
+        let (factor, unit) = Distance::Feet.convert(1.0);
+        let m = parse_distance("100 ft", unit, factor as f64).unwrap();
+        assert!((m - 30.48).abs() < 1e-6);
+        assert_eq!(parse_distance(" 12.5 ", "m", 1.0), Some(12.5));
+        assert_eq!(parse_distance("abc", "m", 1.0), None);
+    }
 
     #[test]
     fn conversions() {

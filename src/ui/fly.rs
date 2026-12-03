@@ -72,12 +72,7 @@ impl App {
             ui.horizontal(|ui| {
                 ui.label("Takeoff altitude");
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.add(
-                        egui::DragValue::new(&mut self.takeoff_alt)
-                            .range(1.0..=500.0)
-                            .speed(0.5)
-                            .suffix(" m"),
-                    );
+                    ui.add(units::distance_field(&mut self.takeoff_alt).range(1.0..=500.0));
                 });
             });
             self.action_button(ui, Action::Takeoff, connected && v.armed);

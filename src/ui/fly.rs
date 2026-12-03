@@ -7,6 +7,7 @@ use super::{theme, units};
 use crate::manager::{VehicleCmd, VehicleCtx};
 use crate::vehicle::{Message, Vehicle};
 use mavlink::dialects::ardupilotmega::MavCmd;
+use serde::{Deserialize, Serialize};
 
 /// How long the newest message stays in a hidden messages card.
 const MESSAGE_TTL: Duration = Duration::from_secs(20);
@@ -34,6 +35,41 @@ impl Default for Camera {
     }
 }
 
+/// How the attitude instrument looks. The right-click menu on the instrument changes it.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Instruments {
+    pub large: bool,
+    pub compass: CompassPlace,
+    pub roll_scale: bool,
+    pub pitch_numbers: bool,
+}
+
+impl Default for Instruments {
+    fn default() -> Self {
+        Self {
+            large: false,
+            compass: CompassPlace::Off,
+            roll_scale: true,
+            pitch_numbers: true,
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+pub enum CompassPlace {
+    #[default]
+    Off,
+    Below,
+    Beside,
+}
+
+const ATTITUDE_HEIGHT: f32 = 150.0;
+const LARGE_WIDTH: f32 = 320.0;
+const LARGE_HEIGHT: f32 = 220.0;
+/// Roll scale marks in degrees, on each side of the top.
+const ROLL_MARKS: [f32; 6] = [0.0, 10.0, 20.0, 30.0, 45.0, 60.0];
+
 const SKY: Color32 = Color32::from_rgb(40, 110, 190);
 const GROUND: Color32 = Color32::from_rgb(120, 85, 50);
 
@@ -43,12 +79,36 @@ impl App {
         let top = theme::CONTENT_TOP;
 
         theme::card(ctx, "instruments", Align2::LEFT_TOP, [theme::EDGE, top], |ui| {
-            ui.set_width(INSTRUMENT_WIDTH);
-            attitude_indicator(ui, v.roll_deg, v.pitch_deg, Vec2::new(INSTRUMENT_WIDTH, 150.0));
+            let o = &mut self.instruments;
+            let size = if o.large {
+                Vec2::new(LARGE_WIDTH, LARGE_HEIGHT)
+            } else {
+                Vec2::new(INSTRUMENT_WIDTH, ATTITUDE_HEIGHT)
+            };
+            let width = match o.compass {
+                CompassPlace::Beside => size.x + theme::SPACE_2 + size.y,
+                _ => size.x,
+            };
+            ui.set_width(width);
+            let menu = |r: egui::Response, o: &mut Instruments| {
+                r.on_hover_text("Right-click to change the instrument")
+                    .context_menu(|ui| instrument_menu(ui, o));
+            };
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = theme::SPACE_2;
+                menu(attitude_indicator(ui, v.roll_deg, v.pitch_deg, size, o), o);
+                if o.compass == CompassPlace::Beside {
+                    menu(compass(ui, v.heading_deg, size.y), o);
+                }
+            });
+            if o.compass == CompassPlace::Below {
+                ui.add_space(theme::SPACE_2);
+                ui.vertical_centered(|ui| menu(compass(ui, v.heading_deg, size.x.min(LARGE_HEIGHT)), o));
+            }
             ui.add_space(theme::SPACE_2);
             egui::Grid::new("readouts")
                 .num_columns(2)
-                .min_col_width((INSTRUMENT_WIDTH - theme::SPACE_4) / 2.0)
+                .min_col_width((width - theme::SPACE_4) / 2.0)
                 .spacing([theme::SPACE_4, theme::SPACE_3])
                 .show(ui, |ui| {
                     theme::readout(ui, "Altitude", theme::big(units::distance(v.alt_rel_m, 1, false)));
@@ -331,13 +391,48 @@ fn clip_half_plane(poly: &[Pos2], point: Pos2, normal: Vec2) -> Vec<Pos2> {
     out
 }
 
-fn attitude_indicator(ui: &mut egui::Ui, roll_deg: f32, pitch_deg: f32, size: Vec2) {
-    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+fn instrument_menu(ui: &mut egui::Ui, o: &mut Instruments) {
+    ui.label(theme::caption("Size"));
+    ui.radio_value(&mut o.large, false, "Normal");
+    ui.radio_value(&mut o.large, true, "Large");
+    ui.separator();
+    ui.label(theme::caption("Compass"));
+    ui.radio_value(&mut o.compass, CompassPlace::Off, "Off");
+    ui.radio_value(&mut o.compass, CompassPlace::Below, "Below the attitude");
+    ui.radio_value(&mut o.compass, CompassPlace::Beside, "Beside the attitude");
+    ui.separator();
+    ui.checkbox(&mut o.roll_scale, "Roll scale");
+    ui.checkbox(&mut o.pitch_numbers, "Pitch numbers");
+}
+
+/// Text centred on `at`, turned by `angle` radians.
+fn rotated_text(painter: &egui::Painter, at: Pos2, text: String, size: f32, color: Color32, angle: f32) {
+    let galley = painter.layout_no_wrap(text, egui::FontId::monospace(size), color);
+    let offset = egui::emath::Rot2::from_angle(angle) * (galley.size() / 2.0);
+    painter.add(egui::epaint::TextShape::new(at - offset, galley, color).with_angle(angle));
+}
+
+/// A white line with a dark edge, readable over sky and ground.
+fn outlined(painter: &egui::Painter, points: [Pos2; 2], width: f32) {
+    painter.line_segment(points, Stroke::new(width + 2.0, Color32::BLACK));
+    painter.line_segment(points, Stroke::new(width, Color32::WHITE));
+}
+
+fn attitude_indicator(ui: &mut egui::Ui, roll_deg: f32, pitch_deg: f32, size: Vec2, o: &Instruments) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     let painter = ui.painter_at(rect);
     let center = rect.center();
-    let px_per_deg = rect.height() / 60.0;
+    let px_per_deg = rect.height() / 80.0;
+    let roll_radius = rect.height() / 2.0 - theme::SPACE_1;
+    // The ladder stays inside the roll marks, or inside the case without them.
+    let window = if o.roll_scale {
+        roll_radius - theme::SPACE_3 - theme::SPACE_1
+    } else {
+        f32::INFINITY
+    };
     // Rolling right tilts the horizon counter-clockwise on screen.
-    let along = Vec2::angled(-roll_deg.to_radians());
+    let angle = -roll_deg.to_radians();
+    let along = Vec2::angled(angle);
     let up = Vec2::new(along.y, -along.x);
     let horizon = center - up * (pitch_deg * px_per_deg);
 
@@ -357,13 +452,49 @@ fn attitude_indicator(ui: &mut egui::Ui, roll_deg: f32, pitch_deg: f32, size: Ve
         Stroke::new(2.0, Color32::WHITE),
     );
 
-    for step in [-20.0f32, -10.0, 10.0, 20.0] {
+    let ladder = Color32::from_white_alpha(200);
+    let inside = |p: Pos2| (p - center).length() < window;
+    for step in (-9..=9).filter(|i| *i != 0).map(|i| i as f32 * 5.0) {
         let c = horizon + up * (step * px_per_deg);
-        let half = if step.abs() == 10.0 { 24.0 } else { 36.0 };
-        painter.line_segment(
-            [c - along * half, c + along * half],
-            Stroke::new(1.0, Color32::from_white_alpha(180)),
-        );
+        let half = if step % 10.0 == 0.0 { 20.0 } else { 8.0 };
+        let ends = [c - along * half, c + along * half];
+        if !ends.iter().all(|&p| inside(p)) {
+            continue;
+        }
+        painter.line_segment(ends, Stroke::new(1.0, ladder));
+        if o.pitch_numbers && step % 10.0 == 0.0 {
+            for side in [-1.0, 1.0] {
+                let at = c + along * (side * (half + theme::SPACE_3));
+                if inside(at) {
+                    rotated_text(&painter, at, format!("{step:.0}"), theme::TYPE_CAPTION, ladder, angle);
+                }
+            }
+        }
+    }
+
+    if o.roll_scale {
+        // Marks fixed to the case; the pointer turns with the horizon and points to the sky.
+        let radius = roll_radius;
+        let at = |deg: f32, r: f32| center + Vec2::angled((deg - 90.0).to_radians()) * r;
+        for mark in ROLL_MARKS {
+            let long = if mark % 30.0 == 0.0 {
+                theme::SPACE_3
+            } else {
+                theme::SPACE_2
+            };
+            for side in [-1.0, 1.0] {
+                let deg = side * mark;
+                outlined(&painter, [at(deg, radius), at(deg, radius - long)], 1.5);
+            }
+        }
+        let tip = at(-roll_deg, radius - theme::SPACE_3 - 1.0);
+        let base = at(-roll_deg, radius - theme::SPACE_3 - 9.0);
+        let side = (tip - base).rot90().normalized() * 5.0;
+        painter.add(Shape::convex_polygon(
+            vec![tip, base + side, base - side],
+            Color32::WHITE,
+            Stroke::new(1.0, Color32::BLACK),
+        ));
     }
 
     // The aircraft symbol: white with a dark edge, readable over sky and ground.
@@ -379,6 +510,60 @@ fn attitude_indicator(ui: &mut egui::Ui, roll_deg: f32, pitch_deg: f32, size: Ve
         Stroke::new(1.0, theme::hairline()),
         egui::StrokeKind::Inside,
     );
+    response
+}
+
+/// North up; the arrow shows the heading of the vehicle.
+fn compass(ui: &mut egui::Ui, heading_deg: f32, side: f32) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(side), Sense::click());
+    let painter = ui.painter_at(rect);
+    let center = rect.center();
+    let radius = side / 2.0 - 1.0;
+    painter.circle(
+        center,
+        radius,
+        ui.visuals().extreme_bg_color,
+        Stroke::new(1.0, theme::hairline()),
+    );
+    let at = |deg: f32, r: f32| center + Vec2::angled((deg - 90.0).to_radians()) * r;
+    for deg in (0..360).step_by(15) {
+        let deg = deg as f32;
+        let long = if deg % 45.0 == 0.0 {
+            theme::SPACE_2
+        } else {
+            theme::SPACE_1
+        };
+        painter.line_segment(
+            [at(deg, radius - 3.0), at(deg, radius - 3.0 - long)],
+            Stroke::new(1.0, theme::muted()),
+        );
+    }
+    let font = egui::FontId::proportional(theme::TYPE_BODY);
+    for (deg, name) in [(0.0, "N"), (90.0, "E"), (180.0, "S"), (270.0, "W")] {
+        let color = if name == "N" { theme::text() } else { theme::muted() };
+        painter.text(at(deg, radius - 22.0), Align2::CENTER_CENTER, name, font.clone(), color);
+    }
+    let arrow = |r: f32, offset: f32| at(heading_deg + offset, r);
+    let length = radius * 0.55;
+    painter.add(Shape::convex_polygon(
+        vec![
+            arrow(length, 0.0),
+            arrow(length * 0.7, 140.0),
+            center,
+            arrow(length * 0.7, 220.0),
+        ],
+        theme::command(),
+        Stroke::NONE,
+    ));
+    rotated_text(
+        &painter,
+        center + Vec2::new(0.0, radius * 0.55),
+        format!("{:03.0}°", heading_deg.rem_euclid(360.0)),
+        theme::TYPE_CAPTION,
+        theme::text(),
+        0.0,
+    );
+    response
 }
 
 #[cfg(test)]

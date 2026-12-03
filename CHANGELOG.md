@@ -10,6 +10,9 @@ All important changes to OxideGroundControl are in this file. The format follows
 
 - **RTK:** "List mountpoints" gets the source table of the NTRIP caster. Each mountpoint shows a short
   explanation (VRS, MAC, FKP, single station, RTCM version and satellite systems). A click selects it.
+- **Fly:** The attitude instrument has a roll scale and pitch numbers. Its right-click menu sets the size
+  (normal or large), a compass below or beside it, and turns the roll scale and the pitch numbers on or off.
+  The application keeps these settings.
 - **Settings:** GPS tab. It shows the fix, HDOP and accuracy of the vehicle GPS, and one signal bar for each
   satellite of the vehicle (GPS_STATUS) and of the u-blox base station (UBX-NAV-SAT).
 

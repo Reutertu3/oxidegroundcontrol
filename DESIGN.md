@@ -149,6 +149,9 @@ No pill shapes. Inner radius is never larger than the outer radius.
 - The map fills the window. The top bar is docked at the top edge.
 - Fly: instruments on the left, vehicle commands on the right, messages at the bottom left, video at the bottom
   right.
+- Attitude instrument: 232 × 150, or 320 × 220 when large. The compass is a circle with the height of the
+  attitude (beside it) or its width, maximum 220 (below it). The sky, the ground and the white symbols with a black
+  edge are the same in both themes. The compass uses `command` for the heading arrow.
 - Plan: mission panel on the right (380 wide).
 - Setup, Parameters and Settings: one centred panel, maximum 900 wide. The map behind it is dimmed.
 - The minimum window is 1024 × 640.

@@ -83,18 +83,18 @@ WARNING: Remove all propellers before the motor test.
    On PX4, set "Stick input" to a value that accepts the gamepad first.
 4. Set "A / Cross" to Arm and "B / Circle" to Disarm. Push the buttons while "Fly with this gamepad" is on.
    Make sure that the vehicle arms and disarms.
-4. Download a large log (more than 10 MB) over a USB link and over a radio link. Make sure that the file opens in
+5. Download a large log (more than 10 MB) over a USB link and over a radio link. Make sure that the file opens in
    a log viewer.
-5. Connect a vehicle with an ADS-B receiver. Make sure that the traffic shows on the map.
-6. Power page: measure the battery current with a clamp meter under load. Type the value and set the
+6. Connect a vehicle with an ADS-B receiver. Make sure that the traffic shows on the map.
+7. Power page: measure the battery current with a clamp meter under load. Type the value and set the
    amps-per-volt parameter. Make sure that the reported current then agrees with the meter.
-7. Fly view, Camera panel: take a photo, record a video and aim the gimbal on PX4 and on ArduPilot (4.3 or newer).
+8. Fly view, Camera panel: take a photo, record a video and aim the gimbal on PX4 and on ArduPilot (4.3 or newer).
    Make sure that the camera and the gimbal obey.
-8. Plan view, Geofence and Rally points: upload a fence with an inclusion polygon, an exclusion circle and two
+9. Plan view, Geofence and Rally points: upload a fence with an inclusion polygon, an exclusion circle and two
    rally points to PX4 and to ArduPilot (4.0 or newer). Download them again and make sure that they did not
    change. Enable the fence and make sure that the vehicle obeys it. Open the saved `.plan` file in
    QGroundControl and make sure that the fence and the rally points show.
-9. Power page, ESC calibration, with the propellers removed: on PX4, disconnect the battery, push Calibrate and
+10. Power page, ESC calibration, with the propellers removed: on PX4, disconnect the battery, push Calibrate and
    connect the battery when the message tells you. On ArduPilot, push Calibrate and do the four steps. Make sure
    that all motors start at the same throttle after the calibration.
 

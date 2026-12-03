@@ -5,6 +5,7 @@ use super::{App, theme};
 use crate::calibration::{CalState, SIDES, Sensor};
 use crate::firmware::{self, Image, Stage};
 use crate::manager::{Command, Shared, VehicleCmd, VehicleCtx};
+use crate::releases::{Channel, Stack, Vehicle};
 use crate::vehicle::Firmware;
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
@@ -684,34 +685,77 @@ impl App {
         if stage.as_ref().is_some_and(|st| st.finished()) && sh.serial_paused {
             self.manager.send(Command::PauseSerial(false));
         }
-        ui.label("Flash PX4 (.px4) or ArduPilot (.apj) firmware over USB.");
-        ui.horizontal(|ui| {
-            if ui.add_enabled(!busy, egui::Button::new("Choose file…")).clicked()
-                && let Some(path) = rfd::FileDialog::new()
-                    .add_filter("Firmware", &["px4", "apj"])
-                    .set_title("Choose firmware")
-                    .pick_file()
-            {
-                match Image::load(&path) {
-                    Ok(img) => self.firmware_file = Some((path.display().to_string(), img)),
-                    Err(e) => self.notify(format!("Could not read firmware: {e}")),
-                }
-            }
-            if let Some((path, img)) = &self.firmware_file {
-                ui.label(RichText::new(path).monospace());
-                ui.label(
-                    RichText::new(format!(
-                        "board {} · {} kB {}",
-                        img.board_id,
-                        img.data.len() / 1024,
-                        img.description
-                    ))
-                    .color(theme::muted()),
-                );
-            }
-        });
+        ui.label("Flash PX4 or ArduPilot firmware over USB.");
         ui.add_space(theme::SPACE_2);
-        let ready = self.firmware_file.is_some() && !busy;
+        ui.add_enabled_ui(!busy, |ui| {
+            egui::Grid::new("firmware_source")
+                .num_columns(2)
+                .spacing(GRID)
+                .show(ui, |ui| {
+                    ui.label("Firmware");
+                    ui.horizontal(|ui| {
+                        let ardupilot = Stack::ArduPilot(Vehicle::Copter);
+                        let is_ardupilot = matches!(self.firmware_stack, Some(Stack::ArduPilot(_)));
+                        ui.selectable_value(&mut self.firmware_stack, Some(Stack::Px4), "PX4");
+                        if ui.selectable_label(is_ardupilot, "ArduPilot").clicked() && !is_ardupilot {
+                            self.firmware_stack = Some(ardupilot);
+                        }
+                        ui.selectable_value(&mut self.firmware_stack, None, "Local file");
+                    });
+                    ui.end_row();
+                    if let Some(Stack::ArduPilot(vehicle)) = &mut self.firmware_stack {
+                        ui.label("Vehicle");
+                        egui::ComboBox::from_id_salt("firmware_vehicle")
+                            .selected_text(vehicle.name())
+                            .show_ui(ui, |ui| {
+                                for v in Vehicle::ALL {
+                                    ui.selectable_value(vehicle, v, v.name());
+                                }
+                            });
+                        ui.end_row();
+                    }
+                    if self.firmware_stack.is_some() {
+                        ui.label("Release");
+                        ui.horizontal(|ui| {
+                            ui.selectable_value(&mut self.firmware_channel, Channel::Stable, "Stable");
+                            ui.selectable_value(&mut self.firmware_channel, Channel::Beta, "Beta");
+                        });
+                        ui.end_row();
+                    } else {
+                        ui.label("File");
+                        ui.horizontal(|ui| {
+                            if ui.button("Choose file…").clicked()
+                                && let Some(path) = rfd::FileDialog::new()
+                                    .add_filter("Firmware", &["px4", "apj"])
+                                    .set_title("Choose firmware")
+                                    .pick_file()
+                            {
+                                match Image::load(&path) {
+                                    Ok(img) => self.firmware_file = Some((path.display().to_string(), img)),
+                                    Err(e) => self.notify(format!("Could not read firmware: {e}")),
+                                }
+                            }
+                            if let Some((path, img)) = &self.firmware_file {
+                                ui.label(RichText::new(path).monospace());
+                                ui.label(theme::caption(format!(
+                                    "Board {}, {} kB {}",
+                                    img.board_id,
+                                    img.data.len() / 1024,
+                                    img.description
+                                )));
+                            }
+                        });
+                        ui.end_row();
+                    }
+                });
+        });
+        if self.firmware_stack.is_some() {
+            ui.label(theme::caption(
+                "The software finds the board, then downloads the firmware for it from the release server.",
+            ));
+        }
+        ui.add_space(theme::SPACE_2);
+        let ready = (self.firmware_stack.is_some() || self.firmware_file.is_some()) && !busy;
         ui.horizontal(|ui| {
             let flash = theme::primary("Flash");
             let plug = ui
@@ -723,15 +767,21 @@ impl App {
                     egui::Button::new("Reboot vehicle and flash"),
                 )
                 .on_hover_text("Only when the vehicle is connected by USB");
-            if (plug.clicked() || reboot.clicked())
-                && let Some((_, img)) = self.firmware_file.take()
-            {
-                if reboot.clicked() {
-                    self.cmd(VehicleCmd::Reboot { bootloader: true });
-                }
-                self.manager.send(Command::PauseSerial(true));
-                self.flash = Some(firmware::start(img, ui.ctx().clone()));
+            if !(plug.clicked() || reboot.clicked()) {
+                return;
             }
+            let source = match self.firmware_stack {
+                Some(stack) => firmware::Source::Release(stack, self.firmware_channel),
+                None => match self.firmware_file.take() {
+                    Some((_, img)) => firmware::Source::File(img),
+                    None => return,
+                },
+            };
+            if reboot.clicked() {
+                self.cmd(VehicleCmd::Reboot { bootloader: true });
+            }
+            self.manager.send(Command::PauseSerial(true));
+            self.flash = Some(firmware::start(source, ui.ctx().clone()));
         });
         let Some(stage) = stage else {
             return;
@@ -740,6 +790,12 @@ impl App {
         let (text, color, frac): (String, Color32, f32) = match &stage {
             Stage::Searching => (
                 "Waiting for the bootloader. Plug in the board now.".into(),
+                theme::command(),
+                0.0,
+            ),
+            Stage::Downloading(what) => (format!("Downloading {what}…"), theme::command(), 0.0),
+            Stage::Choose(_) => (
+                "More than one firmware fits this board. Select one.".into(),
                 theme::command(),
                 0.0,
             ),
@@ -757,6 +813,16 @@ impl App {
             ui.add(theme::bar(frac).show_percentage().animate(true));
         }
         ui.label(RichText::new(text).color(color));
+        if let (Stage::Choose(candidates), Some(flash)) = (&stage, &self.flash) {
+            for (i, c) in candidates.iter().enumerate() {
+                if ui.button(format!("{} {}", c.name, c.version)).clicked() {
+                    flash.choose(i);
+                }
+            }
+            if ui.button("Cancel").clicked() {
+                flash.cancel();
+            }
+        }
         if stage.finished() && ui.button("Dismiss").clicked() {
             self.flash = None;
         }

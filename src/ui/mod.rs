@@ -23,6 +23,7 @@ use crate::firmware::{Flash, Image};
 use crate::manager::{Command, Manager, Shared, VehicleCmd, VehicleCtx};
 use crate::mission::PlanItem;
 use crate::ntrip::{self, Ntrip};
+use crate::releases::{Channel, Stack};
 use crate::tiles::{Download, Source};
 use crate::video::Video;
 
@@ -147,6 +148,9 @@ pub struct App {
     setup_edit: Option<(String, f64)>,
     rc_cal: Option<setup::RcCal>,
     firmware_file: Option<(String, Image)>,
+    /// `None`: flash `firmware_file`.
+    firmware_stack: Option<Stack>,
+    firmware_channel: Channel,
     flash: Option<Arc<Flash>>,
     measured_volts: f32,
     measured_amps: f32,
@@ -212,6 +216,8 @@ impl App {
             setup_edit: None,
             rc_cal: None,
             firmware_file: None,
+            firmware_stack: Some(Stack::Px4),
+            firmware_channel: Channel::Stable,
             flash: None,
             measured_volts: 0.0,
             measured_amps: 0.0,

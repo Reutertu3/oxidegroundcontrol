@@ -2,6 +2,7 @@
 
 use std::io::{self, Read, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -9,6 +10,7 @@ use base64::Engine;
 use eframe::egui;
 
 use crate::comms;
+use crate::releases::{self, ArduPilotManifest, Candidate, Channel, Stack};
 
 const INSYNC: u8 = 0x12;
 const EOC: u8 = 0x20;
@@ -145,6 +147,9 @@ impl<P: Read + Write> Bootloader<P> {
 #[derive(Clone, PartialEq, Debug)]
 pub enum Stage {
     Searching,
+    Downloading(String),
+    /// More than one firmware fits the board. The user selects one with `Flash::choose`.
+    Choose(Vec<Candidate>),
     Erasing,
     Programming(f32),
     Verifying,
@@ -158,8 +163,13 @@ impl Stage {
     }
 }
 
-/// Erases, programs and verifies; `progress` sees every stage change.
-fn flash<P: Read + Write>(port: P, image: &Image, progress: &mut dyn FnMut(Stage)) -> Result<(), String> {
+/// Erases, programs and verifies; `progress` sees every stage change. `image` gives the firmware for the
+/// board ID that the bootloader reports.
+fn flash<P: Read + Write>(
+    port: P,
+    image: &mut dyn FnMut(u32) -> Result<Image, String>,
+    progress: &mut dyn FnMut(Stage),
+) -> Result<(), String> {
     let mut bl = Bootloader { port };
     // Clear whatever the bootloader has buffered, then sync.
     let mut synced = Err(String::new());
@@ -175,6 +185,14 @@ fn flash<P: Read + Write>(port: P, image: &Image, progress: &mut dyn FnMut(Stage
         return Err(format!("Bootloader protocol {rev} is not supported"));
     }
     let board = bl.info(INFO_BOARD_ID)?;
+    let image = match image(board) {
+        Ok(image) => image,
+        Err(e) => {
+            // Start the firmware that is on the board.
+            let _ = bl.send(&[REBOOT, EOC]);
+            return Err(e);
+        }
+    };
     if board != image.board_id {
         return Err(format!(
             "This firmware is for board {}, the connected board is {board}",
@@ -223,22 +241,42 @@ fn flash<P: Read + Write>(port: P, image: &Image, progress: &mut dyn FnMut(Stage
     Ok(())
 }
 
+pub enum Source {
+    File(Image),
+    Release(Stack, Channel),
+}
+
 pub struct Flash {
     pub stage: Mutex<Stage>,
+    choice: Mutex<Option<usize>>,
+    cancelled: AtomicBool,
+}
+
+impl Flash {
+    /// The answer to `Stage::Choose`.
+    pub fn choose(&self, index: usize) {
+        *self.choice.lock().unwrap() = Some(index);
+    }
+
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+    }
 }
 
 /// Waits for a bootloader to appear on a USB port, then flashes it. Autoconnect must be paused meanwhile.
-pub fn start(image: Image, ctx: egui::Context) -> Arc<Flash> {
+pub fn start(source: Source, ctx: egui::Context) -> Arc<Flash> {
     let state = Arc::new(Flash {
         stage: Mutex::new(Stage::Searching),
+        choice: Mutex::new(None),
+        cancelled: AtomicBool::new(false),
     });
     let shared = state.clone();
     std::thread::spawn(move || {
-        let mut set = |s: Stage| {
+        let set = |s: Stage| {
             *shared.stage.lock().unwrap() = s;
             ctx.request_repaint();
         };
-        let result = find_and_flash(&image, &mut set);
+        let result = run(source, &shared, &set);
         set(match result {
             Ok(()) => Stage::Done,
             Err(e) => Stage::Failed(e),
@@ -247,7 +285,66 @@ pub fn start(image: Image, ctx: egui::Context) -> Arc<Flash> {
     state
 }
 
-fn find_and_flash(image: &Image, set: &mut dyn FnMut(Stage)) -> Result<(), String> {
+fn run(source: Source, shared: &Flash, set: &dyn Fn(Stage)) -> Result<(), String> {
+    let manifest = match source {
+        Source::Release(Stack::ArduPilot(_), _) => {
+            set(Stage::Downloading("the ArduPilot firmware list".into()));
+            let m = ArduPilotManifest::download()?;
+            set(Stage::Searching);
+            Some(m)
+        }
+        _ => None,
+    };
+    let mut file = None;
+    let release = match source {
+        Source::File(image) => {
+            file = Some(image);
+            None
+        }
+        Source::Release(stack, channel) => Some((stack, channel)),
+    };
+    let mut image = |board: u32| -> Result<Image, String> {
+        let Some((stack, channel)) = release else {
+            return file.take().ok_or_else(|| "No firmware".to_string());
+        };
+        let candidates: Vec<Candidate> = match (stack, &manifest) {
+            (Stack::ArduPilot(vehicle), Some(m)) => m.candidates(board, vehicle, channel),
+            _ => releases::px4_candidate(board, channel).into_iter().collect(),
+        };
+        let pick = match candidates.len() {
+            0 => {
+                return Err(format!(
+                    "There is no {channel:?} firmware of this kind for board {board}"
+                ));
+            }
+            1 => candidates[0].clone(),
+            _ => {
+                set(Stage::Choose(candidates.clone()));
+                loop {
+                    if shared.cancelled.load(Ordering::Relaxed) {
+                        return Err("Cancelled. The board starts its old firmware.".into());
+                    }
+                    if let Some(i) = shared.choice.lock().unwrap().take()
+                        && let Some(c) = candidates.get(i)
+                    {
+                        break c.clone();
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            }
+        };
+        set(Stage::Downloading(format!("{} {}", pick.name, pick.version)));
+        let bytes = releases::get(&pick.url)?;
+        let text = String::from_utf8(bytes).map_err(|_| "The download is not a firmware file".to_string())?;
+        Image::parse(&text)
+    };
+    find_and_flash(&mut image, &mut |s| set(s))
+}
+
+fn find_and_flash(
+    image: &mut dyn FnMut(u32) -> Result<Image, String>,
+    set: &mut dyn FnMut(Stage),
+) -> Result<(), String> {
     let deadline = Instant::now() + FIND_TIMEOUT;
     while Instant::now() < deadline {
         for p in comms::scan_ports()
@@ -387,7 +484,7 @@ mod tests {
         let data: Vec<u8> = (0..1000u32).map(|i| (i * 7) as u8).collect();
         let mut bl = FakeBootloader::new(9, 4096);
         let mut stages = Vec::new();
-        flash(&mut bl, &image(9, data.clone()), &mut |s| stages.push(s)).unwrap();
+        flash(&mut bl, &mut |_| Ok(image(9, data.clone())), &mut |s| stages.push(s)).unwrap();
         assert_eq!(&bl.flash[..data.len()], &data[..]);
         assert!(bl.rebooted);
         assert!(stages.contains(&Stage::Erasing) && stages.contains(&Stage::Verifying));
@@ -396,9 +493,27 @@ mod tests {
     #[test]
     fn refuses_firmware_for_another_board() {
         let mut bl = FakeBootloader::new(50, 4096);
-        let err = flash(&mut bl, &image(9, vec![1, 2, 3, 4]), &mut |_| {}).unwrap_err();
+        let err = flash(&mut bl, &mut |_| Ok(image(9, vec![1, 2, 3, 4])), &mut |_| {}).unwrap_err();
         assert!(err.contains("board 9"), "{err}");
         assert!(bl.flash.iter().all(|&b| b == 0xff), "nothing may be erased or written");
+    }
+
+    #[test]
+    fn no_firmware_for_the_board_restarts_the_old_one() {
+        let mut bl = FakeBootloader::new(50, 4096);
+        let mut asked = None;
+        let err = flash(
+            &mut bl,
+            &mut |board| {
+                asked = Some(board);
+                Err("none".into())
+            },
+            &mut |_| {},
+        )
+        .unwrap_err();
+        assert_eq!((err.as_str(), asked), ("none", Some(50)));
+        assert!(bl.rebooted);
+        assert!(bl.flash.iter().all(|&b| b == 0xff));
     }
 
     #[test]

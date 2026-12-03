@@ -25,6 +25,9 @@ All important changes to OxideGroundControl are in this file. The format follows
   the map, and click the map to add rally points. Upload, download and clear each list on its own (MAVLink mission
   protocol with the fence and rally mission types). The Fly view shows the fence and the rally points of the
   vehicle. `.plan` files keep the fence and the rally points in the QGroundControl format.
+- **Setup:** Firmware page: flash PX4 or ArduPilot (Copter, Helicopter, Plane, Rover, Sub), stable or beta,
+  directly from the release servers. The software reads the board ID from the bootloader and downloads the
+  firmware for that board. When more than one ArduPilot platform fits the board, you select one.
 - **Simulation:** `sim_vehicle --count N` simulates N vehicles (PX4 and ArduPilot in turn) to test vehicle
   switching. Each simulated vehicle answers only the messages for its system ID.
 

@@ -11,6 +11,7 @@ mod mission;
 mod ntrip;
 mod params;
 mod plan_file;
+mod releases;
 #[cfg(all(feature = "openh264", not(feature = "video")))]
 mod rtp;
 mod tiles;

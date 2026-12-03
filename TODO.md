@@ -68,6 +68,9 @@ you can recover.
 4. Make sure that the CRC check passes on a correct flash.
 5. Make sure that the links open again after the flash.
 6. Do the steps 1 to 5 on Windows.
+7. Flash PX4 Stable and ArduPilot Copter Stable from the release servers. On a board with more than one
+   ArduPilot platform (for example CubeOrange), make sure that the list shows and that Cancel starts the old
+   firmware.
 
 ### 1.6 Motors, power, joystick and logs
 
@@ -129,7 +132,7 @@ The client was tested against a local test caster and the simulated vehicle only
 
 ### 2.1 Missing functions
 
-- Download the firmware from the PX4 and ArduPilot release servers. At this time, the user must select a local file.
+- SiK radio firmware. At this time, only flight controllers with the PX4 bootloader can be flashed.
 - Survey and corridor mission items. The software ignores these items when it opens a `.plan` file.
 - Geofence settings (FENCE_ENABLE, FENCE_ACTION, GF_ACTION) in the Geofence tab. At this time, set them in
   Parameters or in Setup, Safety.

@@ -849,6 +849,14 @@ impl eframe::App for App {
                 .rect_filled(ui.max_rect(), 0, egui::Color32::from_black_alpha(110));
         }
 
+        // Escape goes back to the map, unless a text field or a list uses it.
+        if self.view != View::Fly
+            && ctx.input(|i| i.key_pressed(egui::Key::Escape))
+            && !ctx.egui_wants_keyboard_input()
+            && !ctx.any_popup_open()
+        {
+            self.view = View::Fly;
+        }
         self.top_bar(&ctx, &s, vc);
         match self.view {
             View::Fly => self.fly(&ctx, vc),

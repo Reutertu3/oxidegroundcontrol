@@ -89,7 +89,9 @@ WARNING: Remove all propellers before the motor test.
 7. Power page: measure the battery current with a clamp meter under load. Type the value and set the
    amps-per-volt parameter. Make sure that the reported current then agrees with the meter.
 8. Fly view, Camera panel: take a photo, record a video and aim the gimbal on PX4 and on ArduPilot (4.3 or newer).
-   Make sure that the camera and the gimbal obey.
+   Make sure that the camera and the gimbal obey. Make sure that the panel shows the camera name, the recording
+   time and the gimbal angles. Do the test again with a MAVLink camera on its own component (for example
+   MAVLink Camera Manager).
 9. Plan view, Geofence and Rally points: upload a fence with an inclusion polygon, an exclusion circle and two
    rally points to PX4 and to ArduPilot (4.0 or newer). Download them again and make sure that they did not
    change. Enable the fence and make sure that the vehicle obeys it. Open the saved `.plan` file in
@@ -149,8 +151,7 @@ against a simulated u-blox receiver on a pseudo-terminal only.
 
 - SiK radio firmware. At this time, only flight controllers with the PX4 bootloader can be flashed.
 - Survey and corridor mission items. The software ignores these items when it opens a `.plan` file.
-- Camera discovery (CAMERA_INFORMATION), camera settings, and the camera and gimbal state. At this time, the Fly
-  view sends photo, video and gimbal commands to the autopilot only.
+- Camera settings from the camera definition file (exposure, zoom, storage format), and more than one camera.
 - PX4 actuator output assignment (the Actuators page of QGroundControl).
 - RTK base station: other receivers than u-blox (Septentrio, Trimble, Quectel).
 - NTRIP 2.0 requests (HTTP/1.1 with chunked transfer encoding). At this time, the client sends NTRIP 1.0, which

@@ -29,6 +29,11 @@ const GCS_SYSTEM_ID: u8 = 255;
 const GCS_COMPONENT_ID: u8 = 190;
 const MANUAL_CONTROL_PERIOD: Duration = Duration::from_millis(50);
 const TRAFFIC_TIMEOUT: Duration = Duration::from_secs(15);
+const CAMERA_POLL: Duration = Duration::from_secs(2);
+/// CAMERA_INFORMATION requests before the GCS decides that there is no camera.
+const CAMERA_TRIES: u8 = 5;
+const CAMERA_INFORMATION: f32 = 259.0;
+const CAMERA_CAPTURE_STATUS: f32 = 262.0;
 
 pub enum VehicleCmd {
     Arm(bool),
@@ -90,6 +95,8 @@ pub struct VehicleCtx {
     pub calibration: Option<Calibration>,
     pub logs: Logs,
     transfer: Option<Transfer>,
+    camera_poll: Option<Instant>,
+    camera_tries: u8,
 }
 
 impl VehicleCtx {
@@ -402,11 +409,13 @@ impl Worker {
                         v.vehicle.log(MavSeverity::MAV_SEVERITY_WARNING, note);
                     }
                 }
+                // A vehicle without a camera refuses the discovery requests.
                 MavMessage::COMMAND_ACK(a)
-                    if !matches!(
-                        a.result,
-                        MavResult::MAV_RESULT_ACCEPTED | MavResult::MAV_RESULT_IN_PROGRESS
-                    ) =>
+                    if a.command != MavCmd::MAV_CMD_REQUEST_MESSAGE
+                        && !matches!(
+                            a.result,
+                            MavResult::MAV_RESULT_ACCEPTED | MavResult::MAV_RESULT_IN_PROGRESS
+                        ) =>
                 {
                     let cmd = format!("{:?}", a.command).replace("MAV_CMD_", "");
                     let result = format!("{:?}", a.result).replace("MAV_RESULT_", "");
@@ -599,6 +608,7 @@ impl Worker {
                     continue;
                 };
                 out.extend(v.logs.tick(target, now));
+                out.extend(camera_poll(v, target, now));
                 let (msgs, notes) = v.params.tick(target, now);
                 out.extend(msgs);
                 for n in notes {
@@ -645,6 +655,28 @@ fn inspect(
     entry.count += 1;
     entry.last_at = now;
     entry.msg = msg.clone();
+}
+
+/// Asks all components for CAMERA_INFORMATION until one answers, then polls the capture status of that camera.
+fn camera_poll(v: &mut VehicleCtx, target: Target, now: Instant) -> Option<MavMessage> {
+    if v.camera_poll.is_some_and(|t| now - t < CAMERA_POLL) {
+        return None;
+    }
+    v.camera_poll = Some(now);
+    let (component, id) = match &v.vehicle.camera {
+        Some(c) => (c.component, CAMERA_CAPTURE_STATUS),
+        None if v.camera_tries < CAMERA_TRIES => {
+            v.camera_tries += 1;
+            (0, CAMERA_INFORMATION)
+        }
+        None => return None,
+    };
+    let to = Target { component, ..target };
+    Some(command(
+        to,
+        MavCmd::MAV_CMD_REQUEST_MESSAGE,
+        [id, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    ))
 }
 
 fn on_new_vehicle(v: &mut VehicleCtx, target: Target, now: Instant) -> Vec<MavMessage> {
@@ -745,7 +777,25 @@ fn vehicle_command(v: &mut VehicleCtx, cmd: VehicleCmd, now: Instant) -> Vec<Mav
         }
         VehicleCmd::CalibrationNext => out.extend(v.calibration.as_mut().and_then(|c| c.confirm_position())),
         VehicleCmd::CancelCalibration => out.extend(v.calibration.as_mut().map(|c| c.cancel())),
-        VehicleCmd::Command(cmd, p) => out.push(command(target, cmd, p)),
+        VehicleCmd::Command(cmd, p) => {
+            let to_camera = matches!(
+                cmd,
+                MavCmd::MAV_CMD_IMAGE_START_CAPTURE
+                    | MavCmd::MAV_CMD_VIDEO_START_CAPTURE
+                    | MavCmd::MAV_CMD_VIDEO_STOP_CAPTURE
+            );
+            let target = match &v.vehicle.camera {
+                Some(c) if to_camera => Target {
+                    component: c.component,
+                    ..target
+                },
+                _ => target,
+            };
+            if to_camera {
+                v.camera_poll = None;
+            }
+            out.push(command(target, cmd, p));
+        }
         VehicleCmd::ListLogs => out.push(v.logs.request_list(target, now)),
         VehicleCmd::DownloadLog(id, path) => out.extend(v.logs.start(target, id, path, now)),
         VehicleCmd::CancelLog => out.push(v.logs.cancel(target)),

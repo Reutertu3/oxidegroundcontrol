@@ -35,6 +35,10 @@ struct Sim {
     cal_script: VecDeque<MavMessage>,
     /// GPS_RTCM_DATA fragments being joined: (sequence, bytes).
     rtcm: (u8, Vec<u8>),
+    /// A camera driver in the autopilot, as ArduPilot has one.
+    photos: i32,
+    recording_since: Option<Instant>,
+    gimbal: (f32, f32),
 }
 
 impl Sim {
@@ -120,6 +124,9 @@ impl Sim {
             }
         }
         Self {
+            photos: 0,
+            recording_since: None,
+            gimbal: (0.0, 0.0),
             ardupilot,
             armed: false,
             custom_mode: if ardupilot { 5 } else { 3 << 16 },
@@ -400,15 +407,41 @@ impl Sim {
                         apm::MavResult::MAV_RESULT_ACCEPTED
                     }
                     MavCmd::MAV_CMD_IMAGE_START_CAPTURE => {
+                        self.photos += 1;
                         out.push(self.text("Photo taken"));
                         apm::MavResult::MAV_RESULT_ACCEPTED
                     }
                     MavCmd::MAV_CMD_VIDEO_START_CAPTURE | MavCmd::MAV_CMD_VIDEO_STOP_CAPTURE => {
                         let started = c.command == MavCmd::MAV_CMD_VIDEO_START_CAPTURE;
+                        self.recording_since = started.then(Instant::now);
                         out.push(self.text(if started { "Recording" } else { "Recording stopped" }));
                         apm::MavResult::MAV_RESULT_ACCEPTED
                     }
+                    MavCmd::MAV_CMD_REQUEST_MESSAGE if c.param1 == 259.0 => {
+                        let text = |s: &str| {
+                            let mut b = [0u8; 32];
+                            b[..s.len()].copy_from_slice(s.as_bytes());
+                            b
+                        };
+                        out.push(MavMessage::CAMERA_INFORMATION(apm::CAMERA_INFORMATION_DATA {
+                            vendor_name: text("Sim"),
+                            model_name: text("Cam 4K"),
+                            ..Default::default()
+                        }));
+                        apm::MavResult::MAV_RESULT_ACCEPTED
+                    }
+                    MavCmd::MAV_CMD_REQUEST_MESSAGE if c.param1 == 262.0 => {
+                        out.push(MavMessage::CAMERA_CAPTURE_STATUS(apm::CAMERA_CAPTURE_STATUS_DATA {
+                            video_status: u8::from(self.recording_since.is_some()),
+                            recording_time_ms: self.recording_since.map_or(0, |t| t.elapsed().as_millis() as u32),
+                            available_capacity: 30_000.0,
+                            image_count: self.photos,
+                            ..Default::default()
+                        }));
+                        apm::MavResult::MAV_RESULT_ACCEPTED
+                    }
                     MavCmd::MAV_CMD_DO_GIMBAL_MANAGER_PITCHYAW => {
+                        self.gimbal = (c.param1, c.param2);
                         out.push(self.text(&format!("Gimbal pitch {:.0}°, yaw {:.0}°", c.param1, c.param2)));
                         apm::MavResult::MAV_RESULT_ACCEPTED
                     }
@@ -481,6 +514,18 @@ impl Sim {
                 // The measured rate lags the target a little and overshoots it, as a real vehicle does.
                 rollspeed: 0.77 * ((t - 0.08) * 2.0).sin(),
                 pitchspeed: 0.4 * ((t - 0.1) * 1.3).sin(),
+                ..Default::default()
+            }),
+            MavMessage::GIMBAL_DEVICE_ATTITUDE_STATUS(apm::GIMBAL_DEVICE_ATTITUDE_STATUS_DATA {
+                q: {
+                    let (p, y) = (self.gimbal.0.to_radians() / 2.0, self.gimbal.1.to_radians() / 2.0);
+                    [
+                        p.cos() * y.cos(),
+                        -p.sin() * y.sin(),
+                        p.sin() * y.cos(),
+                        p.cos() * y.sin(),
+                    ]
+                },
                 ..Default::default()
             }),
             MavMessage::ATTITUDE_TARGET(apm::ATTITUDE_TARGET_DATA {

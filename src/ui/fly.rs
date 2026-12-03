@@ -82,7 +82,7 @@ impl App {
             ui.add_space(theme::SPACE_2);
             self.action_button(ui, Action::StartMission, connected && !s.vehicle_mission.is_empty());
             ui.separator();
-            self.camera_section(ui, connected);
+            self.camera_section(ui, v);
         });
 
         self.messages_card(ctx, v);
@@ -186,15 +186,33 @@ impl App {
 
 impl App {
     /// The autopilot forwards these commands to its camera and gimbal (MAVLink camera and gimbal protocol v2).
-    fn camera_section(&mut self, ui: &mut egui::Ui, connected: bool) {
+    fn camera_section(&mut self, ui: &mut egui::Ui, v: &Vehicle) {
+        let connected = v.connected();
+        let camera = v.camera.as_ref();
         ui.horizontal(|ui| {
-            ui.label("Camera");
+            ui.label(camera.map_or("Camera", |c| c.name.as_str()));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 hide_button(ui, &mut self.camera.collapsed);
             });
         });
         if self.camera.collapsed {
             return;
+        }
+        if let Some(c) = camera {
+            let mut state = match c.recording_s {
+                Some(s) => format!("● REC {}:{:02}", s as u32 / 60, s as u32 % 60),
+                None => format!("{} photos", c.images),
+            };
+            if let Some(mib) = c.free_mib {
+                state += &format!("   {:.1} GB free", mib / 1024.0);
+            }
+            let color = if c.recording_s.is_some() {
+                theme::warning()
+            } else {
+                theme::muted()
+            };
+            ui.label(theme::data(state).size(theme::TYPE_CAPTION).color(color));
+            self.camera.recording = c.recording_s.is_some();
         }
         let nan = f32::NAN;
         let mut send = None;
@@ -229,11 +247,17 @@ impl App {
             let mut aim = false;
             // Room for the value box beside the slider.
             ui.spacing_mut().slider_width = ui.available_width() - 64.0;
-            for (label, value, range) in [
+            for (i, (label, value, range)) in [
                 ("Gimbal pitch", &mut self.camera.pitch, -90.0..=30.0),
                 ("Gimbal yaw", &mut self.camera.yaw, -180.0..=180.0),
-            ] {
-                ui.label(theme::caption(label));
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let actual = v
+                    .gimbal
+                    .map_or(String::new(), |g| format!("   now {:.0}°", [g.0, g.1][i]));
+                ui.label(theme::caption(format!("{label}{actual}")));
                 let r = ui.add(
                     egui::Slider::new(value, range)
                         .suffix("°")

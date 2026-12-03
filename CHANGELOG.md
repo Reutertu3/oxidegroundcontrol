@@ -8,6 +8,8 @@ All important changes to OxideGroundControl are in this file. The format follows
 
 ### Added
 
+- **Fly:** Camera discovery. The Camera panel shows the camera name, the recording time, the photo count, the
+  free storage and the actual gimbal angles. Photo and video commands go to the component of the camera.
 - **Setup:** The Tuning tab shows a live graph of the target and measured roll, pitch and yaw rates for the
   last 10 s (PX4: ATTITUDE and ATTITUDE_TARGET; ArduPilot: PID_TUNING). While the tab is open, the vehicle
   sends these messages at 20 Hz.

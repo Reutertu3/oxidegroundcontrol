@@ -57,6 +57,20 @@ pub struct Vehicle {
     pub trail: VecDeque<(f64, f64)>,
     pub messages: VecDeque<Message>,
     pub rates: RateTrace,
+    pub camera: Option<Camera>,
+    /// Gimbal (pitch, yaw) in degrees, from GIMBAL_DEVICE_ATTITUDE_STATUS.
+    pub gimbal: Option<(f32, f32)>,
+}
+
+/// A MAVLink camera: a component of its own, or the autopilot with a camera driver.
+#[derive(Clone, Default, PartialEq, Debug)]
+pub struct Camera {
+    pub component: u8,
+    pub name: String,
+    /// From CAMERA_CAPTURE_STATUS.
+    pub recording_s: Option<f32>,
+    pub images: i32,
+    pub free_mib: Option<f32>,
 }
 
 /// How long the tuning graph looks back.
@@ -315,6 +329,36 @@ impl Vehicle {
             self.log(t.severity, t.text.to_str().unwrap_or_default().to_string());
             return;
         }
+        match msg {
+            MavMessage::CAMERA_INFORMATION(c) => {
+                let text = |b: &[u8]| String::from_utf8_lossy(b).trim_end_matches('\0').trim().to_string();
+                let name = format!("{} {}", text(&c.vendor_name), text(&c.model_name));
+                self.camera = Some(Camera {
+                    component: header.component_id,
+                    name: name.trim().to_string(),
+                    ..Default::default()
+                });
+                return;
+            }
+            MavMessage::CAMERA_CAPTURE_STATUS(c) => {
+                if let Some(cam) = self.camera.as_mut().filter(|cam| cam.component == header.component_id) {
+                    cam.recording_s = (c.video_status == 1).then_some(c.recording_time_ms as f32 / 1000.0);
+                    cam.images = c.image_count;
+                    cam.free_mib = (c.available_capacity > 0.0).then_some(c.available_capacity);
+                }
+                return;
+            }
+            MavMessage::GIMBAL_DEVICE_ATTITUDE_STATUS(g) => {
+                let [w, x, y, z] = g.q;
+                if !w.is_nan() {
+                    let pitch = (2.0 * (w * y - z * x)).clamp(-1.0, 1.0).asin();
+                    let yaw = (2.0 * (w * z + x * y)).atan2(1.0 - 2.0 * (y * y + z * z));
+                    self.gimbal = Some((pitch.to_degrees(), yaw.to_degrees()));
+                }
+                return;
+            }
+            _ => {}
+        }
         // Other components (gimbals, cameras) send their own telemetry; only the autopilot's counts.
         if header.component_id != target.component {
             return;
@@ -480,6 +524,56 @@ mod tests {
         );
         px4.apply(&header(1, 1), &attitude);
         assert!((px4.rates.measured[1][0].1 - 57.3).abs() < 0.1);
+    }
+
+    #[test]
+    fn camera_and_gimbal_from_other_components() {
+        let mut v = Vehicle::default();
+        let px4 = heartbeat(
+            apm::MavAutopilot::MAV_AUTOPILOT_PX4,
+            apm::MavType::MAV_TYPE_QUADROTOR,
+            0,
+        );
+        v.apply(&header(1, 1), &px4);
+        let status = MavMessage::CAMERA_CAPTURE_STATUS(apm::CAMERA_CAPTURE_STATUS_DATA {
+            video_status: 1,
+            recording_time_ms: 75_000,
+            image_count: 3,
+            ..Default::default()
+        });
+        v.apply(&header(1, 100), &status);
+        assert!(v.camera.is_none(), "status before the camera is known");
+
+        let mut model = [0u8; 32];
+        model[..4].copy_from_slice(b"A7R4");
+        let info = MavMessage::CAMERA_INFORMATION(apm::CAMERA_INFORMATION_DATA {
+            model_name: model,
+            ..Default::default()
+        });
+        v.apply(&header(1, 100), &info);
+        v.apply(&header(1, 100), &status);
+        let cam = v.camera.clone().unwrap();
+        assert_eq!((cam.component, cam.name.as_str()), (100, "A7R4"));
+        assert_eq!((cam.recording_s, cam.images, cam.free_mib), (Some(75.0), 3, None));
+
+        // 30 degrees down, 90 degrees right.
+        let (p, y) = ((-30f32).to_radians() / 2.0, 90f32.to_radians() / 2.0);
+        let q = [
+            p.cos() * y.cos(),
+            -p.sin() * y.sin(),
+            p.sin() * y.cos(),
+            p.cos() * y.sin(),
+        ];
+        let gimbal = MavMessage::GIMBAL_DEVICE_ATTITUDE_STATUS(apm::GIMBAL_DEVICE_ATTITUDE_STATUS_DATA {
+            q,
+            ..Default::default()
+        });
+        v.apply(&header(1, 154), &gimbal);
+        let (pitch, yaw) = v.gimbal.unwrap();
+        assert!(
+            (pitch + 30.0).abs() < 0.01 && (yaw - 90.0).abs() < 0.01,
+            "{pitch} {yaw}"
+        );
     }
 
     #[test]

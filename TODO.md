@@ -118,9 +118,10 @@ Start the AppImage on several distributions: for example Ubuntu 22.04, Fedora, A
 on Wayland. On a computer without FUSE, start it with `--appimage-extract-and-run`. Make sure that the serial
 ports and the video operate.
 
-### 1.10 RTK corrections (NTRIP)
+### 1.10 RTK corrections (NTRIP and base station)
 
-The client was tested against a local test caster and the simulated vehicle only.
+The NTRIP client was tested against a local test caster and the simulated vehicle only. The base station was tested
+against a simulated u-blox receiver on a pseudo-terminal only.
 
 1. Connect to a real caster (for example a national CORS network or RTK2go) with a vehicle that has an RTK GPS.
    Make sure that the GPS readout changes to "RTK float" and then to "RTK fixed".
@@ -130,6 +131,11 @@ The client was tested against a local test caster and the simulated vehicle only
 5. Disconnect the network for 1 minute. Make sure that the RTCM annunciator shows RTCM LOST and that the client
    connects again.
 6. Do the steps 1 and 5 with PX4 and with ArduPilot.
+7. Connect a u-blox F9P base to USB. Start the base station with survey-in (180 s, 2 m). Make sure that the survey
+   time and accuracy show, that the RTCM output starts when the survey is complete, and that the vehicle gets
+   "RTK fixed".
+8. Do step 7 with a u-blox M8P (legacy configuration messages).
+9. Start the F9P base with a fixed position. Make sure that the RTCM output starts at once.
 
 ## 2. Work that is not done
 
@@ -144,7 +150,8 @@ The client was tested against a local test caster and the simulated vehicle only
 - PX4 actuator output assignment (the Actuators page of QGroundControl).
 - PID tuning with live graphs. At this time, the Tuning tab shows the gains as numbers only.
 - Joystick button assignment. At this time, only the sticks are sent.
-- RTK GPS base station on a serial port (survey-in, fixed position). The NTRIP client is done.
+- RTK base station: keep the survey result as the fixed position, and other receivers than u-blox (Septentrio,
+  Trimble, Quectel).
 - NTRIP over TLS, and NTRIP 2.0 with chunked transfer encoding.
 - RTSP and H.265 video in the Windows package. At this time, it receives only RTP/H.264 on UDP.
 

@@ -31,6 +31,9 @@ All important changes to OxideGroundControl are in this file. The format follows
   firmware for that board. When more than one ArduPilot platform fits the board, you select one.
 - **Setup:** ESC calibration in the Power page: the PX4 calibration command with its messages, or the ArduPilot
   ESC_CALIBRATION parameter with the power-up steps.
+- **RTK:** Base station on a serial port: a u-blox receiver (M8P or F9P) does a survey-in or uses a fixed position,
+  then its RTCM3 goes to every vehicle. The status shows the survey time and accuracy, and the RTCM annunciator
+  shows SURVEY-IN until the corrections start. The settings are in Settings and in the Connections window.
 - **Simulation:** `sim_vehicle --count N` simulates N vehicles (PX4 and ArduPilot in turn) to test vehicle
   switching. Each simulated vehicle answers only the messages for its system ID.
 

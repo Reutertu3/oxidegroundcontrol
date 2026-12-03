@@ -255,6 +255,7 @@ impl App {
                 });
                 ui.separator();
                 self.ntrip_section(ui);
+                self.base_section(ui);
             });
         self.show_links = open;
     }

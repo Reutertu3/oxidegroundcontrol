@@ -24,6 +24,7 @@ use crate::manager::{Command, Manager, Shared, VehicleCmd, VehicleCtx};
 use crate::mission::PlanItem;
 use crate::ntrip::{self, Ntrip};
 use crate::releases::{Channel, Stack};
+use crate::rtk_base::{self, Base};
 use crate::tiles::{Download, Source};
 use crate::video::Video;
 
@@ -78,6 +79,9 @@ pub struct Settings {
     pub ntrip: ntrip::Config,
     /// The NTRIP client ran when the software stopped, so it starts again.
     pub ntrip_on: bool,
+    pub rtk_base: rtk_base::Config,
+    /// The base station ran when the software stopped, so it starts again.
+    pub rtk_base_on: bool,
     pub light: bool,
     pub distance: units::Distance,
     pub speed: units::Speed,
@@ -98,6 +102,8 @@ impl Default for Settings {
             messages_collapsed: false,
             ntrip: ntrip::Config::default(),
             ntrip_on: false,
+            rtk_base: rtk_base::Config::default(),
+            rtk_base_on: false,
             light: false,
             distance: units::Distance::Metres,
             speed: units::Speed::MetresPerSecond,
@@ -161,6 +167,8 @@ pub struct App {
     inspect_sel: Option<(u8, u8, &'static str)>,
     ntrip_config: ntrip::Config,
     ntrip: Option<Ntrip>,
+    base_config: rtk_base::Config,
+    base: Option<Base>,
     camera: fly::Camera,
     light: bool,
     distance: units::Distance,
@@ -228,6 +236,8 @@ impl App {
             inspect_sel: None,
             ntrip_config: settings.ntrip.clone(),
             ntrip: None,
+            base_config: settings.rtk_base.clone(),
+            base: None,
             camera: fly::Camera::default(),
             light: settings.light,
             distance: settings.distance,
@@ -237,6 +247,9 @@ impl App {
         };
         if settings.ntrip_on {
             app.start_ntrip(ctx);
+        }
+        if settings.rtk_base_on {
+            app.start_base(ctx);
         }
         app
     }
@@ -496,6 +509,8 @@ impl eframe::App for App {
             messages_collapsed: self.messages_collapsed,
             ntrip: self.ntrip_config.clone(),
             ntrip_on: self.ntrip.is_some(),
+            rtk_base: self.base_config.clone(),
+            rtk_base_on: self.base.is_some(),
             light: self.light,
             distance: self.distance,
             speed: self.speed,

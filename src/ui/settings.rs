@@ -110,6 +110,7 @@ impl App {
                 });
 
                 self.ntrip_section(ui);
+                self.base_section(ui);
             });
         });
     }

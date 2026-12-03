@@ -6,6 +6,8 @@ All important changes to OxideGroundControl are in this file. The format follows
 
 ## [Unreleased]
 
+## [0.1.7] - 2026-12-03
+
 ### Added
 
 - **Parameters:** For PX4 vehicles, the parameter view shows the descriptions, units, ranges, value lists and bitmasks
@@ -249,6 +251,8 @@ The first release. The functions are not yet tested on real hardware. Refer to [
 - Under Wine, the Windows exe starts only with `WGPU_BACKEND=vulkan`.
 - More limits are in [TODO.md](https://github.com/Reutertu3/oxidegroundcontrol/blob/master/TODO.md), section 2.2.
 
+[0.1.7]: https://github.com/Reutertu3/oxidegroundcontrol/releases/tag/v0.1.7
+[0.1.6]: https://github.com/Reutertu3/oxidegroundcontrol/releases/tag/v0.1.6
 [0.1.5]: https://github.com/Reutertu3/oxidegroundcontrol/releases/tag/v0.1.5
 [0.1.4]: https://github.com/Reutertu3/oxidegroundcontrol/releases/tag/v0.1.4
 [0.1.3]: https://github.com/Reutertu3/oxidegroundcontrol/releases/tag/v0.1.3

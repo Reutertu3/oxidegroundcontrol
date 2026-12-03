@@ -27,6 +27,9 @@ and a simulated bootloader.
 3. Upload a mission. Download it again. Make sure that the two missions are equal.
 4. Do a test of the parameter download on a slow radio link. Make sure that the software gets all the missing
    parameters.
+5. Turn on "Smooth path" in Plan. Fly the mission in ArduCopter SITL: make sure that the vehicle flies the curve
+   on the map. Fly it in PX4 SITL: make sure that the upload has one waypoint each 10 m and that the vehicle
+   flies the curve without a stop at each waypoint.
 
 ### 1.3 Sensor calibration
 

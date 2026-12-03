@@ -6,9 +6,11 @@ use super::{Action, App, theme, units};
 use crate::manager::{VehicleCmd, VehicleCtx};
 use crate::mission::{self, FenceShape, Kind, PlanItem};
 use crate::plan_file;
+use crate::vehicle::Firmware;
 
 const KINDS: &[(&str, MavCmd)] = &[
     ("Waypoint", MavCmd::MAV_CMD_NAV_WAYPOINT),
+    ("Spline", MavCmd::MAV_CMD_NAV_SPLINE_WAYPOINT),
     ("Takeoff", MavCmd::MAV_CMD_NAV_TAKEOFF),
     ("Loiter", MavCmd::MAV_CMD_NAV_LOITER_UNLIM),
     ("Land", MavCmd::MAV_CMD_NAV_LAND),
@@ -144,127 +146,160 @@ impl App {
     pub(super) fn plan_panel(&mut self, ctx: &egui::Context, s: &VehicleCtx) {
         let max_height = ctx.content_rect().height() - 120.0;
         let (mut open, mut save) = (false, false);
-        theme::card(
-            ctx,
-            "plan",
-            Align2::RIGHT_TOP,
-            [-theme::EDGE, theme::CONTENT_TOP],
-            |ui| {
-                ui.set_width(PANEL_WIDTH);
-                ui.horizontal(|ui| {
-                    theme::title(ui, "Plan");
-                    if let Some(busy) = s.mission_busy {
-                        ui.spinner();
-                        ui.label(theme::caption(busy));
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        save = ui
-                            .add_enabled(
-                                !(self.plan.is_empty() && self.fence.is_empty() && self.rally.is_empty()),
-                                egui::Button::new("Save…"),
-                            )
-                            .clicked();
-                        open = ui.button("Open…").clicked();
-                    });
+        theme::card(ctx, "plan", Align2::LEFT_TOP, [theme::EDGE, theme::CONTENT_TOP], |ui| {
+            ui.set_width(PANEL_WIDTH);
+            ui.horizontal(|ui| {
+                theme::title(ui, "Plan");
+                if let Some(busy) = s.mission_busy {
+                    ui.spinner();
+                    ui.label(theme::caption(busy));
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    save = ui
+                        .add_enabled(
+                            !(self.plan.is_empty() && self.fence.is_empty() && self.rally.is_empty()),
+                            egui::Button::new("Save…"),
+                        )
+                        .clicked();
+                    open = ui.button("Open…").clicked();
                 });
-                ui.horizontal(|ui| {
-                    for (layer, name) in [
-                        (Layer::Mission, "Mission"),
-                        (Layer::Fence, "Geofence"),
-                        (Layer::Rally, "Rally points"),
-                        (Layer::Survey, "Survey"),
-                    ] {
-                        ui.selectable_value(&mut self.plan_layer, layer, name);
+            });
+            ui.horizontal(|ui| {
+                for (layer, name) in [
+                    (Layer::Mission, "Mission"),
+                    (Layer::Fence, "Geofence"),
+                    (Layer::Rally, "Rally points"),
+                    (Layer::Survey, "Survey"),
+                ] {
+                    ui.selectable_value(&mut self.plan_layer, layer, name);
+                }
+            });
+            ui.separator();
+            let list_height = max_height - 340.0;
+            let (kind, items, on_vehicle, what) = match self.plan_layer {
+                Layer::Mission => {
+                    self.mission_list(ui, list_height);
+                    self.spline_toggle(ui, s);
+                    (
+                        Kind::MAV_MISSION_TYPE_MISSION,
+                        &mut self.plan,
+                        &s.vehicle_mission,
+                        "mission",
+                    )
+                }
+                Layer::Fence => {
+                    self.fence_list(ui, list_height);
+                    if s.vehicle.connected() {
+                        egui::CollapsingHeader::new("Fence settings on the vehicle")
+                            .show(ui, |ui| self.param_table(ui, s, "fence_params", super::setup::FENCE));
                     }
-                });
-                ui.separator();
-                let list_height = max_height - 340.0;
-                let (kind, items, on_vehicle, what) = match self.plan_layer {
-                    Layer::Mission => {
-                        self.mission_list(ui, list_height);
-                        (
-                            Kind::MAV_MISSION_TYPE_MISSION,
-                            &mut self.plan,
-                            &s.vehicle_mission,
-                            "mission",
-                        )
-                    }
-                    Layer::Fence => {
-                        self.fence_list(ui, list_height);
-                        if s.vehicle.connected() {
-                            egui::CollapsingHeader::new("Fence settings on the vehicle")
-                                .show(ui, |ui| self.param_table(ui, s, "fence_params", super::setup::FENCE));
-                        }
-                        (Kind::MAV_MISSION_TYPE_FENCE, &mut self.fence, &s.vehicle_fence, "fence")
-                    }
-                    Layer::Survey => {
-                        self.survey_panel(ui);
-                        (
-                            Kind::MAV_MISSION_TYPE_MISSION,
-                            &mut self.plan,
-                            &s.vehicle_mission,
-                            "mission",
-                        )
-                    }
-                    Layer::Rally => {
-                        rally_list(ui, &mut self.rally, list_height);
-                        (
-                            Kind::MAV_MISSION_TYPE_RALLY,
-                            &mut self.rally,
-                            &s.vehicle_rally,
-                            "rally points",
-                        )
-                    }
-                };
-                ui.separator();
+                    (Kind::MAV_MISSION_TYPE_FENCE, &mut self.fence, &s.vehicle_fence, "fence")
+                }
+                Layer::Survey => {
+                    self.survey_panel(ui);
+                    (
+                        Kind::MAV_MISSION_TYPE_MISSION,
+                        &mut self.plan,
+                        &s.vehicle_mission,
+                        "mission",
+                    )
+                }
+                Layer::Rally => {
+                    rally_list(ui, &mut self.rally, list_height);
+                    (
+                        Kind::MAV_MISSION_TYPE_RALLY,
+                        &mut self.rally,
+                        &s.vehicle_rally,
+                        "rally points",
+                    )
+                }
+            };
+            ui.separator();
 
-                let idle = s.mission_busy.is_none() && s.vehicle.connected();
-                let mut send = None;
-                ui.columns(2, |cols| {
-                    if cols[0].add_enabled(idle, theme::primary("Upload")).clicked() {
-                        send = Some(VehicleCmd::Upload(kind, items.clone()));
-                    }
-                    if cols[1].add_enabled(idle, egui::Button::new("Download")).clicked() {
-                        send = Some(VehicleCmd::Download(kind));
-                    }
-                    if cols[0].add_enabled(idle, egui::Button::new("Clear vehicle")).clicked() {
-                        send = Some(VehicleCmd::Clear(kind));
-                    }
-                    if cols[1]
-                        .add_enabled(!items.is_empty(), egui::Button::new("Discard plan"))
-                        .clicked()
-                    {
-                        items.clear();
-                    }
-                });
-                let unsynced = items != on_vehicle;
-                if unsynced {
-                    ui.label(
-                        RichText::new(format!(
-                            "⚠ The {what} is different from the {what} on the vehicle. Upload it to use it."
-                        ))
-                        .color(theme::caution())
-                        .size(theme::TYPE_CAPTION),
-                    );
+            let idle = s.mission_busy.is_none() && s.vehicle.connected();
+            let mut send = None;
+            ui.columns(2, |cols| {
+                if cols[0].add_enabled(idle, theme::primary("Upload")).clicked() {
+                    let upload = if kind == Kind::MAV_MISSION_TYPE_MISSION && !s.vehicle.native_splines() {
+                        mission::expand_splines(items, mission::SPLINE_STEP_M)
+                    } else {
+                        items.clone()
+                    };
+                    send = Some(VehicleCmd::Upload(kind, upload));
                 }
-                if let Some(cmd) = send {
-                    self.cmd(cmd);
+                if cols[1].add_enabled(idle, egui::Button::new("Download")).clicked() {
+                    send = Some(VehicleCmd::Download(kind));
                 }
-                if matches!(self.plan_layer, Layer::Mission | Layer::Survey) {
-                    self.action_button(
-                        ui,
-                        Action::StartMission,
-                        idle && !unsynced && !s.vehicle_mission.is_empty(),
-                    );
+                if cols[0].add_enabled(idle, egui::Button::new("Clear vehicle")).clicked() {
+                    send = Some(VehicleCmd::Clear(kind));
                 }
-            },
-        );
+                if cols[1]
+                    .add_enabled(!items.is_empty(), egui::Button::new("Discard plan"))
+                    .clicked()
+                {
+                    items.clear();
+                }
+            });
+            let unsynced = items != on_vehicle;
+            if unsynced {
+                ui.label(
+                    RichText::new(format!(
+                        "⚠ The {what} is different from the {what} on the vehicle. Upload it to use it."
+                    ))
+                    .color(theme::caution())
+                    .size(theme::TYPE_CAPTION),
+                );
+            }
+            if let Some(cmd) = send {
+                self.cmd(cmd);
+            }
+            if matches!(self.plan_layer, Layer::Mission | Layer::Survey) {
+                self.action_button(
+                    ui,
+                    Action::StartMission,
+                    idle && !unsynced && !s.vehicle_mission.is_empty(),
+                );
+            }
+        });
         if open {
             self.open_plan();
         }
         if save {
             self.save_plan(s);
         }
+    }
+
+    fn spline_toggle(&mut self, ui: &mut egui::Ui, s: &VehicleCtx) {
+        let spline = |it: &PlanItem| it.command == MavCmd::MAV_CMD_NAV_SPLINE_WAYPOINT;
+        let mut on = self.plan.iter().any(spline);
+        let any = self
+            .plan
+            .iter()
+            .any(|it| spline(it) || it.command == MavCmd::MAV_CMD_NAV_WAYPOINT);
+        let toggle = ui
+            .add_enabled(any, egui::Checkbox::new(&mut on, "Smooth path"))
+            .on_hover_text("Fly curves through the waypoints, not straight lines with corners");
+        if toggle.changed() {
+            mission::set_splines(&mut self.plan, on);
+        }
+        if !on {
+            return;
+        }
+        let note = if s.vehicle.native_splines() {
+            "The vehicle flies the waypoints as splines.".to_string()
+        } else {
+            let n = mission::expand_splines(&self.plan, mission::SPLINE_STEP_M).len();
+            let who = if s.vehicle.firmware == Firmware::ArduPilot {
+                "This vehicle"
+            } else {
+                "PX4"
+            };
+            format!(
+                "{who} has no spline waypoints. Upload sends the curve as {n} items, one waypoint each {:.0} m.",
+                mission::SPLINE_STEP_M
+            )
+        };
+        ui.label(theme::caption(note));
     }
 
     fn survey_panel(&mut self, ui: &mut egui::Ui) {

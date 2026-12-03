@@ -507,8 +507,135 @@ pub fn survey(area: &[(f64, f64)], s: Survey, alt: f32) -> Vec<PlanItem> {
     items
 }
 
+/// Distance between the points of a sampled spline. PX4 gets one waypoint per step.
+pub const SPLINE_STEP_M: f64 = 10.0;
+
+/// The points of a curve through the positions of `items`: a uniform Catmull-Rom spline on the legs that end
+/// on a spline waypoint, straight lines elsewhere. Each point is (lat, lon, alt, index of the item it ends on).
+/// ponytail: uniform Catmull-Rom can overshoot where leg lengths differ a lot; use centripetal if that matters.
+pub fn smooth_path(items: &[PlanItem], step_m: f64) -> Vec<(f64, f64, f32, usize)> {
+    let at: Vec<usize> = (0..items.len()).filter(|&i| items[i].has_position()).collect();
+    let Some(&first) = at.first() else { return Vec::new() };
+    let (lat0, lon0) = (items[first].lat, items[first].lon);
+    let east_per_deg = METRES_PER_DEG * lat0.to_radians().cos().max(0.01);
+    let local = |i: usize| {
+        (
+            (items[i].lon - lon0) * east_per_deg,
+            (items[i].lat - lat0) * METRES_PER_DEG,
+        )
+    };
+    let mut out = vec![(items[first].lat, items[first].lon, items[first].alt, first)];
+    for k in 1..at.len() {
+        let (a, b) = (at[k - 1], at[k]);
+        let (p1, p2) = (local(a), local(b));
+        let p0 = if k >= 2 { local(at[k - 2]) } else { p1 };
+        let p3 = at.get(k + 1).map_or(p2, |&i| local(i));
+        let spline = items[b].command == MavCmd::MAV_CMD_NAV_SPLINE_WAYPOINT;
+        let length = (p2.0 - p1.0).hypot(p2.1 - p1.1);
+        let n = if spline {
+            (length / step_m - 1e-6).ceil().max(1.0) as usize
+        } else {
+            1
+        };
+        for j in 1..=n {
+            let t = j as f64 / n as f64;
+            let (e, north) = if spline {
+                let c = |x0: f64, x1: f64, x2: f64, x3: f64| {
+                    0.5 * (2.0 * x1
+                        + (x2 - x0) * t
+                        + (2.0 * x0 - 5.0 * x1 + 4.0 * x2 - x3) * t * t
+                        + (3.0 * x1 - x0 - 3.0 * x2 + x3) * t * t * t)
+                };
+                (c(p0.0, p1.0, p2.0, p3.0), c(p0.1, p1.1, p2.1, p3.1))
+            } else {
+                (p2.0, p2.1)
+            };
+            let alt = items[a].alt + (items[b].alt - items[a].alt) * t as f32;
+            out.push((lat0 + north / METRES_PER_DEG, lon0 + e / east_per_deg, alt, b));
+        }
+    }
+    out
+}
+
+/// For autopilots without spline waypoints (PX4): each spline waypoint becomes the waypoints of its sampled leg.
+pub fn expand_splines(items: &[PlanItem], step_m: f64) -> Vec<PlanItem> {
+    let path = smooth_path(items, step_m);
+    let mut out = Vec::new();
+    for (i, item) in items.iter().enumerate() {
+        if item.command != MavCmd::MAV_CMD_NAV_SPLINE_WAYPOINT || !item.has_position() {
+            out.push(item.clone());
+            continue;
+        }
+        let leg: Vec<_> = path.iter().filter(|p| p.3 == i).collect();
+        for (j, &&(lat, lon, alt, _)) in leg.iter().enumerate() {
+            let mut w = item.clone();
+            w.command = MavCmd::MAV_CMD_NAV_WAYPOINT;
+            // The last point keeps the exact position and the hold time of the original item.
+            if j + 1 < leg.len() {
+                (w.lat, w.lon, w.alt, w.params[0]) = (lat, lon, alt, 0.0);
+            }
+            out.push(w);
+        }
+    }
+    out
+}
+
+/// Turns the waypoints of a mission into spline waypoints, or back.
+pub fn set_splines(items: &mut [PlanItem], on: bool) {
+    let (from, to) = if on {
+        (MavCmd::MAV_CMD_NAV_WAYPOINT, MavCmd::MAV_CMD_NAV_SPLINE_WAYPOINT)
+    } else {
+        (MavCmd::MAV_CMD_NAV_SPLINE_WAYPOINT, MavCmd::MAV_CMD_NAV_WAYPOINT)
+    };
+    for it in items.iter_mut().filter(|it| it.command == from) {
+        it.command = to;
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn splines_pass_through_the_waypoints_and_expand_for_px4() {
+        let (lat, lon) = (47.0f64, 8.0f64);
+        let dlat = 100.0 / METRES_PER_DEG;
+        let dlon = dlat / lat.to_radians().cos();
+        let mut items = vec![
+            PlanItem::new(MavCmd::MAV_CMD_NAV_TAKEOFF, lat, lon, 20.0),
+            PlanItem::new(MavCmd::MAV_CMD_NAV_WAYPOINT, lat + dlat, lon, 20.0),
+            PlanItem::new(MavCmd::MAV_CMD_NAV_WAYPOINT, lat + dlat, lon + dlon, 40.0),
+            PlanItem::new(MavCmd::MAV_CMD_NAV_RETURN_TO_LAUNCH, 0.0, 0.0, 0.0),
+        ];
+        set_splines(&mut items, true);
+        assert_eq!(items[0].command, MavCmd::MAV_CMD_NAV_TAKEOFF);
+        assert_eq!(items[2].command, MavCmd::MAV_CMD_NAV_SPLINE_WAYPOINT);
+
+        let path = smooth_path(&items, 10.0);
+        // Two legs of 100 m in 10 m steps, plus the start.
+        assert_eq!(path.len(), 21);
+        for i in [1, 2] {
+            let end = path.iter().rfind(|p| p.3 == i).unwrap();
+            assert!((end.0 - items[i].lat).abs() < 1e-9 && (end.1 - items[i].lon).abs() < 1e-9);
+        }
+        // The corner is cut: the middle of the second leg is inside the right angle.
+        let mid = path[15];
+        assert!(mid.0 > lat + dlat, "the curve bends before the corner");
+
+        let px4 = expand_splines(&items, 10.0);
+        assert_eq!(px4.len(), 1 + 10 + 10 + 1);
+        assert!(px4.iter().all(|it| it.command != MavCmd::MAV_CMD_NAV_SPLINE_WAYPOINT));
+        assert_eq!(
+            px4[20],
+            PlanItem {
+                command: MavCmd::MAV_CMD_NAV_WAYPOINT,
+                ..items[2].clone()
+            }
+        );
+        assert_eq!(px4.last(), items.last());
+
+        set_splines(&mut items, false);
+        assert_eq!(items[1].command, MavCmd::MAV_CMD_NAV_WAYPOINT);
+    }
+
     use super::*;
 
     #[test]

@@ -4,6 +4,22 @@ All important changes to OxideGroundControl are in this file. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version numbers follow
 [Semantic Versioning](https://semver.org/). The text follows ASD-STE100 (Simplified Technical English).
 
+## [Unreleased]
+
+### Added
+
+- **Plan:** "Smooth path" turns the waypoints of the mission into spline waypoints. The map shows the curve.
+  ArduCopter and ArduSub fly spline waypoints themselves. For PX4, ArduPlane and Rover, the upload sends the
+  curve as waypoints 10 m apart.
+
+### Changed
+
+- **Plan:** The plan panel is on the left, below the Plan button.
+
+### Fixed
+
+- **Plan:** A drag on a waypoint, a fence vertex or a rally point moves it. Before, the map moved.
+
 ## [0.1.2] - 2026-12-03
 
 ### Added

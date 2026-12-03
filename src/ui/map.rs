@@ -145,7 +145,12 @@ impl MapView {
         Map::new(Some(tiles), &mut self.memory, lat_lon(lat, lon))
             .double_click_to_zoom(!editable)
             .zoom_with_ctrl(false)
-            .panning(dragging.is_none())
+            // A held marker must not pan the map as well.
+            .drag_pan_buttons(if dragging.is_some() {
+                egui::DragPanButtons::empty()
+            } else {
+                egui::DragPanButtons::PRIMARY
+            })
             .show(ui, |ui, response, projector, _| {
                 let rect = response.rect;
                 let sw = projector.unproject(rect.left_bottom().to_vec2());
@@ -340,7 +345,10 @@ fn draw_mission(painter: &egui::Painter, projector: &Projector, mission: &[PlanI
         .map(|(i, it)| (i, to_screen(projector, (it.lat, it.lon))))
         .collect();
     if points.len() > 1 {
-        let line: Vec<Pos2> = points.iter().map(|(_, p)| *p).collect();
+        let line: Vec<Pos2> = mission::smooth_path(mission, mission::SPLINE_STEP_M / 2.0)
+            .into_iter()
+            .map(|(lat, lon, _, _)| to_screen(projector, (lat, lon)))
+            .collect();
         // A dark edge keeps the rust route readable over bright imagery.
         painter.add(Shape::line(
             line.clone(),

@@ -254,6 +254,24 @@ impl Vehicle {
         }
     }
 
+    /// ArduCopter and ArduSub fly MAV_CMD_NAV_SPLINE_WAYPOINT. PX4, ArduPlane and Rover do not.
+    pub fn native_splines(&self) -> bool {
+        use apm::MavType::*;
+        self.firmware == Firmware::ArduPilot
+            && matches!(
+                self.mav_type,
+                MAV_TYPE_QUADROTOR
+                    | MAV_TYPE_HEXAROTOR
+                    | MAV_TYPE_OCTOROTOR
+                    | MAV_TYPE_TRICOPTER
+                    | MAV_TYPE_COAXIAL
+                    | MAV_TYPE_HELICOPTER
+                    | MAV_TYPE_DECAROTOR
+                    | MAV_TYPE_DODECAROTOR
+                    | MAV_TYPE_SUBMARINE
+            )
+    }
+
     pub fn gps_name(&self) -> &'static str {
         use apm::GpsFixType::*;
         match self.gps_fix {

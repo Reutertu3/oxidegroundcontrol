@@ -31,6 +31,9 @@ pub struct Layers<'a> {
     pub mission: &'a mut [PlanItem],
     pub fence: &'a mut [PlanItem],
     pub rally: &'a mut [PlanItem],
+    /// The survey area, as fence polygon vertices, and the lines that the survey will fly.
+    pub survey: &'a mut [PlanItem],
+    pub survey_lines: &'a [PlanItem],
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -38,6 +41,7 @@ pub enum Layer {
     Mission,
     Fence,
     Rally,
+    Survey,
 }
 
 pub struct VehicleMarker<'a> {
@@ -144,11 +148,18 @@ impl MapView {
                 let ne = projector.unproject(rect.right_top().to_vec2());
                 *visible = Some(((sw.y(), sw.x()), (ne.y(), ne.x())));
 
-                let Layers { mission, fence, rally } = layers;
+                let Layers {
+                    mission,
+                    fence,
+                    rally,
+                    survey,
+                    survey_lines,
+                } = layers;
                 {
                     let edited: &mut [PlanItem] = match edit {
                         Some(Layer::Fence) => &mut *fence,
                         Some(Layer::Rally) => &mut *rally,
+                        Some(Layer::Survey) => &mut *survey,
                         _ => &mut *mission,
                     };
                     if let (Some(i), Some(p)) = (dragging, pointer) {
@@ -178,7 +189,15 @@ impl MapView {
                     fence,
                     edit == Some(Layer::Fence),
                     grabbed(Layer::Fence),
+                    false,
                 );
+                draw_fence(painter, projector, survey, true, grabbed(Layer::Survey), true);
+                let lines: Vec<Pos2> = survey_lines
+                    .iter()
+                    .filter(|it| it.has_position())
+                    .map(|it| to_screen(projector, (it.lat, it.lon)))
+                    .collect();
+                painter.add(Shape::line(lines, Stroke::new(1.5, theme::DARK.command)));
                 draw_mission(painter, projector, mission, grabbed(Layer::Mission));
                 draw_rally(painter, projector, rally, grabbed(Layer::Rally));
                 for v in vehicles {
@@ -350,9 +369,12 @@ fn draw_fence(
     items: &[PlanItem],
     editing: bool,
     dragging: Option<usize>,
+    survey_area: bool,
 ) {
     let color = |inclusion| {
-        if inclusion {
+        if survey_area {
+            theme::DARK.text
+        } else if inclusion {
             theme::DARK.engaged
         } else {
             theme::DARK.warning

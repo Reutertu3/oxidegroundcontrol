@@ -8,6 +8,9 @@ All important changes to OxideGroundControl are in this file. The format follows
 
 ### Added
 
+- **Plan:** Survey tab. Drag the corners of an area on the map, set the line spacing, the line direction, the
+  altitude and the photo distance, and add the survey lines to the mission. The survey and corridor items of a
+  QGroundControl `.plan` file now load as their waypoints.
 - **Fly:** Camera discovery. The Camera panel shows the camera name, the recording time, the photo count, the
   free storage and the actual gimbal angles. Photo and video commands go to the component of the camera.
 - **Setup:** The Tuning tab shows a live graph of the target and measured roll, pitch and yaw rates for the

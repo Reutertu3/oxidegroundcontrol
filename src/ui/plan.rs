@@ -47,7 +47,7 @@ impl App {
     pub(super) fn add_plan_item(&mut self, lat: f64, lon: f64, s: &VehicleCtx) {
         match self.plan_layer {
             Layer::Mission => {}
-            Layer::Fence => return,
+            Layer::Fence | Layer::Survey => return,
             Layer::Rally => return self.rally.push(mission::rally_point(lat, lon, self.plan_alt)),
         }
         let first_is_takeoff = self.plan.is_empty() && (s.vehicle.is_copter() || s.vehicle.target.is_none());
@@ -172,6 +172,7 @@ impl App {
                         (Layer::Mission, "Mission"),
                         (Layer::Fence, "Geofence"),
                         (Layer::Rally, "Rally points"),
+                        (Layer::Survey, "Survey"),
                     ] {
                         ui.selectable_value(&mut self.plan_layer, layer, name);
                     }
@@ -195,6 +196,15 @@ impl App {
                                 .show(ui, |ui| self.param_table(ui, s, "fence_params", super::setup::FENCE));
                         }
                         (Kind::MAV_MISSION_TYPE_FENCE, &mut self.fence, &s.vehicle_fence, "fence")
+                    }
+                    Layer::Survey => {
+                        self.survey_panel(ui);
+                        (
+                            Kind::MAV_MISSION_TYPE_MISSION,
+                            &mut self.plan,
+                            &s.vehicle_mission,
+                            "mission",
+                        )
                     }
                     Layer::Rally => {
                         rally_list(ui, &mut self.rally, list_height);
@@ -240,7 +250,7 @@ impl App {
                 if let Some(cmd) = send {
                     self.cmd(cmd);
                 }
-                if self.plan_layer == Layer::Mission {
+                if matches!(self.plan_layer, Layer::Mission | Layer::Survey) {
                     self.action_button(
                         ui,
                         Action::StartMission,
@@ -254,6 +264,66 @@ impl App {
         }
         if save {
             self.save_plan(s);
+        }
+    }
+
+    fn survey_panel(&mut self, ui: &mut egui::Ui) {
+        if self.survey_area.is_empty() {
+            ui.label(theme::caption(
+                "Add an area and drag its corners on the map. Then add the survey lines to the mission.",
+            ));
+            if ui.button("Add area").clicked() {
+                let centre = self.map.centre().unwrap_or_default();
+                mission::add_fence_polygon(&mut self.survey_area, true, centre, NEW_POLYGON_HALF);
+            }
+            return;
+        }
+        let all = 0..self.survey_area.len();
+        egui::Grid::new("survey")
+            .num_columns(2)
+            .spacing([theme::SPACE_4, theme::SPACE_2])
+            .show(ui, |ui| {
+                ui.label("Area");
+                ui.horizontal(|ui| {
+                    ui.label(theme::data(format!("{} points", all.len())).color(theme::muted()));
+                    ui.spacing_mut().item_spacing.x = theme::SPACE_1;
+                    if ui.button("+").on_hover_text("Add a point").clicked() {
+                        mission::add_fence_vertex(&mut self.survey_area, all.clone());
+                    } else if ui.button("−").on_hover_text("Remove the last point").clicked() {
+                        mission::remove_fence_vertex(&mut self.survey_area, all.clone(), all.end - 1);
+                    } else if ui.button("✕").on_hover_text("Remove the area").clicked() {
+                        self.survey_area.clear();
+                    }
+                });
+                ui.end_row();
+                ui.label("Line spacing");
+                ui.add(units::distance_field(&mut self.survey.spacing_m).range(1.0..=1000.0));
+                ui.end_row();
+                ui.label("Line direction");
+                ui.add(
+                    egui::DragValue::new(&mut self.survey.angle_deg)
+                        .range(0.0..=179.0)
+                        .suffix("°"),
+                );
+                ui.end_row();
+                ui.label("Altitude");
+                ui.add(units::distance_field(&mut self.plan_alt).range(1.0..=1000.0));
+                ui.end_row();
+                ui.label("Photo every");
+                ui.add(units::distance_field(&mut self.survey.trigger_m).range(0.0..=1000.0))
+                    .on_hover_text("0: the camera is not triggered");
+                ui.end_row();
+            });
+        let area: Vec<(f64, f64)> = self.survey_area.iter().map(|it| (it.lat, it.lon)).collect();
+        let lines = mission::survey(&area, self.survey, self.plan_alt);
+        let waypoints = lines.iter().filter(|it| it.has_position()).count();
+        ui.label(theme::caption(format!("{} lines", waypoints / 2)));
+        if ui
+            .add_enabled(waypoints > 0, theme::primary("Add to mission"))
+            .clicked()
+        {
+            self.plan.extend(lines);
+            self.plan_layer = Layer::Mission;
         }
     }
 

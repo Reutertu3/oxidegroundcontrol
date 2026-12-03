@@ -421,9 +421,133 @@ pub fn rally_point(lat: f64, lon: f64, alt: f32) -> PlanItem {
     PlanItem::new(MavCmd::MAV_CMD_NAV_RALLY_POINT, lat, lon, alt)
 }
 
+/// Metres per degree of latitude.
+const METRES_PER_DEG: f64 = 111_320.0;
+
+/// Survey settings: line spacing, line direction (degrees from north), camera trigger distance (0 = no trigger).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Survey {
+    pub spacing_m: f32,
+    pub angle_deg: f32,
+    pub trigger_m: f32,
+}
+
+impl Default for Survey {
+    fn default() -> Self {
+        Self {
+            spacing_m: 30.0,
+            angle_deg: 0.0,
+            trigger_m: 0.0,
+        }
+    }
+}
+
+/// Parallel lines over the area, flown in alternate directions.
+/// ponytail: one segment per line, from the first to the last edge crossing. A concave area is also flown over
+/// its gaps; split it into convex areas when that matters.
+pub fn survey(area: &[(f64, f64)], s: Survey, alt: f32) -> Vec<PlanItem> {
+    if area.len() < 3 || s.spacing_m < 1.0 {
+        return Vec::new();
+    }
+    let n = area.len() as f64;
+    let lat0 = area.iter().map(|p| p.0).sum::<f64>() / n;
+    let lon0 = area.iter().map(|p| p.1).sum::<f64>() / n;
+    let east_per_deg = METRES_PER_DEG * lat0.to_radians().cos().max(0.01);
+    let theta = (s.angle_deg as f64).to_radians();
+    let (along, across) = ((theta.sin(), theta.cos()), (theta.cos(), -theta.sin()));
+    // (across, along) in metres for each vertex.
+    let local: Vec<(f64, f64)> = area
+        .iter()
+        .map(|&(lat, lon)| {
+            let (e, n) = ((lon - lon0) * east_per_deg, (lat - lat0) * METRES_PER_DEG);
+            (e * across.0 + n * across.1, e * along.0 + n * along.1)
+        })
+        .collect();
+    let (lo, hi) = local
+        .iter()
+        .fold((f64::MAX, f64::MIN), |(lo, hi), p| (lo.min(p.0), hi.max(p.0)));
+    let spacing = s.spacing_m as f64;
+    let to_item = |u: f64, w: f64| {
+        let (e, n) = (u * across.0 + w * along.0, u * across.1 + w * along.1);
+        PlanItem::new(
+            MavCmd::MAV_CMD_NAV_WAYPOINT,
+            lat0 + n / METRES_PER_DEG,
+            lon0 + e / east_per_deg,
+            alt,
+        )
+    };
+    let mut items = Vec::new();
+    let mut u = lo + spacing / 2.0;
+    while u <= hi && items.len() < 2000 {
+        let crossings = (0..local.len()).filter_map(|i| {
+            let (a, b) = (local[i], local[(i + 1) % local.len()]);
+            ((a.0 - u) * (b.0 - u) <= 0.0 && a.0 != b.0).then(|| a.1 + (u - a.0) / (b.0 - a.0) * (b.1 - a.1))
+        });
+        let (start, end) = crossings.fold((f64::MAX, f64::MIN), |(lo, hi), w| (lo.min(w), hi.max(w)));
+        if start <= end {
+            let (first, second) = if (items.len() / 2) % 2 == 0 {
+                (start, end)
+            } else {
+                (end, start)
+            };
+            items.push(to_item(u, first));
+            items.push(to_item(u, second));
+        }
+        u += spacing;
+    }
+    if s.trigger_m > 0.0 && !items.is_empty() {
+        let trigger = |distance: f32| PlanItem {
+            frame: MavFrame::MAV_FRAME_MISSION,
+            params: [distance, 0.0, 1.0, 0.0],
+            ..PlanItem::new(MavCmd::MAV_CMD_DO_SET_CAM_TRIGG_DIST, 0.0, 0.0, 0.0)
+        };
+        items.insert(1, trigger(s.trigger_m));
+        items.push(trigger(0.0));
+    }
+    items
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn survey_flies_parallel_lines_in_alternate_directions() {
+        // A square of about 200 m at 47 N.
+        let (lat, lon) = (47.0f64, 8.0f64);
+        let dlat = 100.0 / METRES_PER_DEG;
+        let dlon = dlat / lat.to_radians().cos();
+        let area = [
+            (lat - dlat, lon - dlon),
+            (lat + dlat, lon - dlon),
+            (lat + dlat, lon + dlon),
+            (lat - dlat, lon + dlon),
+        ];
+        let s = Survey {
+            spacing_m: 50.0,
+            angle_deg: 0.0,
+            trigger_m: 0.0,
+        };
+        let items = survey(&area, s, 40.0);
+        assert_eq!(items.len(), 8, "four lines of two waypoints");
+        assert!((items[0].lat - (lat - dlat)).abs() < 1e-7 && (items[1].lat - (lat + dlat)).abs() < 1e-7);
+        assert!(items[2].lat > items[3].lat, "the second line flies back south");
+        let east = |it: &PlanItem| (it.lon - lon) * METRES_PER_DEG * lat.to_radians().cos();
+        assert!((east(&items[0]) + 75.0).abs() < 0.01 && (east(&items[2]) + 25.0).abs() < 0.01);
+
+        let with_trigger = survey(&area, Survey { trigger_m: 20.0, ..s }, 40.0);
+        assert_eq!(with_trigger.len(), 10);
+        assert_eq!(with_trigger[1].command, MavCmd::MAV_CMD_DO_SET_CAM_TRIGG_DIST);
+        assert_eq!((with_trigger[1].params[0], with_trigger[9].params[0]), (20.0, 0.0));
+
+        let east_west = survey(&area, Survey { angle_deg: 90.0, ..s }, 40.0);
+        assert_eq!(east_west.len(), 8);
+        assert!(
+            (east_west[0].lat - east_west[1].lat).abs() < 1e-9,
+            "lines run east-west"
+        );
+        assert!(survey(&area[..2], s, 40.0).is_empty());
+    }
 
     const T: Target = Target {
         system: 1,

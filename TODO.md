@@ -150,7 +150,9 @@ against a simulated u-blox receiver on a pseudo-terminal only.
 ### 2.1 Missing functions
 
 - SiK radio firmware. At this time, only flight controllers with the PX4 bootloader can be flashed.
-- Survey and corridor mission items. The software ignores these items when it opens a `.plan` file.
+- Corridor and structure scans in the Plan view. A `.plan` file keeps a survey or a corridor scan of
+  QGroundControl only as its waypoints, and a survey made here is not kept as an editable area. Concave survey
+  areas are flown across their gaps.
 - Camera settings from the camera definition file (exposure, zoom, storage format), and more than one camera.
 - PX4 actuator output assignment (the Actuators page of QGroundControl).
 - RTK base station: other receivers than u-blox (Septentrio, Trimble, Quectel).

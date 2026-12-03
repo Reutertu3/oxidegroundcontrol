@@ -24,7 +24,7 @@ use crate::comms::LinkKind;
 use crate::firmware::{Flash, Image};
 use crate::joystick::ButtonAction;
 use crate::manager::{Command, Manager, Shared, VehicleCmd, VehicleCtx};
-use crate::mission::PlanItem;
+use crate::mission::{self, PlanItem};
 use crate::ntrip::{self, Ntrip};
 use crate::releases::{Channel, Stack};
 use crate::rtk_base::{self, Base};
@@ -142,6 +142,9 @@ pub struct App {
     fence: Vec<PlanItem>,
     rally: Vec<PlanItem>,
     plan_layer: map::Layer,
+    /// Vertices of the survey area, in the form of an inclusion fence polygon.
+    survey_area: Vec<PlanItem>,
+    survey: mission::Survey,
     /// (vehicle, mission revision) the plan was last synced from.
     plan_rev: (Option<u8>, u64),
     plan_alt: f32,
@@ -219,6 +222,8 @@ impl App {
             fence: Vec::new(),
             rally: Vec::new(),
             plan_layer: map::Layer::Mission,
+            survey_area: Vec::new(),
+            survey: mission::Survey::default(),
             plan_rev: (None, 0),
             plan_alt: settings.plan_alt,
             takeoff_alt: settings.takeoff_alt,
@@ -489,15 +494,30 @@ impl eframe::App for App {
             vc.vehicle_fence.clone(),
             vc.vehicle_rally.clone(),
         ];
+        let surveying = editing && self.plan_layer == map::Layer::Survey;
+        let survey_lines = if surveying {
+            let area: Vec<(f64, f64)> = self.survey_area.iter().map(|it| (it.lat, it.lon)).collect();
+            mission::survey(&area, self.survey, self.plan_alt)
+        } else {
+            Vec::new()
+        };
         let layers = if editing {
             map::Layers {
                 mission: &mut self.plan,
                 fence: &mut self.fence,
                 rally: &mut self.rally,
+                survey: if surveying { &mut self.survey_area } else { &mut [] },
+                survey_lines: &survey_lines,
             }
         } else {
             let [mission, fence, rally] = &mut fly;
-            map::Layers { mission, fence, rally }
+            map::Layers {
+                mission,
+                fence,
+                rally,
+                survey: &mut [],
+                survey_lines: &[],
+            }
         };
         let edit = editing.then_some(self.plan_layer);
         if let Some((lat, lon)) = self.map.show(ui, &markers, &s.traffic, layers, edit) {

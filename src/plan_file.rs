@@ -157,7 +157,14 @@ fn from_plan_json(v: &Value) -> Result<Loaded, String> {
         rally: rally_from_json(&v["rallyPoints"]),
         skipped: 0,
     };
-    for item in items {
+    // Survey and corridor scans keep their generated waypoints in "Items". They load as these simple items.
+    let simple = items
+        .iter()
+        .flat_map(|item| match item["TransectStyleComplexItem"]["Items"].as_array() {
+            Some(generated) if item["type"] == "ComplexItem" => generated.iter().collect(),
+            _ => vec![item],
+        });
+    for item in simple {
         if item["type"] != "SimpleItem" {
             out.skipped += 1;
             continue;
@@ -328,6 +335,20 @@ mod tests {
         assert_eq!(loaded.len(), 1);
         assert_eq!((loaded[0].lat, loaded[0].alt), (47.4, 40.0));
         assert_eq!(loaded[0].frame, MavFrame::MAV_FRAME_GLOBAL);
+    }
+
+    #[test]
+    fn reads_the_generated_items_of_a_survey() {
+        let json = r#"{"fileType": "Plan", "mission": {"items": [
+            {"type": "SimpleItem", "command": 22, "frame": 3, "params": [0, 0, 0, null, 47.0, 8.0, 50]},
+            {"type": "ComplexItem", "complexItemType": "survey", "TransectStyleComplexItem": {"Items": [
+                {"type": "SimpleItem", "command": 16, "frame": 3, "params": [0, 0, 0, null, 47.1, 8.1, 50]},
+                {"type": "SimpleItem", "command": 206, "frame": 2, "params": [25, 0, 1, 0, 0, 0, 0]}
+            ]}}
+        ]}}"#;
+        let loaded = from_plan_json(&serde_json::from_str(json).unwrap()).unwrap();
+        assert_eq!((loaded.items.len(), loaded.skipped), (3, 0));
+        assert_eq!(loaded.items[2].command, MavCmd::MAV_CMD_DO_SET_CAM_TRIGG_DIST);
     }
 
     #[test]

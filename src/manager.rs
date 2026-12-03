@@ -14,7 +14,7 @@ use crate::calibration::{Calibration, Sensor};
 use crate::comms::{self, LinkHandle, LinkInfo, LinkKind, PortInfo};
 use crate::joystick::{Joystick, Sticks};
 use crate::logs::Logs;
-use crate::mission::{Outcome, PlanItem, Transfer};
+use crate::mission::{Kind, Outcome, PlanItem, Transfer};
 use crate::params::ParamStore;
 use crate::vehicle::{Firmware, Target, Vehicle};
 
@@ -39,9 +39,9 @@ pub enum VehicleCmd {
     StartMission,
     RequestParams,
     SetParam(String, f64),
-    UploadMission(Vec<PlanItem>),
-    DownloadMission,
-    ClearMission,
+    Upload(Kind, Vec<PlanItem>),
+    Download(Kind),
+    Clear(Kind),
     Calibrate(Sensor),
     CalibrationNext,
     CancelCalibration,
@@ -79,8 +79,12 @@ pub struct VehicleCtx {
     pub mission_busy: Option<&'static str>,
     /// The mission the vehicle holds, as last uploaded or downloaded.
     pub vehicle_mission: Vec<PlanItem>,
-    /// Bumped whenever `vehicle_mission` is replaced.
+    /// Bumped whenever `vehicle_mission`, `vehicle_fence` or `vehicle_rally` is replaced.
     pub mission_rev: u64,
+    pub vehicle_fence: Vec<PlanItem>,
+    pub vehicle_rally: Vec<PlanItem>,
+    /// Lists to download when the current transfer ends, last first.
+    queued: Vec<Kind>,
     pub calibration: Option<Calibration>,
     pub logs: Logs,
     transfer: Option<Transfer>,
@@ -100,21 +104,41 @@ impl VehicleCtx {
         Some(first)
     }
 
-    fn finish_transfer(&mut self, outcome: Outcome) {
-        self.transfer = None;
+    /// Returns the first message of the next queued download.
+    fn finish_transfer(&mut self, outcome: Outcome, now: Instant) -> Option<MavMessage> {
+        let kind = self
+            .transfer
+            .take()
+            .map_or(Kind::MAV_MISSION_TYPE_MISSION, |t| t.kind());
         self.mission_busy = None;
-        let (items, note) = match outcome {
-            Outcome::Uploaded(items) => (items, "Mission uploaded"),
-            Outcome::Downloaded(items) => (items, "Mission downloaded"),
-            Outcome::Cleared => (Vec::new(), "Mission cleared"),
+        let name = match kind {
+            Kind::MAV_MISSION_TYPE_FENCE => "Fence",
+            Kind::MAV_MISSION_TYPE_RALLY => "Rally points",
+            _ => "Mission",
+        };
+        let stored = match outcome {
+            Outcome::Uploaded(items) => Some((items, "uploaded")),
+            Outcome::Downloaded(items) => Some((items, "downloaded")),
+            Outcome::Cleared => Some((Vec::new(), "cleared")),
             Outcome::Failed(why) => {
                 self.vehicle.log(MavSeverity::MAV_SEVERITY_ERROR, why);
-                return;
+                None
             }
         };
-        self.vehicle.log(MavSeverity::MAV_SEVERITY_INFO, note);
-        self.vehicle_mission = items;
-        self.mission_rev += 1;
+        if let Some((items, verb)) = stored {
+            self.vehicle
+                .log(MavSeverity::MAV_SEVERITY_INFO, format!("{name} {verb}"));
+            *match kind {
+                Kind::MAV_MISSION_TYPE_FENCE => &mut self.vehicle_fence,
+                Kind::MAV_MISSION_TYPE_RALLY => &mut self.vehicle_rally,
+                _ => &mut self.vehicle_mission,
+            } = items;
+            self.mission_rev += 1;
+        }
+        let next = self.queued.pop()?;
+        let target = self.vehicle.target?;
+        let ardupilot = self.vehicle.firmware == Firmware::ArduPilot;
+        self.start_transfer(Transfer::download(next, target, ardupilot, now))
     }
 }
 
@@ -388,7 +412,7 @@ impl Worker {
                         let (reply, outcome) = t.handle(msg, now);
                         out.extend(reply);
                         if let Some(o) = outcome {
-                            v.finish_transfer(o);
+                            out.extend(v.finish_transfer(o, now));
                         }
                     }
                 }
@@ -566,7 +590,7 @@ impl Worker {
                     let (resend, outcome) = t.tick(now);
                     out.extend(resend);
                     if let Some(o) = outcome {
-                        v.finish_transfer(o);
+                        out.extend(v.finish_transfer(o, now));
                     }
                 }
             }
@@ -621,7 +645,13 @@ fn on_new_vehicle(v: &mut VehicleCtx, target: Target, now: Instant) -> Vec<MavMe
         }));
     }
     out.push(v.params.request_all(target, now));
-    out.extend(v.start_transfer(Transfer::download(target, ardupilot, now)));
+    v.queued = vec![Kind::MAV_MISSION_TYPE_RALLY, Kind::MAV_MISSION_TYPE_FENCE];
+    out.extend(v.start_transfer(Transfer::download(
+        Kind::MAV_MISSION_TYPE_MISSION,
+        target,
+        ardupilot,
+        now,
+    )));
     out
 }
 
@@ -665,11 +695,11 @@ fn vehicle_command(v: &mut VehicleCtx, cmd: VehicleCmd, now: Instant) -> Vec<Mav
         VehicleCmd::StartMission => out.push(command(target, MavCmd::MAV_CMD_MISSION_START, zero)),
         VehicleCmd::RequestParams => out.push(v.params.request_all(target, now)),
         VehicleCmd::SetParam(name, value) => out.extend(v.params.set(target, &name, value, now)),
-        VehicleCmd::UploadMission(items) => {
-            out.extend(v.start_transfer(Transfer::upload(items, target, ardupilot, now)))
+        VehicleCmd::Upload(kind, items) => {
+            out.extend(v.start_transfer(Transfer::upload(items, kind, target, ardupilot, now)))
         }
-        VehicleCmd::DownloadMission => out.extend(v.start_transfer(Transfer::download(target, ardupilot, now))),
-        VehicleCmd::ClearMission => out.extend(v.start_transfer(Transfer::clear(target, now))),
+        VehicleCmd::Download(kind) => out.extend(v.start_transfer(Transfer::download(kind, target, ardupilot, now))),
+        VehicleCmd::Clear(kind) => out.extend(v.start_transfer(Transfer::clear(kind, target, now))),
         VehicleCmd::Calibrate(sensor) => {
             let (cal, msg) = Calibration::start(sensor, target, firmware);
             v.calibration = Some(cal);

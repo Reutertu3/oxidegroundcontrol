@@ -21,6 +21,10 @@ All important changes to OxideGroundControl are in this file. The format follows
   point down). The panel is hidden until you open it.
 - **Setup:** Current sensor calibration in the Power page. It corrects the amps-per-volt parameter from a
   measurement, the same as the voltage calibration.
+- **Plan:** Geofence and rally point editors. Add inclusion and exclusion polygons and circles, drag their points on
+  the map, and click the map to add rally points. Upload, download and clear each list on its own (MAVLink mission
+  protocol with the fence and rally mission types). The Fly view shows the fence and the rally points of the
+  vehicle. `.plan` files keep the fence and the rally points in the QGroundControl format.
 - **Simulation:** `sim_vehicle --count N` simulates N vehicles (PX4 and ArduPilot in turn) to test vehicle
   switching. Each simulated vehicle answers only the messages for its system ID.
 

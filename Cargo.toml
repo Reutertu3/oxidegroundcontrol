@@ -13,7 +13,7 @@ gstreamer = { version = "0.25.4", optional = true }
 gstreamer-app = { version = "0.25.2", optional = true }
 gstreamer-video = { version = "0.25.4", optional = true }
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
-mavlink = "0.21.0"
+mavlink = { version = "0.21.0", features = ["mav2-message-extensions"] }
 num-traits = "0.2.19"
 openh264 = { version = "0.9.10", optional = true }
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls"] }

@@ -124,6 +124,9 @@ pub struct App {
     video_collapsed: bool,
     messages_collapsed: bool,
     plan: Vec<PlanItem>,
+    fence: Vec<PlanItem>,
+    rally: Vec<PlanItem>,
+    plan_layer: map::Layer,
     /// (vehicle, mission revision) the plan was last synced from.
     plan_rev: (Option<u8>, u64),
     plan_alt: f32,
@@ -189,6 +192,9 @@ impl App {
             video_collapsed: settings.video_collapsed,
             messages_collapsed: settings.messages_collapsed,
             plan: Vec::new(),
+            fence: Vec::new(),
+            rally: Vec::new(),
+            plan_layer: map::Layer::Mission,
             plan_rev: (None, 0),
             plan_alt: settings.plan_alt,
             takeoff_alt: settings.takeoff_alt,
@@ -406,6 +412,8 @@ impl eframe::App for App {
 
         if (self.active, vc.mission_rev) != self.plan_rev {
             self.plan = vc.vehicle_mission.clone();
+            self.fence = vc.vehicle_fence.clone();
+            self.rally = vc.vehicle_rally.clone();
             self.plan_rev = (self.active, vc.mission_rev);
         }
         if self.confirm.is_some_and(|(_, t)| t.elapsed() >= CONFIRM_WINDOW) {
@@ -425,9 +433,23 @@ impl eframe::App for App {
             })
             .collect();
         let editing = self.view == View::Plan;
-        let mut fly_mission = vc.vehicle_mission.clone();
-        let mission = if editing { &mut self.plan } else { &mut fly_mission };
-        if let Some((lat, lon)) = self.map.show(ui, &markers, &s.traffic, mission, editing) {
+        let mut fly = [
+            vc.vehicle_mission.clone(),
+            vc.vehicle_fence.clone(),
+            vc.vehicle_rally.clone(),
+        ];
+        let layers = if editing {
+            map::Layers {
+                mission: &mut self.plan,
+                fence: &mut self.fence,
+                rally: &mut self.rally,
+            }
+        } else {
+            let [mission, fence, rally] = &mut fly;
+            map::Layers { mission, fence, rally }
+        };
+        let edit = editing.then_some(self.plan_layer);
+        if let Some((lat, lon)) = self.map.show(ui, &markers, &s.traffic, layers, edit) {
             self.add_plan_item(lat, lon, vc);
         }
         if matches!(self.view, View::Params | View::Setup | View::Settings) {

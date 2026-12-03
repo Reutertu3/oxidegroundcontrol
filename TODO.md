@@ -85,6 +85,10 @@ WARNING: Remove all propellers before the motor test.
    amps-per-volt parameter. Make sure that the reported current then agrees with the meter.
 7. Fly view, Camera panel: take a photo, record a video and aim the gimbal on PX4 and on ArduPilot (4.3 or newer).
    Make sure that the camera and the gimbal obey.
+8. Plan view, Geofence and Rally points: upload a fence with an inclusion polygon, an exclusion circle and two
+   rally points to PX4 and to ArduPilot (4.0 or newer). Download them again and make sure that they did not
+   change. Enable the fence and make sure that the vehicle obeys it. Open the saved `.plan` file in
+   QGroundControl and make sure that the fence and the rally points show.
 
 ### 1.7 Video and maps
 
@@ -127,7 +131,8 @@ The client was tested against a local test caster and the simulated vehicle only
 
 - Download the firmware from the PX4 and ArduPilot release servers. At this time, the user must select a local file.
 - Survey and corridor mission items. The software ignores these items when it opens a `.plan` file.
-- Geofence and rally point editor.
+- Geofence settings (FENCE_ENABLE, FENCE_ACTION, GF_ACTION) in the Geofence tab. At this time, set them in
+  Parameters or in Setup, Safety.
 - Camera discovery (CAMERA_INFORMATION), camera settings, and the camera and gimbal state. At this time, the Fly
   view sends photo, video and gimbal commands to the autopilot only.
 - ESC calibration and PX4 actuator output assignment.

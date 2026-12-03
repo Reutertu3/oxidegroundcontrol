@@ -5,7 +5,7 @@ use walkers::{Map, MapMemory, Projector, Tiles, lat_lon};
 
 use super::{theme, units};
 use crate::manager::Traffic;
-use crate::mission::PlanItem;
+use crate::mission::{self, FenceShape, PlanItem};
 use crate::tiles::{MapTiles, Source};
 use crate::vehicle::Vehicle;
 
@@ -19,11 +19,25 @@ pub struct MapView {
     street: MapTiles,
     pub source: Source,
     zoomed_to_vehicle: bool,
-    /// Screen positions of mission markers in the last frame, for grabbing them.
+    /// Screen positions of the markers of the edited layer in the last frame, for grabbing them.
     markers: Vec<(usize, Pos2)>,
     dragging: Option<usize>,
     /// (south-west, north-east) of the last frame, for offline downloads.
     pub visible: Option<((f64, f64), (f64, f64))>,
+}
+
+/// The mission, the fence and the rally points.
+pub struct Layers<'a> {
+    pub mission: &'a mut [PlanItem],
+    pub fence: &'a mut [PlanItem],
+    pub rally: &'a mut [PlanItem],
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Layer {
+    Mission,
+    Fence,
+    Rally,
 }
 
 pub struct VehicleMarker<'a> {
@@ -60,21 +74,27 @@ impl MapView {
         self.memory.zoom()
     }
 
+    /// The centre of the visible map, where new fence shapes go.
+    pub fn centre(&self) -> Option<(f64, f64)> {
+        self.visible.map(|((s, w), (n, e))| ((s + n) / 2.0, (w + e) / 2.0))
+    }
+
     pub fn refresh_offline(&mut self) {
         self.satellite.refresh();
         self.street.refresh();
     }
 
-    /// Draws the map with overlays. When `editable`, mission markers can be dragged and a click on empty map
+    /// Draws the map with overlays. The markers of the `edit` layer can be dragged, and a click on empty map
     /// returns its (lat, lon).
     pub fn show(
         &mut self,
         ui: &mut egui::Ui,
         vehicles: &[VehicleMarker],
         traffic: &BTreeMap<u32, Traffic>,
-        mission: &mut [PlanItem],
-        editable: bool,
+        layers: Layers,
+        edit: Option<Layer>,
     ) -> Option<(f64, f64)> {
+        let editable = edit.is_some();
         let active = vehicles.iter().find(|v| v.active).map(|v| v.vehicle);
         let position = active.and_then(|v| v.position);
         if position.is_some() && !self.zoomed_to_vehicle {
@@ -124,16 +144,43 @@ impl MapView {
                 let ne = projector.unproject(rect.right_top().to_vec2());
                 *visible = Some(((sw.y(), sw.x()), (ne.y(), ne.x())));
 
-                if let (Some(i), Some(p)) = (dragging, pointer) {
-                    let at = projector.unproject(p.to_vec2());
-                    if let Some(item) = mission.get_mut(i) {
-                        item.lat = at.y();
-                        item.lon = at.x();
+                let Layers { mission, fence, rally } = layers;
+                {
+                    let edited: &mut [PlanItem] = match edit {
+                        Some(Layer::Fence) => &mut *fence,
+                        Some(Layer::Rally) => &mut *rally,
+                        _ => &mut *mission,
+                    };
+                    if let (Some(i), Some(p)) = (dragging, pointer) {
+                        let at = projector.unproject(p.to_vec2());
+                        if let Some(item) = edited.get_mut(i) {
+                            item.lat = at.y();
+                            item.lon = at.x();
+                        }
                     }
+                    *markers = if editable {
+                        edited
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, it)| it.has_position())
+                            .map(|(i, it)| (i, to_screen(projector, (it.lat, it.lon))))
+                            .collect()
+                    } else {
+                        Vec::new()
+                    };
                 }
 
                 let painter = ui.painter();
-                *markers = draw_mission(painter, projector, mission, dragging);
+                let grabbed = |layer| dragging.filter(|_| edit == Some(layer));
+                draw_fence(
+                    painter,
+                    projector,
+                    fence,
+                    edit == Some(Layer::Fence),
+                    grabbed(Layer::Fence),
+                );
+                draw_mission(painter, projector, mission, grabbed(Layer::Mission));
+                draw_rally(painter, projector, rally, grabbed(Layer::Rally));
                 for v in vehicles {
                     draw_trail(painter, projector, v.vehicle, v.active);
                 }
@@ -262,12 +309,7 @@ fn draw_vehicle(painter: &egui::Painter, at: Pos2, vehicle: &Vehicle, active: bo
     }
 }
 
-fn draw_mission(
-    painter: &egui::Painter,
-    projector: &Projector,
-    mission: &[PlanItem],
-    dragging: Option<usize>,
-) -> Vec<(usize, Pos2)> {
+fn draw_mission(painter: &egui::Painter, projector: &Projector, mission: &[PlanItem], dragging: Option<usize>) {
     let points: Vec<(usize, Pos2)> = mission
         .iter()
         .enumerate()
@@ -299,5 +341,84 @@ fn draw_mission(
             theme::DARK.text,
         );
     }
-    points
+}
+
+/// Inclusion shapes are olive, exclusion shapes red. Vertex handles show while the fence is edited.
+fn draw_fence(
+    painter: &egui::Painter,
+    projector: &Projector,
+    items: &[PlanItem],
+    editing: bool,
+    dragging: Option<usize>,
+) {
+    let color = |inclusion| {
+        if inclusion {
+            theme::DARK.engaged
+        } else {
+            theme::DARK.warning
+        }
+    };
+    let pos = |i: usize| to_screen(projector, (items[i].lat, items[i].lon));
+    let handle = |i: usize, color| {
+        if editing {
+            let size = if dragging == Some(i) { 14.0 } else { 10.0 };
+            let r = egui::Rect::from_center_size(pos(i), Vec2::splat(size));
+            painter.rect(
+                r,
+                1,
+                Color32::from_black_alpha(200),
+                Stroke::new(2.0, color),
+                egui::StrokeKind::Inside,
+            );
+        }
+    };
+    for shape in mission::fence_shapes(items) {
+        match shape {
+            FenceShape::Polygon {
+                inclusion,
+                items: range,
+            } => {
+                let ring: Vec<Pos2> = range.clone().map(pos).collect();
+                let c = color(inclusion);
+                painter.add(Shape::closed_line(
+                    ring.clone(),
+                    Stroke::new(4.0, Color32::from_black_alpha(160)),
+                ));
+                painter.add(Shape::closed_line(ring, Stroke::new(2.0, c)));
+                range.for_each(|i| handle(i, c));
+            }
+            FenceShape::Circle { inclusion, item } => {
+                let it = &items[item];
+                let north = to_screen(projector, (it.lat + it.params[0] as f64 / 111_320.0, it.lon));
+                let centre = pos(item);
+                let radius = centre.distance(north);
+                let c = color(inclusion);
+                painter.circle_stroke(centre, radius, Stroke::new(4.0, Color32::from_black_alpha(160)));
+                painter.circle_stroke(centre, radius, Stroke::new(2.0, c));
+                handle(item, c);
+            }
+            FenceShape::ReturnPoint(item) => {
+                label_marker(painter, pos(item), "F", theme::DARK.engaged, dragging == Some(item));
+            }
+        }
+    }
+}
+
+fn draw_rally(painter: &egui::Painter, projector: &Projector, items: &[PlanItem], dragging: Option<usize>) {
+    for (i, it) in items.iter().enumerate() {
+        let p = to_screen(projector, (it.lat, it.lon));
+        label_marker(painter, p, "R", theme::DARK.caution, dragging == Some(i));
+    }
+}
+
+fn label_marker(painter: &egui::Painter, p: Pos2, text: &str, color: Color32, grabbed: bool) {
+    let radius = if grabbed { 14.0 } else { 10.0 };
+    painter.circle(p, radius, Color32::from_black_alpha(200), Stroke::new(2.0, color));
+    painter.text(
+        p,
+        Align2::CENTER_CENTER,
+        text,
+        FontId::proportional(theme::TYPE_CAPTION),
+        color,
+    );
 }

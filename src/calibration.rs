@@ -338,6 +338,7 @@ mod tests {
         c.handle(&MavMessage::COMMAND_ACK(apm::COMMAND_ACK_DATA {
             command: MavCmd::MAV_CMD_PREFLIGHT_CALIBRATION,
             result: MavResult::MAV_RESULT_TEMPORARILY_REJECTED,
+            ..Default::default()
         }));
         assert_eq!(
             c.state,

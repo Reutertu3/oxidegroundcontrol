@@ -26,7 +26,10 @@ struct Sim {
     heading: f32,
     params: Vec<(String, f32, MavParamType)>,
     mission: Vec<apm::MISSION_ITEM_INT_DATA>,
-    mission_upload: Option<u16>,
+    fence: Vec<apm::MISSION_ITEM_INT_DATA>,
+    rally: Vec<apm::MISSION_ITEM_INT_DATA>,
+    /// (list, item count) of the upload in progress.
+    mission_upload: Option<(apm::MavMissionType, u16)>,
     mission_index: Option<usize>,
     /// Calibration messages, sent one per second.
     cal_script: VecDeque<MavMessage>,
@@ -123,6 +126,8 @@ impl Sim {
             heading: 0.0,
             params,
             mission: Vec::new(),
+            fence: Vec::new(),
+            rally: Vec::new(),
             mission_upload: None,
             mission_index: None,
             cal_script: VecDeque::new(),
@@ -199,7 +204,16 @@ impl Sim {
         MavMessage::STATUSTEXT(apm::STATUSTEXT_DATA {
             severity: apm::MavSeverity::MAV_SEVERITY_INFO,
             text: text.into(),
+            ..Default::default()
         })
+    }
+
+    fn list(&mut self, kind: apm::MavMissionType) -> &mut Vec<apm::MISSION_ITEM_INT_DATA> {
+        match kind {
+            apm::MavMissionType::MAV_MISSION_TYPE_FENCE => &mut self.fence,
+            apm::MavMissionType::MAV_MISSION_TYPE_RALLY => &mut self.rally,
+            _ => &mut self.mission,
+        }
     }
 
     fn mission_target(&self, i: usize) -> Option<(f64, f64, f32)> {
@@ -219,7 +233,13 @@ impl Sim {
 
     fn handle(&mut self, msg: MavMessage) -> Vec<MavMessage> {
         let mut out = Vec::new();
-        let ack = |command, result| MavMessage::COMMAND_ACK(apm::COMMAND_ACK_DATA { command, result });
+        let ack = |command, result| {
+            MavMessage::COMMAND_ACK(apm::COMMAND_ACK_DATA {
+                command,
+                result,
+                ..Default::default()
+            })
+        };
         match msg {
             MavMessage::GPS_RTCM_DATA(d) => {
                 let chunk = &d.data[..(d.len as usize).min(180)];
@@ -285,53 +305,40 @@ impl Sim {
                 }
             }
             MavMessage::MISSION_COUNT(c) => {
-                self.mission = Vec::with_capacity(c.count as usize);
-                self.mission_upload = Some(c.count);
-                out.push(MavMessage::MISSION_REQUEST_INT(apm::MISSION_REQUEST_INT_DATA {
-                    seq: 0,
-                    target_system: 255,
-                    target_component: 190,
-                }));
+                *self.list(c.mission_type) = Vec::with_capacity(c.count as usize);
+                self.mission_upload = Some((c.mission_type, c.count));
+                out.push(mission_request(0, c.mission_type));
             }
-            MavMessage::MISSION_ITEM_INT(item) if self.mission_upload.is_some() => {
-                self.mission.push(item);
-                let count = self.mission_upload.unwrap_or(0);
-                if self.mission.len() as u16 == count {
+            MavMessage::MISSION_ITEM_INT(item) if self.mission_upload.is_some_and(|(k, _)| k == item.mission_type) => {
+                let (kind, count) = self.mission_upload.unwrap_or_default();
+                let list = self.list(kind);
+                list.push(item);
+                let seq = list.len() as u16;
+                if seq == count {
                     self.mission_upload = None;
-                    out.push(MavMessage::MISSION_ACK(apm::MISSION_ACK_DATA {
-                        target_system: 255,
-                        target_component: 190,
-                        mavtype: apm::MavMissionResult::MAV_MISSION_ACCEPTED,
-                    }));
-                    out.push(self.text(&format!("Mission received: {count} items")));
+                    out.push(mission_ack(kind));
+                    out.push(self.text(&format!("{kind:?} received: {count} items")));
                 } else {
-                    let seq = self.mission.len() as u16;
-                    out.push(MavMessage::MISSION_REQUEST_INT(apm::MISSION_REQUEST_INT_DATA {
-                        seq,
-                        target_system: 255,
-                        target_component: 190,
-                    }));
+                    out.push(mission_request(seq, kind));
                 }
             }
-            MavMessage::MISSION_REQUEST_LIST(_) => {
+            MavMessage::MISSION_REQUEST_LIST(r) => {
                 out.push(MavMessage::MISSION_COUNT(apm::MISSION_COUNT_DATA {
-                    count: self.mission.len() as u16,
+                    count: self.list(r.mission_type).len() as u16,
                     target_system: 255,
                     target_component: 190,
+                    mission_type: r.mission_type,
+                    ..Default::default()
                 }));
             }
             MavMessage::MISSION_REQUEST_INT(r) => {
-                if let Some(item) = self.mission.get(r.seq as usize) {
+                if let Some(item) = self.list(r.mission_type).get(r.seq as usize) {
                     out.push(MavMessage::MISSION_ITEM_INT(item.clone()));
                 }
             }
-            MavMessage::MISSION_CLEAR_ALL(_) => {
-                self.mission.clear();
-                out.push(MavMessage::MISSION_ACK(apm::MISSION_ACK_DATA {
-                    target_system: 255,
-                    target_component: 190,
-                    mavtype: apm::MavMissionResult::MAV_MISSION_ACCEPTED,
-                }));
+            MavMessage::MISSION_CLEAR_ALL(c) => {
+                self.list(c.mission_type).clear();
+                out.push(mission_ack(c.mission_type));
             }
             MavMessage::COMMAND_LONG(c) => {
                 let result = match c.command {
@@ -634,4 +641,23 @@ fn rtcm_received(frame: &[u8]) {
             if length_ok { "ok" } else { "WRONG" }
         );
     }
+}
+
+fn mission_request(seq: u16, mission_type: apm::MavMissionType) -> MavMessage {
+    MavMessage::MISSION_REQUEST_INT(apm::MISSION_REQUEST_INT_DATA {
+        seq,
+        target_system: 255,
+        target_component: 190,
+        mission_type,
+    })
+}
+
+fn mission_ack(mission_type: apm::MavMissionType) -> MavMessage {
+    MavMessage::MISSION_ACK(apm::MISSION_ACK_DATA {
+        target_system: 255,
+        target_component: 190,
+        mavtype: apm::MavMissionResult::MAV_MISSION_ACCEPTED,
+        mission_type,
+        ..Default::default()
+    })
 }

@@ -23,6 +23,7 @@ impl Sticks {
             r: scale(self.yaw),
             buttons: 0,
             target,
+            ..Default::default()
         })
     }
 }

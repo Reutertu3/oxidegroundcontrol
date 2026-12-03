@@ -1,9 +1,10 @@
 use eframe::egui::{self, Align2, RichText};
 use mavlink::dialects::ardupilotmega::MavCmd;
 
+use super::map::Layer;
 use super::{Action, App, theme};
 use crate::manager::{VehicleCmd, VehicleCtx};
-use crate::mission::PlanItem;
+use crate::mission::{self, FenceShape, Kind, PlanItem};
 use crate::plan_file;
 
 const KINDS: &[(&str, MavCmd)] = &[
@@ -23,6 +24,17 @@ fn kind_name(cmd: MavCmd) -> String {
 }
 
 const PANEL_WIDTH: f32 = 380.0;
+/// Half the side of a new fence polygon, in degrees of latitude (about 110 m).
+const NEW_POLYGON_HALF: f64 = 0.001;
+const NEW_CIRCLE_RADIUS: f32 = 100.0;
+
+enum FenceEdit {
+    Polygon(bool),
+    Circle(bool),
+    AddVertex(std::ops::Range<usize>),
+    RemoveVertex(std::ops::Range<usize>),
+    Remove(std::ops::Range<usize>),
+}
 
 enum Edit {
     Remove(usize),
@@ -33,6 +45,11 @@ enum Edit {
 
 impl App {
     pub(super) fn add_plan_item(&mut self, lat: f64, lon: f64, s: &VehicleCtx) {
+        match self.plan_layer {
+            Layer::Mission => {}
+            Layer::Fence => return,
+            Layer::Rally => return self.rally.push(mission::rally_point(lat, lon, self.plan_alt)),
+        }
         let first_is_takeoff = self.plan.is_empty() && (s.vehicle.is_copter() || s.vehicle.target.is_none());
         let cmd = if first_is_takeoff {
             MavCmd::MAV_CMD_NAV_TAKEOFF
@@ -76,12 +93,18 @@ impl App {
         match plan_file::load(&path) {
             Ok(loaded) => {
                 self.plan = loaded.items;
+                self.fence = loaded.fence;
+                self.rally = loaded.rally;
                 let skipped = if loaded.skipped > 0 {
                     format!(", {} unsupported items skipped (surveys, corridors)", loaded.skipped)
                 } else {
                     String::new()
                 };
-                self.notify(format!("Loaded {} items{skipped}", self.plan.len()));
+                let extra = match (self.fence.len(), self.rally.len()) {
+                    (0, 0) => String::new(),
+                    (f, r) => format!(", {f} fence items, {r} rally points"),
+                };
+                self.notify(format!("Loaded {} items{extra}{skipped}", self.plan.len()));
             }
             Err(e) => self.notify(format!("Could not open mission: {e}")),
         }
@@ -104,7 +127,15 @@ impl App {
             crate::vehicle::Firmware::ArduPilot => 3,
             crate::vehicle::Firmware::Generic => 0,
         };
-        match plan_file::save(&path, &self.plan, home, autopilot, v.mav_type as u8) {
+        match plan_file::save(
+            &path,
+            &self.plan,
+            &self.fence,
+            &self.rally,
+            home,
+            autopilot,
+            v.mav_type as u8,
+        ) {
             Ok(()) => self.notify(format!("Saved {}", path.display())),
             Err(e) => self.notify(format!("Could not save mission: {e}")),
         }
@@ -112,7 +143,6 @@ impl App {
 
     pub(super) fn plan_panel(&mut self, ctx: &egui::Context, s: &VehicleCtx) {
         let max_height = ctx.content_rect().height() - 120.0;
-        let mut edit = None;
         let (mut open, mut save) = (false, false);
         theme::card(
             ctx,
@@ -122,125 +152,99 @@ impl App {
             |ui| {
                 ui.set_width(PANEL_WIDTH);
                 ui.horizontal(|ui| {
-                    theme::title(ui, "Mission");
+                    theme::title(ui, "Plan");
                     if let Some(busy) = s.mission_busy {
                         ui.spinner();
                         ui.label(theme::caption(busy));
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         save = ui
-                            .add_enabled(!self.plan.is_empty(), egui::Button::new("Save…"))
+                            .add_enabled(
+                                !(self.plan.is_empty() && self.fence.is_empty() && self.rally.is_empty()),
+                                egui::Button::new("Save…"),
+                            )
                             .clicked();
                         open = ui.button("Open…").clicked();
                     });
                 });
-                ui.label(theme::caption(
-                    "Click the map to add an item. Drag a marker to move it.",
-                ));
                 ui.horizontal(|ui| {
-                    ui.label("Altitude of new items");
-                    ui.add(
-                        egui::DragValue::new(&mut self.plan_alt)
-                            .range(1.0..=1000.0)
-                            .speed(0.5)
-                            .suffix(" m"),
-                    );
+                    for (layer, name) in [
+                        (Layer::Mission, "Mission"),
+                        (Layer::Fence, "Geofence"),
+                        (Layer::Rally, "Rally points"),
+                    ] {
+                        ui.selectable_value(&mut self.plan_layer, layer, name);
+                    }
                 });
                 ui.separator();
-
-                egui::ScrollArea::vertical()
-                    .max_height(max_height - 300.0)
-                    .show(ui, |ui| {
-                        if self.plan.is_empty() {
-                            ui.label(theme::caption("The plan is empty."));
-                        }
-                        let last = self.plan.len().saturating_sub(1);
-                        egui::Grid::new("plan_items")
-                            .num_columns(4)
-                            .spacing([theme::SPACE_2, theme::SPACE_2])
-                            .show(ui, |ui| {
-                                for (i, item) in self.plan.iter_mut().enumerate() {
-                                    ui.label(theme::data(format!("{:>2}", i + 1)).color(theme::command()));
-                                    egui::ComboBox::from_id_salt(("kind", i))
-                                        .selected_text(kind_name(item.command))
-                                        .width(112.0)
-                                        .show_ui(ui, |ui| {
-                                            for (name, cmd) in KINDS {
-                                                ui.selectable_value(&mut item.command, *cmd, *name);
-                                            }
-                                        });
-                                    ui.add(
-                                        egui::DragValue::new(&mut item.alt)
-                                            .range(0.0..=1000.0)
-                                            .speed(0.5)
-                                            .suffix(" m"),
-                                    );
-                                    ui.horizontal(|ui| {
-                                        ui.spacing_mut().item_spacing.x = theme::SPACE_1;
-                                        if ui
-                                            .add_enabled(i > 0, egui::Button::new("▲"))
-                                            .on_hover_text("Move up")
-                                            .clicked()
-                                        {
-                                            edit = Some(Edit::Up(i));
-                                        }
-                                        let down = egui::Button::new("▼");
-                                        if ui.add_enabled(i < last, down).on_hover_text("Move down").clicked() {
-                                            edit = Some(Edit::Down(i));
-                                        }
-                                        if ui
-                                            .button("+")
-                                            .on_hover_text("Insert a waypoint after this item")
-                                            .clicked()
-                                        {
-                                            edit = Some(Edit::InsertAfter(i));
-                                        }
-                                        if ui.button("✕").on_hover_text("Remove").clicked() {
-                                            edit = Some(Edit::Remove(i));
-                                        }
-                                    });
-                                    ui.end_row();
-                                }
-                            });
-                    });
+                let list_height = max_height - 340.0;
+                let (kind, items, on_vehicle, what) = match self.plan_layer {
+                    Layer::Mission => {
+                        self.mission_list(ui, list_height);
+                        (
+                            Kind::MAV_MISSION_TYPE_MISSION,
+                            &mut self.plan,
+                            &s.vehicle_mission,
+                            "mission",
+                        )
+                    }
+                    Layer::Fence => {
+                        self.fence_list(ui, list_height);
+                        (Kind::MAV_MISSION_TYPE_FENCE, &mut self.fence, &s.vehicle_fence, "fence")
+                    }
+                    Layer::Rally => {
+                        rally_list(ui, &mut self.rally, list_height);
+                        (
+                            Kind::MAV_MISSION_TYPE_RALLY,
+                            &mut self.rally,
+                            &s.vehicle_rally,
+                            "rally points",
+                        )
+                    }
+                };
                 ui.separator();
 
                 let idle = s.mission_busy.is_none() && s.vehicle.connected();
+                let mut send = None;
                 ui.columns(2, |cols| {
                     if cols[0].add_enabled(idle, theme::primary("Upload")).clicked() {
-                        self.cmd(VehicleCmd::UploadMission(self.plan.clone()));
+                        send = Some(VehicleCmd::Upload(kind, items.clone()));
                     }
                     if cols[1].add_enabled(idle, egui::Button::new("Download")).clicked() {
-                        self.cmd(VehicleCmd::DownloadMission);
+                        send = Some(VehicleCmd::Download(kind));
                     }
                     if cols[0].add_enabled(idle, egui::Button::new("Clear vehicle")).clicked() {
-                        self.cmd(VehicleCmd::ClearMission);
+                        send = Some(VehicleCmd::Clear(kind));
                     }
                     if cols[1]
-                        .add_enabled(!self.plan.is_empty(), egui::Button::new("Discard plan"))
+                        .add_enabled(!items.is_empty(), egui::Button::new("Discard plan"))
                         .clicked()
                     {
-                        self.plan.clear();
+                        items.clear();
                     }
                 });
-                let unsynced = self.plan != s.vehicle_mission;
+                let unsynced = items != on_vehicle;
                 if unsynced {
                     ui.label(
-                        RichText::new("⚠ The plan is different from the mission on the vehicle. Upload it to fly it.")
-                            .color(theme::caution())
-                            .size(theme::TYPE_CAPTION),
+                        RichText::new(format!(
+                            "⚠ The {what} is different from the {what} on the vehicle. Upload it to use it."
+                        ))
+                        .color(theme::caution())
+                        .size(theme::TYPE_CAPTION),
                     );
                 }
-                self.action_button(
-                    ui,
-                    Action::StartMission,
-                    idle && !unsynced && !s.vehicle_mission.is_empty(),
-                );
+                if let Some(cmd) = send {
+                    self.cmd(cmd);
+                }
+                if self.plan_layer == Layer::Mission {
+                    self.action_button(
+                        ui,
+                        Action::StartMission,
+                        idle && !unsynced && !s.vehicle_mission.is_empty(),
+                    );
+                }
             },
         );
-        if let Some(e) = edit {
-            self.apply_edit(e);
-        }
         if open {
             self.open_plan();
         }
@@ -248,4 +252,209 @@ impl App {
             self.save_plan(s);
         }
     }
+
+    fn mission_list(&mut self, ui: &mut egui::Ui, height: f32) {
+        let mut edit = None;
+        ui.label(theme::caption(
+            "Click the map to add an item. Drag a marker to move it.",
+        ));
+        ui.horizontal(|ui| {
+            ui.label("Altitude of new items");
+            ui.add(
+                egui::DragValue::new(&mut self.plan_alt)
+                    .range(1.0..=1000.0)
+                    .speed(0.5)
+                    .suffix(" m"),
+            );
+        });
+        ui.add_space(theme::SPACE_2);
+        egui::ScrollArea::vertical().max_height(height).show(ui, |ui| {
+            if self.plan.is_empty() {
+                ui.label(theme::caption("The plan is empty."));
+            }
+            let last = self.plan.len().saturating_sub(1);
+            egui::Grid::new("plan_items")
+                .num_columns(4)
+                .spacing([theme::SPACE_2, theme::SPACE_2])
+                .show(ui, |ui| {
+                    for (i, item) in self.plan.iter_mut().enumerate() {
+                        ui.label(theme::data(format!("{:>2}", i + 1)).color(theme::command()));
+                        egui::ComboBox::from_id_salt(("kind", i))
+                            .selected_text(kind_name(item.command))
+                            .width(112.0)
+                            .show_ui(ui, |ui| {
+                                for (name, cmd) in KINDS {
+                                    ui.selectable_value(&mut item.command, *cmd, *name);
+                                }
+                            });
+                        ui.add(altitude(&mut item.alt));
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = theme::SPACE_1;
+                            if ui
+                                .add_enabled(i > 0, egui::Button::new("▲"))
+                                .on_hover_text("Move up")
+                                .clicked()
+                            {
+                                edit = Some(Edit::Up(i));
+                            }
+                            let down = egui::Button::new("▼");
+                            if ui.add_enabled(i < last, down).on_hover_text("Move down").clicked() {
+                                edit = Some(Edit::Down(i));
+                            }
+                            if ui
+                                .button("+")
+                                .on_hover_text("Insert a waypoint after this item")
+                                .clicked()
+                            {
+                                edit = Some(Edit::InsertAfter(i));
+                            }
+                            if ui.button("✕").on_hover_text("Remove").clicked() {
+                                edit = Some(Edit::Remove(i));
+                            }
+                        });
+                        ui.end_row();
+                    }
+                });
+        });
+        if let Some(e) = edit {
+            self.apply_edit(e);
+        }
+    }
+
+    fn fence_list(&mut self, ui: &mut egui::Ui, height: f32) {
+        let mut edit = None;
+        ui.label(theme::caption(
+            "The vehicle must stay inside the inclusion shapes and outside the exclusion shapes.",
+        ));
+        ui.columns(2, |c| {
+            for (col, inclusion, name) in [(0, true, "inclusion"), (1, false, "exclusion")] {
+                let ui = &mut c[col];
+                let width = ui.available_width();
+                if ui
+                    .add_sized(
+                        [width, theme::CONTROL_HEIGHT],
+                        egui::Button::new(format!("Add {name} polygon")),
+                    )
+                    .clicked()
+                {
+                    edit = Some(FenceEdit::Polygon(inclusion));
+                }
+                if ui
+                    .add_sized(
+                        [width, theme::CONTROL_HEIGHT],
+                        egui::Button::new(format!("Add {name} circle")),
+                    )
+                    .clicked()
+                {
+                    edit = Some(FenceEdit::Circle(inclusion));
+                }
+            }
+        });
+        ui.add_space(theme::SPACE_2);
+        egui::ScrollArea::vertical().max_height(height).show(ui, |ui| {
+            let shapes = mission::fence_shapes(&self.fence);
+            if shapes.is_empty() {
+                ui.label(theme::caption(
+                    "No fence. Add a shape, then drag its points on the map.",
+                ));
+            }
+            egui::Grid::new("fence_items")
+                .num_columns(3)
+                .spacing([theme::SPACE_2, theme::SPACE_2])
+                .show(ui, |ui| {
+                    for shape in shapes {
+                        let side = |inclusion| if inclusion { "Inclusion" } else { "Exclusion" };
+                        match shape {
+                            FenceShape::Polygon { inclusion, items } => {
+                                ui.label(format!("{} polygon", side(inclusion)));
+                                ui.label(theme::data(format!("{} points", items.len())).color(theme::muted()));
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = theme::SPACE_1;
+                                    if ui.button("+").on_hover_text("Add a point").clicked() {
+                                        edit = Some(FenceEdit::AddVertex(items.clone()));
+                                    }
+                                    if ui.button("−").on_hover_text("Remove the last point").clicked() {
+                                        edit = Some(FenceEdit::RemoveVertex(items.clone()));
+                                    }
+                                    if ui.button("✕").on_hover_text("Remove").clicked() {
+                                        edit = Some(FenceEdit::Remove(items));
+                                    }
+                                });
+                            }
+                            FenceShape::Circle { inclusion, item } => {
+                                ui.label(format!("{} circle", side(inclusion)));
+                                ui.add(
+                                    egui::DragValue::new(&mut self.fence[item].params[0])
+                                        .range(10.0..=100_000.0)
+                                        .speed(1.0)
+                                        .suffix(" m"),
+                                );
+                                if ui.button("✕").on_hover_text("Remove").clicked() {
+                                    edit = Some(FenceEdit::Remove(item..item + 1));
+                                }
+                            }
+                            FenceShape::ReturnPoint(item) => {
+                                ui.label("Return point");
+                                ui.label("");
+                                if ui.button("✕").on_hover_text("Remove").clicked() {
+                                    edit = Some(FenceEdit::Remove(item..item + 1));
+                                }
+                            }
+                        }
+                        ui.end_row();
+                    }
+                });
+        });
+        let centre = self.map.centre().unwrap_or_default();
+        match edit {
+            Some(FenceEdit::Polygon(inclusion)) => {
+                mission::add_fence_polygon(&mut self.fence, inclusion, centre, NEW_POLYGON_HALF)
+            }
+            Some(FenceEdit::Circle(inclusion)) => {
+                mission::add_fence_circle(&mut self.fence, inclusion, centre, NEW_CIRCLE_RADIUS)
+            }
+            Some(FenceEdit::AddVertex(polygon)) => mission::add_fence_vertex(&mut self.fence, polygon),
+            Some(FenceEdit::RemoveVertex(polygon)) => {
+                let last = polygon.end - 1;
+                mission::remove_fence_vertex(&mut self.fence, polygon, last)
+            }
+            Some(FenceEdit::Remove(range)) => {
+                self.fence.drain(range);
+            }
+            None => {}
+        }
+    }
+}
+
+fn rally_list(ui: &mut egui::Ui, rally: &mut Vec<PlanItem>, height: f32) {
+    ui.label(theme::caption(
+        "Click the map to add a rally point. The vehicle returns to the nearest rally point.",
+    ));
+    ui.add_space(theme::SPACE_2);
+    let mut remove = None;
+    egui::ScrollArea::vertical().max_height(height).show(ui, |ui| {
+        if rally.is_empty() {
+            ui.label(theme::caption("No rally points."));
+        }
+        egui::Grid::new("rally_items")
+            .num_columns(3)
+            .spacing([theme::SPACE_2, theme::SPACE_2])
+            .show(ui, |ui| {
+                for (i, item) in rally.iter_mut().enumerate() {
+                    ui.label(theme::data(format!("R{}", i + 1)).color(theme::caution()));
+                    ui.add(altitude(&mut item.alt));
+                    if ui.button("✕").on_hover_text("Remove").clicked() {
+                        remove = Some(i);
+                    }
+                    ui.end_row();
+                }
+            });
+    });
+    if let Some(i) = remove {
+        rally.remove(i);
+    }
+}
+
+fn altitude(value: &mut f32) -> egui::DragValue<'_> {
+    egui::DragValue::new(value).range(0.0..=1000.0).speed(0.5).suffix(" m")
 }

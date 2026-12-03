@@ -81,6 +81,10 @@ WARNING: Remove all propellers before the motor test.
 4. Download a large log (more than 10 MB) over a USB link and over a radio link. Make sure that the file opens in
    a log viewer.
 5. Connect a vehicle with an ADS-B receiver. Make sure that the traffic shows on the map.
+6. Power page: measure the battery current with a clamp meter under load. Type the value and set the
+   amps-per-volt parameter. Make sure that the reported current then agrees with the meter.
+7. Fly view, Camera panel: take a photo, record a video and aim the gimbal on PX4 and on ArduPilot (4.3 or newer).
+   Make sure that the camera and the gimbal obey.
 
 ### 1.7 Video and maps
 
@@ -124,10 +128,10 @@ The client was tested against a local test caster and the simulated vehicle only
 - Download the firmware from the PX4 and ArduPilot release servers. At this time, the user must select a local file.
 - Survey and corridor mission items. The software ignores these items when it opens a `.plan` file.
 - Geofence and rally point editor.
-- Camera and gimbal control.
+- Camera discovery (CAMERA_INFORMATION), camera settings, and the camera and gimbal state. At this time, the Fly
+  view sends photo, video and gimbal commands to the autopilot only.
 - ESC calibration and PX4 actuator output assignment.
 - PID tuning with live graphs. At this time, the Tuning tab shows the gains as numbers only.
-- Current sensor calibration. At this time, only the voltage divider has a calibration step.
 - Joystick button assignment. At this time, only the sticks are sent.
 - RTK GPS base station on a serial port (survey-in, fixed position). The NTRIP client is done.
 - NTRIP over TLS, and NTRIP 2.0 with chunked transfer encoding.

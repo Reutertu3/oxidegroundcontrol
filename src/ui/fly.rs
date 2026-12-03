@@ -4,8 +4,9 @@ use eframe::egui::{self, Align2, Color32, Pos2, RichText, Sense, Shape, Stroke, 
 
 use super::{Action, App};
 use super::{theme, units};
-use crate::manager::VehicleCtx;
+use crate::manager::{VehicleCmd, VehicleCtx};
 use crate::vehicle::{Message, Vehicle};
+use mavlink::dialects::ardupilotmega::MavCmd;
 
 /// How long the newest message stays in a hidden messages card.
 const MESSAGE_TTL: Duration = Duration::from_secs(20);
@@ -14,6 +15,25 @@ const MESSAGES_HEIGHT: f32 = 180.0;
 const VIDEO_WIDTH: f32 = 320.0;
 const INSTRUMENT_WIDTH: f32 = 232.0;
 const COMMAND_WIDTH: f32 = 200.0;
+/// The camera and gimbal controls in the Fly view.
+pub(super) struct Camera {
+    collapsed: bool,
+    recording: bool,
+    pitch: f32,
+    yaw: f32,
+}
+
+impl Default for Camera {
+    fn default() -> Self {
+        Self {
+            collapsed: true,
+            recording: false,
+            pitch: 0.0,
+            yaw: 0.0,
+        }
+    }
+}
+
 const SKY: Color32 = Color32::from_rgb(40, 110, 190);
 const GROUND: Color32 = Color32::from_rgb(120, 85, 50);
 
@@ -66,6 +86,8 @@ impl App {
             self.action_button(ui, Action::ReturnHome, connected);
             ui.add_space(theme::SPACE_2);
             self.action_button(ui, Action::StartMission, connected && !s.vehicle_mission.is_empty());
+            ui.separator();
+            self.camera_section(ui, connected);
         });
 
         self.messages_card(ctx, v);
@@ -164,6 +186,96 @@ impl App {
                 );
             }
         });
+    }
+}
+
+impl App {
+    /// The autopilot forwards these commands to its camera and gimbal (MAVLink camera and gimbal protocol v2).
+    fn camera_section(&mut self, ui: &mut egui::Ui, connected: bool) {
+        ui.horizontal(|ui| {
+            ui.label("Camera");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                hide_button(ui, &mut self.camera.collapsed);
+            });
+        });
+        if self.camera.collapsed {
+            return;
+        }
+        let nan = f32::NAN;
+        let mut send = None;
+        ui.add_enabled_ui(connected, |ui| {
+            ui.columns(2, |c| {
+                if c[0]
+                    .add_sized(
+                        [c[0].available_width(), theme::CONTROL_HEIGHT],
+                        egui::Button::new("Photo"),
+                    )
+                    .clicked()
+                {
+                    send = Some((MavCmd::MAV_CMD_IMAGE_START_CAPTURE, [0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0]));
+                }
+                let (label, cmd) = if self.camera.recording {
+                    ("Stop video", MavCmd::MAV_CMD_VIDEO_STOP_CAPTURE)
+                } else {
+                    ("Record", MavCmd::MAV_CMD_VIDEO_START_CAPTURE)
+                };
+                if c[1]
+                    .add_sized(
+                        [c[1].available_width(), theme::CONTROL_HEIGHT],
+                        egui::Button::new(label),
+                    )
+                    .clicked()
+                {
+                    self.camera.recording = !self.camera.recording;
+                    send = Some((cmd, [0.0; 7]));
+                }
+            });
+            ui.add_space(theme::SPACE_2);
+            let mut aim = false;
+            // Room for the value box beside the slider.
+            ui.spacing_mut().slider_width = ui.available_width() - 64.0;
+            for (label, value, range) in [
+                ("Gimbal pitch", &mut self.camera.pitch, -90.0..=30.0),
+                ("Gimbal yaw", &mut self.camera.yaw, -180.0..=180.0),
+            ] {
+                ui.label(theme::caption(label));
+                let r = ui.add(
+                    egui::Slider::new(value, range)
+                        .suffix("°")
+                        .step_by(1.0)
+                        .trailing_fill(true),
+                );
+                // Send once when the drag ends, not for each frame of the drag.
+                aim |= r.drag_stopped() || (r.changed() && !r.dragged());
+            }
+            ui.columns(2, |c| {
+                if c[0]
+                    .add_sized(
+                        [c[0].available_width(), theme::CONTROL_HEIGHT],
+                        egui::Button::new("Centre"),
+                    )
+                    .clicked()
+                {
+                    (self.camera.pitch, self.camera.yaw, aim) = (0.0, 0.0, true);
+                }
+                if c[1]
+                    .add_sized(
+                        [c[1].available_width(), theme::CONTROL_HEIGHT],
+                        egui::Button::new("Down"),
+                    )
+                    .clicked()
+                {
+                    (self.camera.pitch, self.camera.yaw, aim) = (-90.0, 0.0, true);
+                }
+            });
+            if aim {
+                let p = [self.camera.pitch, self.camera.yaw, nan, nan, 0.0, 0.0, 0.0];
+                send = Some((MavCmd::MAV_CMD_DO_GIMBAL_MANAGER_PITCHYAW, p));
+            }
+        });
+        if let Some((cmd, params)) = send {
+            self.cmd(VehicleCmd::Command(cmd, params));
+        }
     }
 }
 

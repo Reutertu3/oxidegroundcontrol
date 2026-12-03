@@ -93,6 +93,7 @@ impl Sim {
                 ("BAT1_V_CHARGED", 4.2),
                 ("BAT1_V_EMPTY", 3.5),
                 ("BAT1_V_DIV", 10.1),
+                ("BAT1_A_PER_V", 36.4),
                 ("MC_ROLLRATE_P", 0.15),
                 ("MC_ROLLRATE_I", 0.2),
                 ("MC_ROLLRATE_D", 0.003),
@@ -377,6 +378,19 @@ impl Sim {
                         out.push(self.text(&format!("Motor {} at {:.0} %", c.param1, c.param3)));
                         apm::MavResult::MAV_RESULT_ACCEPTED
                     }
+                    MavCmd::MAV_CMD_IMAGE_START_CAPTURE => {
+                        out.push(self.text("Photo taken"));
+                        apm::MavResult::MAV_RESULT_ACCEPTED
+                    }
+                    MavCmd::MAV_CMD_VIDEO_START_CAPTURE | MavCmd::MAV_CMD_VIDEO_STOP_CAPTURE => {
+                        let started = c.command == MavCmd::MAV_CMD_VIDEO_START_CAPTURE;
+                        out.push(self.text(if started { "Recording" } else { "Recording stopped" }));
+                        apm::MavResult::MAV_RESULT_ACCEPTED
+                    }
+                    MavCmd::MAV_CMD_DO_GIMBAL_MANAGER_PITCHYAW => {
+                        out.push(self.text(&format!("Gimbal pitch {:.0}°, yaw {:.0}°", c.param1, c.param2)));
+                        apm::MavResult::MAV_RESULT_ACCEPTED
+                    }
                     MavCmd::MAV_CMD_ACCELCAL_VEHICLE_POS => {
                         let next = c.param1 + 1.0;
                         let msg = if next > 6.0 {
@@ -464,6 +478,7 @@ impl Sim {
             }),
             MavMessage::SYS_STATUS(apm::SYS_STATUS_DATA {
                 voltage_battery: 16200,
+                current_battery: 1250,
                 battery_remaining: 76,
                 ..Default::default()
             }),

@@ -17,6 +17,10 @@ All important changes to OxideGroundControl are in this file. The format follows
 - **Settings:** Application settings view: bright and dark theme, units for distance and speed, map imagery and
   offline maps, video source, autoconnect, takeoff and mission altitudes, and RTK corrections. The settings stay
   after a restart. A `--video` source on the command line is used for that run only.
+- **Fly:** Camera panel: take a photo, start and stop video recording, and aim the gimbal (pitch and yaw, centre,
+  point down). The panel is hidden until you open it.
+- **Setup:** Current sensor calibration in the Power page. It corrects the amps-per-volt parameter from a
+  measurement, the same as the voltage calibration.
 - **Simulation:** `sim_vehicle --count N` simulates N vehicles (PX4 and ArduPilot in turn) to test vehicle
   switching. Each simulated vehicle answers only the messages for its system ID.
 

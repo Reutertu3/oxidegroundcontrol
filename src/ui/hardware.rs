@@ -54,6 +54,7 @@ const POWER: ParamRows = &[
 ];
 
 const DIVIDERS: [&str; 3] = ["BATT_VOLT_MULT", "BAT1_V_DIV", "BAT_V_DIV"];
+const AMPS_PER_VOLT: [&str; 3] = ["BATT_AMP_PERVLT", "BAT1_A_PER_V", "BAT_A_PER_V"];
 
 const PX4_STICK_INPUT: Options = &[
     (0.0, "Radio only"),
@@ -63,9 +64,9 @@ const PX4_STICK_INPUT: Options = &[
     (4.0, "No stick input"),
 ];
 
-/// The voltage divider that makes the reported voltage match a measurement.
-fn corrected_divider(divider: f64, reported: f64, measured: f64) -> Option<f64> {
-    (reported > 0.1 && measured > 0.1 && divider > 0.0).then(|| divider * measured / reported)
+/// The scale (voltage divider or amps per volt) that makes the reported value match a measurement.
+fn corrected_scale(scale: f64, reported: f64, measured: f64) -> Option<f64> {
+    (reported > 0.1 && measured > 0.1 && scale > 0.0).then(|| scale * measured / reported)
 }
 
 /// "YYYY-MM-DD HH:MM" in UTC from Unix seconds.
@@ -95,36 +96,66 @@ fn human_size(bytes: u32) -> String {
 impl App {
     pub(super) fn power_tab(&mut self, ui: &mut egui::Ui, s: &VehicleCtx) {
         self.param_table(ui, s, "power", POWER);
-        let Some((name, divider)) = DIVIDERS
+        let volts = s.vehicle.battery_v;
+        let mut measured = self.measured_volts;
+        self.scale_calibration(ui, s, "Voltage", &DIVIDERS, volts, &mut measured, "V");
+        self.measured_volts = measured;
+        let mut measured = self.measured_amps;
+        self.scale_calibration(
+            ui,
+            s,
+            "Current",
+            &AMPS_PER_VOLT,
+            s.vehicle.battery_a,
+            &mut measured,
+            "A",
+        );
+        self.measured_amps = measured;
+    }
+
+    /// A measurement on a meter corrects the first of `names` that the vehicle has.
+    #[allow(clippy::too_many_arguments)]
+    fn scale_calibration(
+        &mut self,
+        ui: &mut egui::Ui,
+        s: &VehicleCtx,
+        what: &str,
+        names: &[&'static str],
+        reported: Option<f32>,
+        measured: &mut f32,
+        unit: &str,
+    ) {
+        let Some((name, scale)) = names
             .iter()
             .find_map(|n| s.params.params.get(*n).map(|p| (*n, p.value)))
         else {
             return;
         };
         ui.add_space(theme::SPACE_2);
-        theme::title(ui, "Voltage calibration");
-        let reported = s.vehicle.battery_v.unwrap_or(0.0) as f64;
-        egui::Grid::new("volts")
+        theme::title(ui, &format!("{what} calibration"));
+        let reported = reported.unwrap_or(0.0) as f64;
+        let lower = what.to_lowercase();
+        egui::Grid::new(what)
             .num_columns(2)
             .spacing([theme::SPACE_6, theme::SPACE_2])
             .show(ui, |ui| {
-                ui.label("Voltage from the vehicle");
-                ui.label(theme::data(format!("{reported:.2} V")));
+                ui.label(format!("{what} from the vehicle"));
+                ui.label(theme::data(format!("{reported:.2} {unit}")));
                 ui.end_row();
-                ui.label("Voltage on your meter");
+                ui.label(format!("{what} on your meter"));
                 ui.add(
-                    egui::DragValue::new(&mut self.measured_volts)
+                    egui::DragValue::new(measured)
                         .speed(0.01)
-                        .suffix(" V")
-                        .range(0.0..=100.0),
+                        .suffix(format!(" {unit}"))
+                        .range(0.0..=200.0),
                 );
                 ui.end_row();
             });
-        let fixed = corrected_divider(divider, reported, self.measured_volts as f64);
+        let fixed = corrected_scale(scale, reported, *measured as f64);
         let button = egui::Button::new(format!("Set {name}"));
         if ui
             .add_enabled(fixed.is_some(), button)
-            .on_hover_text("Measure the battery with a meter first")
+            .on_hover_text(format!("Measure the {lower} with a meter first"))
             .clicked()
             && let Some(value) = fixed
         {
@@ -310,8 +341,9 @@ mod tests {
 
     #[test]
     fn divider_scales_by_measured_over_reported() {
-        assert_eq!(corrected_divider(10.0, 12.0, 12.6), Some(10.5));
-        assert_eq!(corrected_divider(10.0, 0.0, 12.6), None);
+        assert_eq!(corrected_scale(10.0, 12.0, 12.6), Some(10.5));
+        assert_eq!(corrected_scale(10.0, 0.0, 12.6), None);
+        assert_eq!(corrected_scale(36.0, 4.0, 5.0), Some(45.0));
     }
 
     #[test]

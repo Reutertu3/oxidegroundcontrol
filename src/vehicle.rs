@@ -51,6 +51,7 @@ pub struct Vehicle {
     pub satellites: u8,
     pub battery_pct: Option<u8>,
     pub battery_v: Option<f32>,
+    pub battery_a: Option<f32>,
     /// Raw RC input in microseconds, one entry per received channel.
     pub rc: Vec<u16>,
     pub trail: VecDeque<(f64, f64)>,
@@ -333,6 +334,7 @@ impl Vehicle {
             MavMessage::SYS_STATUS(s) => {
                 self.battery_pct = u8::try_from(s.battery_remaining).ok();
                 self.battery_v = (s.voltage_battery != u16::MAX).then(|| s.voltage_battery as f32 / 1000.0);
+                self.battery_a = (s.current_battery >= 0).then(|| s.current_battery as f32 / 100.0);
             }
             MavMessage::RC_CHANNELS(r) => {
                 let all = [

@@ -183,6 +183,8 @@ pub struct App {
     param_group: Option<String>,
     /// The parameter whose number is typed: its name, the text, and its staged change before the edit.
     param_edit: Option<(String, String, Option<f64>)>,
+    /// The parameter edit was on screen in this frame.
+    param_edit_drawn: bool,
     popup_was_open: bool,
     /// Values that the operator changed and did not write yet, and the vehicle (ID, generation) they belong to.
     param_changes: std::collections::BTreeMap<String, f64>,
@@ -310,6 +312,7 @@ impl App {
             // Not a group: the view selects the first group when the parameters come.
             param_group: Some(String::new()),
             param_edit: None,
+            param_edit_drawn: false,
             popup_was_open: false,
             param_changes: Default::default(),
             param_changes_of: None,
@@ -673,7 +676,8 @@ impl App {
         } else {
             egui::Button::new(action.label())
         };
-        if !ui.add_enabled(enabled, button.min_size(size)).clicked() {
+        // The confirm text wraps in a narrow column, such as the Setup navigation.
+        if !ui.add_enabled(enabled, button.wrap().min_size(size)).clicked() {
             return false;
         }
         if !armed {
@@ -890,10 +894,6 @@ impl eframe::App for App {
         }
         self.top_bar(&ctx, &s, vc);
         self.follow_param_owner(vc);
-        // An edit that is not on screen would keep Escape from the views.
-        if !matches!(self.view, View::Params | View::Setup) {
-            self.param_edit = None;
-        }
         match self.view {
             View::Fly => self.fly(&ctx, vc),
             View::Plan => self.plan_panel(&ctx, &s, vc),
@@ -913,6 +913,10 @@ impl eframe::App for App {
         self.notice_card(&ctx);
         // egui closes a list on Escape before the check above can see it.
         self.popup_was_open = ctx.any_popup_open();
+        // An edit that is not on screen (other view, tab or vehicle) would keep Escape from the views.
+        if !std::mem::take(&mut self.param_edit_drawn) {
+            self.param_edit = None;
+        }
     }
 
     /// Closes all links before the app ends, so that the serial ports are free for other programs at once.

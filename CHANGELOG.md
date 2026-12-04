@@ -6,6 +6,24 @@ All important changes to OxideGroundControl are in this file. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Compass priority (ArduPilot):** The Compasses table shows the compasses in priority order. "⬆" moves a compass
+  up. Its Use setting moves with it. The new order takes effect after you write it and reboot the vehicle. The
+  table tells you this.
+- **Reboot:** When the vehicle restarts, the app reads the parameters again. A reboot can change parameters, for
+  example the compass order. The app finds the restart from the boot time of the vehicle.
+
+### Fixed
+
+- **Setup:** After a write that needs a reboot, "Reboot vehicle" made the navigation column wider and moved the
+  content to the right. The button now has the width of the column, and "Confirm Reboot vehicle" wraps.
+- **Setup:** A parameter edit that you did not finish stayed open when you went to another view, and Escape then
+  did not close Setup.
+- **Motors:** The motor diagram was cut at the right edge. The labels of the rear motors overlapped the motor
+  rings. All text is now inside the motor circles.
+- **Summary:** Logging shows IDLE while the vehicle is disarmed and does not log. Before, it showed DISABLED.
+
 ### Changed
 
 - **Logs:** The tab lists the logs of a vehicle when you open it for the first time. You do not have to press

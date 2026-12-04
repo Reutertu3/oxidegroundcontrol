@@ -156,7 +156,8 @@ No pill shapes. Inner radius is never larger than the outer radius.
 | Chip / annunciator (`CHIP_HEIGHT`) | 22 | 8 × 0, text centred | Colour at 10 % fill, 1 pt frame in the same colour |
 | Progress bar | 8 | — | `RADIUS_CONTROL` |
 | Section heading (`theme::section`) | — | 16 above, 4 below | Strong body text. Splits a Setup tab into sections. |
-| Motor diagram (`MOTOR_DIAGRAM`) | 240 × 240 | — | Front at the top. Each motor has its test name, its motor number and a spin arrow in `spin_cw` or `spin_ccw` with the words CW or CCW. The motor that turns has a `command` outline. |
+| Motor diagram (`MOTOR_DIAGRAM`) | 240 × 240 | — | Front at the top. Each motor circle holds its test name and, below it, its motor number with CW or CCW in `spin_cw` or `spin_ccw`. A spin arrow in the same colour goes around the circle. No text is outside the circle. The motor that turns has a `command` outline. |
+| Motor slider (`MOTOR_SLIDER`) | 180 wide | — | The sliders and the motor diagram fit in the Setup content column. |
 
 ## Layout
 

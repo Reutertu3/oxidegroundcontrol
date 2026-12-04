@@ -271,7 +271,7 @@ impl App {
         }
         let mut live = self.motor_levels.iter().position(|l| *l > 0.0);
         ui.horizontal_top(|ui| {
-            ui.spacing_mut().slider_width = theme::MOTOR_DIAGRAM;
+            ui.spacing_mut().slider_width = theme::MOTOR_SLIDER;
             egui::Grid::new("motors")
                 .num_columns(4)
                 .spacing([theme::SPACE_4, theme::SPACE_2])
@@ -729,9 +729,9 @@ fn motor_diagram(ui: &mut egui::Ui, rotors: &[Rotor], live: Option<usize>) {
     let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
     let painter = ui.painter_at(rect);
     let c = rect.center();
-    let radius = theme::MOTOR_DIAGRAM * 0.12;
-    // Room for the spin arrow and the caption below the lowest motor.
-    let reach = theme::MOTOR_DIAGRAM / 2.0 - radius - theme::SPACE_2 - theme::SPACE_6;
+    let radius = theme::MOTOR_DIAGRAM * 0.13;
+    // Room for the spin arrow, and for the "Front" caption above the highest motor.
+    let reach = theme::MOTOR_DIAGRAM / 2.0 - radius - theme::SPACE_2 - theme::SPACE_4;
     let arm = egui::Stroke::new(3.0, theme::palette().control_stroke);
     let caption = egui::FontId::proportional(theme::TYPE_CAPTION);
     let at = |r: &Rotor| c + r.at.map_or(egui::Vec2::ZERO, |a| egui::vec2(a.x, -a.y)) * reach;
@@ -785,14 +785,15 @@ fn motor_diagram(ui: &mut egui::Ui, rotors: &[Rotor], live: Option<usize>) {
             spin,
             egui::Stroke::NONE,
         ));
+        // The name above the centre, the motor number and the direction below it, all inside the circle, so that
+        // no text reaches the next motor.
         let font = egui::FontId::proportional(theme::TYPE_BODY);
-        painter.text(p, Align2::CENTER_CENTER, &r.name, font, color);
-        let below = match r.motor {
+        painter.text(p, Align2::CENTER_BOTTOM, &r.name, font, color);
+        let detail = match r.motor {
             Some(m) if r.name != m.to_string() => format!("M{m} {}", if r.cw { "CW" } else { "CCW" }),
             _ => (if r.cw { "CW" } else { "CCW" }).into(),
         };
-        let under = p + egui::vec2(0.0, arc + theme::SPACE_2);
-        painter.text(under, Align2::CENTER_TOP, below, caption.clone(), spin);
+        painter.text(p, Align2::CENTER_TOP, detail, caption.clone(), spin);
     }
 }
 

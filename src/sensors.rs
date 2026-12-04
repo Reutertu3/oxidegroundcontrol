@@ -100,6 +100,8 @@ pub enum Health {
     Ok,
     Unhealthy,
     Disabled,
+    /// Logging that waits for the vehicle to arm.
+    Idle,
 }
 
 /// The present sensors of SYS_STATUS and their state.
@@ -108,7 +110,15 @@ pub fn health(present: u32, enabled: u32, healthy: u32) -> Vec<(&'static str, He
         .iter()
         .filter(|(bit, _)| present & bit != 0)
         .map(|&(bit, name)| {
-            let state = if enabled & bit == 0 {
+            let state = if bit == LOGGING {
+                // ArduPilot enables the logging bit only while it writes a log, normally while armed. A failure
+                // shows also while the vehicle does not log.
+                match (healthy & bit != 0, enabled & bit != 0) {
+                    (false, _) => Health::Unhealthy,
+                    (true, false) => Health::Idle,
+                    (true, true) => Health::Ok,
+                }
+            } else if enabled & bit == 0 {
                 Health::Disabled
             } else if healthy & bit == 0 {
                 Health::Unhealthy
@@ -119,6 +129,8 @@ pub fn health(present: u32, enabled: u32, healthy: u32) -> Vec<(&'static str, He
         })
         .collect()
 }
+
+const LOGGING: u32 = 1 << 24;
 
 /// MAV_SYS_STATUS_SENSOR.
 const SENSOR_BITS: &[(u32, &str)] = &[
@@ -146,7 +158,7 @@ const SENSOR_BITS: &[(u32, &str)] = &[
     (1 << 21, "AHRS"),
     (1 << 22, "Terrain"),
     (1 << 23, "Reverse motor"),
-    (1 << 24, "Logging"),
+    (LOGGING, "Logging"),
     (1 << 25, "Battery"),
     (1 << 26, "Proximity"),
     (1 << 27, "Satellite link"),
@@ -565,6 +577,16 @@ const PX4_SENSORS: &[(u8, &str)] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn logging_is_idle_while_disarmed() {
+        let state = |enabled, healthy| health(LOGGING, enabled, healthy)[0].1;
+        assert_eq!(state(0, LOGGING), Health::Idle);
+        assert_eq!(state(LOGGING, LOGGING), Health::Ok);
+        assert_eq!(state(0, 0), Health::Unhealthy);
+        // Other sensors keep the enabled flag first.
+        assert_eq!(health(1, 0, 0)[0].1, Health::Disabled);
+    }
 
     #[test]
     fn the_bus_tells_internal_from_external() {

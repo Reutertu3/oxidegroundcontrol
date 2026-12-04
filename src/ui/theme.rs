@@ -131,6 +131,8 @@ pub const COMMAND_HEIGHT: f32 = 32.0;
 pub const CHIP_HEIGHT: f32 = 22.0;
 /// Side of the motor order diagram in Setup, Motors.
 pub const MOTOR_DIAGRAM: f32 = 240.0;
+/// Width of a motor slider. The sliders and the diagram fit in the Setup content column.
+pub const MOTOR_SLIDER: f32 = 180.0;
 
 const BOLD: &str = "bold";
 

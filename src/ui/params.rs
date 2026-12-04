@@ -109,9 +109,10 @@ impl App {
         if written_reboot {
             let enabled = s.vehicle.connected() && !s.vehicle.armed;
             let sent = ui
-                .allocate_ui(egui::vec2(REBOOT_WIDTH, theme::COMMAND_HEIGHT), |ui| {
-                    self.action_button(ui, super::Action::Reboot, enabled)
-                })
+                .allocate_ui(
+                    egui::vec2(ui.available_width().min(REBOOT_WIDTH), theme::COMMAND_HEIGHT),
+                    |ui| self.action_button(ui, super::Action::Reboot, enabled),
+                )
                 .inner;
             if sent {
                 self.param_batch.clear();
@@ -434,6 +435,7 @@ impl App {
             }
             _ => match &mut self.param_edit {
                 Some((editing, text, before)) if editing == name => {
+                    self.param_edit_drawn = true;
                     // A value that fits the type is a change at once; Enter or a click outside ends the edit.
                     let color = if parse_value(text, ptype).is_ok() {
                         theme::text()
@@ -485,6 +487,7 @@ impl App {
                     if button.on_hover_text("Click to edit").clicked() {
                         let before = self.param_changes.get(name).copied();
                         self.param_edit = Some((name.to_string(), text, before));
+                        self.param_edit_drawn = true;
                         ui.memory_mut(|m| m.request_focus(egui::Id::unique(("param_edit", name))));
                     }
                 }

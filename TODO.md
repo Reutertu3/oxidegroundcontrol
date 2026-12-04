@@ -191,8 +191,8 @@ against a simulated u-blox receiver on a pseudo-terminal only.
 
 - The bootloader protocol revision 2 is not supported. Revisions 3 to 5 are supported.
 - "Reboot vehicle and flash" does not examine the link type. Use it only when the vehicle is connected by USB.
-- The ArduPilot compass calibration saves the values automatically. There is no step for the user to accept or
-  reject the result.
+- The ArduPilot compass calibration saves the values automatically, as in Mission Planner. There is no step for
+  the user to accept or reject the result.
 - The mode switch position on PX4 uses the ArduPilot PWM limits (refer to 1.4 step 3).
 - The map overlays (vehicle, route, traffic labels) use the dark palette in both themes. They have black outlines
   for contrast on the map imagery.
@@ -210,7 +210,7 @@ ArduPilot mode needs these Mission Planner functions:
 
 - Compare a `.param` file with the vehicle side by side before the load (the load and the documentation are done).
 - DataFlash log download, graphs and analysis.
-- All ArduPilot setup pages: servo outputs, compass priority, optional hardware (rangefinder, airspeed, optical
+- All ArduPilot setup pages: servo outputs, optional hardware (rangefinder, airspeed, optical
   flow, OSD) and MAVLink signing.
 - Mission items of ArduPilot only (DO_JUMP and the conditional commands), splines, and the auto grid.
 - OxideSim started from the application (refer to the TODO.md of OxideSim).

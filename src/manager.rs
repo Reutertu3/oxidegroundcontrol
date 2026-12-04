@@ -20,6 +20,8 @@ use crate::params::ParamStore;
 use crate::vehicle::{Firmware, Target, Vehicle};
 
 const HEARTBEAT_PERIOD: Duration = Duration::from_secs(1);
+/// SYSTEM_TIME older than this, with heartbeats: the link was lost, or the vehicle restarted.
+const TIME_STALE: Duration = Duration::from_secs(3);
 const TICK: Duration = Duration::from_millis(100);
 const PORT_SCAN_PERIOD: Duration = Duration::from_secs(1);
 /// A port must exist this long before autoconnect opens it, so a booting board can leave its bootloader.
@@ -461,10 +463,34 @@ impl Worker {
             let Some(v) = s.vehicles.get_mut(&system) else {
                 return;
             };
+            let from_target = v.vehicle.target.is_some_and(|t| t.component == header.component_id);
+            let restarted = match msg {
+                MavMessage::SYSTEM_TIME(t) => from_target && restarted(v.vehicle.uptime, t.time_boot_ms),
+                _ => false,
+            };
+            // A reboot resets the stream rates, so SYSTEM_TIME can stop. Ask for it again to find the restart.
+            let time_stale = matches!(msg, MavMessage::HEARTBEAT(_))
+                && from_target
+                && v.vehicle
+                    .uptime
+                    .is_some_and(|(_, at)| now.saturating_duration_since(at) > TIME_STALE);
             v.vehicle.apply(header, msg);
             let Some(target) = v.vehicle.target else {
                 return;
             };
+            if time_stale && !is_new_autopilot {
+                out.extend(request_streams(v, target));
+                let system_time = [2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+                out.push(command(target, MavCmd::MAV_CMD_REQUEST_MESSAGE, system_time));
+            }
+            if restarted && !is_new_autopilot {
+                // A reboot can change parameters, for example the compass order.
+                v.vehicle.log(
+                    MavSeverity::MAV_SEVERITY_INFO,
+                    "The vehicle restarted. Reading the parameters again.",
+                );
+                out.push(v.params.request_all(target, now));
+            }
             if let Some(c) = &mut v.calibration {
                 c.handle(msg);
             }
@@ -786,20 +812,32 @@ fn forget(s: &mut Shared, ids: &[u8]) {
     }
 }
 
-fn on_new_vehicle(v: &mut VehicleCtx, target: Target, now: Instant) -> Vec<MavMessage> {
-    let mut out = Vec::new();
-    let ardupilot = v.vehicle.firmware == Firmware::ArduPilot;
-    v.params.bytewise = v.vehicle.firmware == Firmware::Px4;
-    if ardupilot {
-        // Deprecated in MAVLink, but ArduPilot links without configured SRx rates need it.
-        #[allow(deprecated)]
-        out.push(MavMessage::REQUEST_DATA_STREAM(apm::REQUEST_DATA_STREAM_DATA {
+/// True when the boot time of the vehicle went back, so it started again. Two seconds of margin allow for
+/// messages that arrive out of order.
+fn restarted(last: Option<(Duration, Instant)>, time_boot_ms: u32) -> bool {
+    last.is_some_and(|(boot, _)| u128::from(time_boot_ms) + 2000 < boot.as_millis())
+}
+
+fn request_streams(v: &VehicleCtx, target: Target) -> Option<MavMessage> {
+    // Deprecated in MAVLink, but ArduPilot links without configured SRx rates need it.
+    #[allow(deprecated)]
+    (v.vehicle.firmware == Firmware::ArduPilot).then_some(MavMessage::REQUEST_DATA_STREAM(
+        apm::REQUEST_DATA_STREAM_DATA {
             req_message_rate: ARDUPILOT_STREAM_HZ,
             target_system: target.system,
             target_component: target.component,
             req_stream_id: apm::MavDataStream::MAV_DATA_STREAM_ALL,
             start_stop: 1,
-        }));
+        },
+    ))
+}
+
+fn on_new_vehicle(v: &mut VehicleCtx, target: Target, now: Instant) -> Vec<MavMessage> {
+    let mut out = Vec::new();
+    let ardupilot = v.vehicle.firmware == Firmware::ArduPilot;
+    v.params.bytewise = v.vehicle.firmware == Firmware::Px4;
+    out.extend(request_streams(v, target));
+    if ardupilot {
         // The banner names the board. The vehicle sends it at boot, which can be before the link.
         out.push(command(target, MavCmd::MAV_CMD_DO_SEND_BANNER, [0.0; 7]));
     }
@@ -926,6 +964,15 @@ fn vehicle_command(v: &mut VehicleCtx, cmd: VehicleCmd, now: Instant) -> Vec<Mav
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_boot_time_that_goes_back_is_a_restart() {
+        let at = |ms| Some((Duration::from_millis(ms), Instant::now()));
+        assert!(restarted(at(600_000), 3_000));
+        assert!(!restarted(at(600_000), 601_000));
+        assert!(!restarted(at(600_000), 599_000), "a late message is not a restart");
+        assert!(!restarted(None, 3_000));
+    }
 
     fn heartbeat(autopilot: apm::MavAutopilot) -> MavMessage {
         MavMessage::HEARTBEAT(apm::HEARTBEAT_DATA {

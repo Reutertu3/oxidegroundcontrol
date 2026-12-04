@@ -135,6 +135,23 @@ fn mag_slots(px4: bool) -> Vec<MagSlot> {
         .collect()
 }
 
+fn ap_suffix(n: usize) -> String {
+    if n == 1 { String::new() } else { n.to_string() }
+}
+
+/// One row of the compass table: the priority (from 1), the device ID and the index of its slot in `mag_slots`.
+/// ArduPilot sorts its slots by COMPASS_PRIOn_ID only at boot, so a new order shows here before the reboot.
+fn ap_compass_rows(value: impl Fn(&str) -> Option<f64>) -> Vec<(usize, f64, Option<usize>)> {
+    let dev = |j: usize| value(&format!("COMPASS_DEV_ID{}", ap_suffix(j)));
+    (1..=3)
+        .filter_map(|k| match value(&format!("COMPASS_PRIO{k}_ID")) {
+            Some(id) => (id != 0.0).then(|| (k, id, (1..=3).find(|&j| dev(j) == Some(id)).map(|j| j - 1))),
+            // Firmware without priorities: the slot is the priority.
+            None => dev(k).filter(|id| *id != 0.0).map(|id| (k, id, Some(k - 1))),
+        })
+        .collect()
+}
+
 const AP_FS_ACTIONS: Options = &[
     (0.0, "Disabled"),
     (1.0, "Return"),
@@ -606,7 +623,6 @@ impl App {
                             .min_size(egui::vec2(NAV_WIDTH, theme::COMMAND_HEIGHT));
                         if ui.add(button).clicked() {
                             self.setup_tab = tab;
-                            self.param_edit = None;
                         }
                     }
                     ui.add_space(theme::SPACE_4);
@@ -894,6 +910,7 @@ impl App {
                             sensors::Health::Ok => ("OK", theme::engaged()),
                             sensors::Health::Unhealthy => ("UNHEALTHY", theme::warning()),
                             sensors::Health::Disabled => ("DISABLED", theme::muted()),
+                            sensors::Health::Idle => ("IDLE", theme::muted()),
                         };
                         theme::chip(ui, text, color);
                         if i % 3 == 2 {
@@ -960,29 +977,49 @@ impl App {
 
         theme::section(ui, "Compasses");
         let p = |name: &str| s.params.params.get(name).map(|p| p.value);
-        let slots: Vec<MagSlot> = mag_slots(px4)
-            .into_iter()
-            .filter(|m| p(&m.id).is_some_and(|id| id != 0.0))
-            .collect();
-        if slots.is_empty() {
+        let all = mag_slots(px4);
+        let rows = if px4 {
+            all.iter()
+                .enumerate()
+                .filter_map(|(i, m)| p(&m.id).filter(|id| *id != 0.0).map(|id| (i + 1, id, Some(i))))
+                .collect()
+        } else {
+            ap_compass_rows(|n| self.shown_value(s, n))
+        };
+        let mut move_up = None;
+        if rows.is_empty() {
             ui.label(theme::caption("The vehicle reports no compass."));
         } else {
             egui::Grid::new("compasses")
                 .num_columns(5)
                 .spacing(GRID)
                 .show(ui, |ui| {
-                    for head in ["", "Device", "Use", "Internal or external", "Orientation"] {
+                    for head in ["Priority", "Device", "Use", "Internal or external", "Orientation"] {
                         ui.label(theme::caption(head));
                     }
                     ui.end_row();
-                    for (i, m) in slots.iter().enumerate() {
-                        ui.label(format!("Priority {}", i + 1)).on_hover_text(&m.id);
-                        let id = p(&m.id).unwrap_or(0.0) as i64 as u32;
+                    for &(k, id, slot) in &rows {
+                        let m = slot.map(|j| &all[j]);
+                        let (prio_param, use_param) = match m {
+                            Some(m) if px4 => (m.id.clone(), m.enable.clone()),
+                            _ => (format!("COMPASS_PRIO{k}_ID"), format!("COMPASS_USE{}", ap_suffix(k))),
+                        };
+                        ui.horizontal(|ui| {
+                            ui.label(k.to_string()).on_hover_text(&prio_param);
+                            if !px4 && k > 1 && ui.small_button("⬆").on_hover_text("Move up").clicked() {
+                                move_up = Some(k);
+                            }
+                        });
+                        let id = id as i64 as u32;
                         ui.vertical(|ui| match sensors::decode(id, sensors::Kind::Compass, px4) {
                             Some(d) => {
                                 ui.add(egui::Label::new(d.chip.unwrap_or("Unknown chip")).extend())
                                     .on_hover_text(format!("Device ID {id}"));
                                 ui.add(egui::Label::new(theme::caption(d.bus)).extend());
+                                let Some(m) = m else {
+                                    ui.label(theme::caption("Not connected").color(theme::caution()));
+                                    return;
+                                };
                                 if let Some(on_board) = sensors::on_board(id, px4) {
                                     self.compass_place(ui, s, on_board, m.mount.as_deref());
                                 }
@@ -1006,15 +1043,19 @@ impl App {
                         });
                         if px4 {
                             // PX4 has a priority instead of a use flag; 0 is disabled.
-                            self.doc_value(ui, s, docs, &m.enable);
+                            self.doc_value(ui, s, docs, &use_param);
                         } else {
-                            let mut on = self.shown_value(s, &m.enable).is_some_and(|v| v != 0.0);
-                            if ui.checkbox(&mut on, "").on_hover_text(&m.enable).changed()
-                                && let Some(current) = p(&m.enable)
+                            let mut on = self.shown_value(s, &use_param).is_some_and(|v| v != 0.0);
+                            if ui.checkbox(&mut on, "").on_hover_text(&use_param).changed()
+                                && let Some(current) = p(&use_param)
                             {
-                                self.stage(&m.enable, if on { 1.0 } else { 0.0 }, current);
+                                self.stage(&use_param, if on { 1.0 } else { 0.0 }, current);
                             }
                         }
+                        let Some(m) = m else {
+                            ui.end_row();
+                            continue;
+                        };
                         match &m.mount {
                             Some(mount) => self.doc_value(ui, s, docs, mount),
                             None => {
@@ -1029,6 +1070,12 @@ impl App {
                         ui.end_row();
                     }
                 });
+            if rows.iter().any(|&(k, _, slot)| slot != Some(k - 1)) {
+                ui.label(
+                    theme::caption("The new compass order takes effect after you write it and reboot the vehicle.")
+                        .color(theme::caution()),
+                );
+            }
             if !px4 {
                 let spare = (4..=8)
                     .filter_map(|n| p(&format!("COMPASS_DEV_ID{n}")).filter(|id| *id != 0.0))
@@ -1040,6 +1087,24 @@ impl App {
                         "Found but not used, because the vehicle uses three compasses at most: {}.",
                         spare.join(", ")
                     )));
+                }
+            }
+        }
+
+        // The use flags belong to the priority, not to the compass, so they move with it.
+        if let Some(k) = move_up {
+            for [a, b] in [
+                [format!("COMPASS_PRIO{}_ID", k - 1), format!("COMPASS_PRIO{k}_ID")],
+                [
+                    format!("COMPASS_USE{}", ap_suffix(k - 1)),
+                    format!("COMPASS_USE{}", ap_suffix(k)),
+                ],
+            ] {
+                if let (Some(va), Some(vb), Some(ca), Some(cb)) =
+                    (self.shown_value(s, &a), self.shown_value(s, &b), p(&a), p(&b))
+                {
+                    self.stage(&a, vb, ca);
+                    self.stage(&b, va, cb);
                 }
             }
         }
@@ -1564,6 +1629,24 @@ mod tests {
         assert_eq!(compass_mount("COMPASS_DEV_ID4", p), None);
         assert_eq!(compass_mount("CAL_MAG0_ID", p), Some("Internal"));
         assert_eq!(compass_mount("CAL_MAG1_ID", p), Some("External"));
+    }
+
+    #[test]
+    fn compass_rows_follow_the_priorities() {
+        // Priority 1 moved to the compass in slot 2; the slots are sorted again only at boot.
+        let p = |name: &str| match name {
+            "COMPASS_DEV_ID" | "COMPASS_PRIO2_ID" => Some(10.0),
+            "COMPASS_DEV_ID2" | "COMPASS_PRIO1_ID" => Some(20.0),
+            "COMPASS_PRIO3_ID" => Some(30.0),
+            _ => None,
+        };
+        assert_eq!(
+            ap_compass_rows(p),
+            vec![(1, 20.0, Some(1)), (2, 10.0, Some(0)), (3, 30.0, None)]
+        );
+        // Firmware without priorities.
+        let old = |name: &str| (name == "COMPASS_DEV_ID2").then_some(20.0);
+        assert_eq!(ap_compass_rows(old), vec![(2, 20.0, Some(1))]);
     }
 
     #[test]

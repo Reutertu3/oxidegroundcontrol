@@ -7,6 +7,7 @@ use super::{App, theme};
 use crate::calibration::{CalState, SIDES, Sensor};
 use crate::firmware::{self, Image, Stage};
 use crate::manager::{Command, Shared, VehicleCmd, VehicleCtx};
+use crate::param_meta::MetaMap;
 use crate::releases::{Channel, Stack, Vehicle};
 use crate::sensors;
 use crate::vehicle::{Firmware, RATE_WINDOW};
@@ -55,6 +56,84 @@ const GRAPH_HEIGHT: f32 = 160.0;
 const MIN_GRAPH_SCALE: f32 = 10.0;
 
 pub(super) type Options = &'static [(f64, &'static str)];
+
+const AP_MAG_SETTINGS: &[(&str, &str)] = &[
+    ("COMPASS_ENABLE", "Compasses"),
+    ("COMPASS_CAL_FIT", "Calibration fitness"),
+    ("COMPASS_AUTO_ROT", "Find the orientation"),
+    ("COMPASS_LEARN", "Learn offsets in flight"),
+    ("COMPASS_OFFS_MAX", "Largest offset"),
+    ("COMPASS_AUTODEC", "Automatic declination"),
+    ("COMPASS_DEC", "Declination"),
+    ("AHRS_ORIENTATION", "Board orientation"),
+];
+
+const PX4_MAG_SETTINGS: &[(&str, &str)] = &[
+    ("SYS_HAS_MAG", "Compasses"),
+    ("CAL_MAG_SIDES", "Calibration sides"),
+    ("SENS_MAG_AUTOROT", "Find the orientation"),
+    ("SENS_MAG_AUTOCAL", "Calibrate in flight"),
+    ("SENS_BOARD_ROT", "Board orientation"),
+];
+
+/// The parameters of one compass slot. ArduPilot sorts its slots by priority at boot.
+struct MagSlot {
+    id: String,
+    /// ArduPilot: the use flag. PX4: the priority, where 0 disables the compass.
+    enable: String,
+    /// ArduPilot only: internal or external.
+    mount: Option<String>,
+    orient: String,
+    offsets: Option<[String; 3]>,
+}
+
+/// "Internal" or "External" for a compass, from the parameter that holds its device ID.
+fn compass_mount(id_param: &str, value: impl Fn(&str) -> Option<f64>) -> Option<&'static str> {
+    let (param, internal) = match id_param.strip_prefix("COMPASS_DEV_ID") {
+        Some("") => ("COMPASS_EXTERNAL".to_string(), 0.0),
+        Some(n) => (format!("COMPASS_EXTERN{n}"), 0.0),
+        // PX4 marks an internal compass with rotation -1.
+        None => (
+            format!("CAL_MAG{}_ROT", id_param.strip_prefix("CAL_MAG")?.strip_suffix("_ID")?),
+            -1.0,
+        ),
+    };
+    Some(if value(&param)? == internal {
+        "Internal"
+    } else {
+        "External"
+    })
+}
+
+fn mag_slots(px4: bool) -> Vec<MagSlot> {
+    if px4 {
+        return (0..4)
+            .map(|n| MagSlot {
+                id: format!("CAL_MAG{n}_ID"),
+                enable: format!("CAL_MAG{n}_PRIO"),
+                mount: None,
+                orient: format!("CAL_MAG{n}_ROT"),
+                offsets: None,
+            })
+            .collect();
+    }
+    (1..=3)
+        .map(|n| {
+            let suffix = if n == 1 { String::new() } else { n.to_string() };
+            MagSlot {
+                id: format!("COMPASS_DEV_ID{suffix}"),
+                enable: format!("COMPASS_USE{suffix}"),
+                mount: Some(if n == 1 {
+                    "COMPASS_EXTERNAL".into()
+                } else {
+                    format!("COMPASS_EXTERN{n}")
+                }),
+                orient: format!("COMPASS_ORIENT{suffix}"),
+                offsets: Some(["X", "Y", "Z"].map(|a| format!("COMPASS_OFS{suffix}_{a}"))),
+            }
+        })
+        .collect()
+}
 
 const AP_FS_ACTIONS: Options = &[
     (0.0, "Disabled"),
@@ -455,11 +534,7 @@ impl App {
                     }
                 }
             }
-            if staged.is_some() {
-                ui.label(theme::caption("Not written").color(theme::caution()));
-            } else {
-                super::params::write_status(ui, s.params.write_state(name));
-            }
+            self.change_status(ui, s, name);
         });
     }
 
@@ -531,6 +606,7 @@ impl App {
                             .min_size(egui::vec2(NAV_WIDTH, theme::COMMAND_HEIGHT));
                         if ui.add(button).clicked() {
                             self.setup_tab = tab;
+                            self.param_edit = None;
                         }
                     }
                     ui.add_space(theme::SPACE_4);
@@ -539,7 +615,9 @@ impl App {
                 });
                 ui.separator();
                 ui.vertical(|ui| {
-                    egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+                    // A fixed width keeps the panel still when the tab or its content changes.
+                    ui.set_width(ui.available_width());
+                    egui::ScrollArea::both().auto_shrink(false).show(ui, |ui| {
                         let connected = s.vehicle.connected();
                         if !connected && self.setup_tab != Tab::Firmware {
                             ui.label(theme::caption("Connect a vehicle to set it up."));
@@ -693,11 +771,6 @@ impl App {
             Some(label)
         };
         let ident = |t: String| RichText::new(t).monospace();
-        let heading = |ui: &mut egui::Ui, text: &str| {
-            ui.add_space(theme::SPACE_4);
-            ui.label(RichText::new(text).strong());
-            ui.add_space(theme::SPACE_1);
-        };
 
         let size = egui::vec2(super::params::REBOOT_WIDTH, theme::COMMAND_HEIGHT);
         ui.allocate_ui(size, |ui| {
@@ -780,7 +853,7 @@ impl App {
             short.push(("RC channels".to_string(), rc.into()));
         }
         summary_grid(ui, "summary", short, long);
-        heading(ui, "Sensors");
+        theme::section(ui, "Sensors");
         egui::Grid::new("devices").num_columns(3).spacing(GRID).show(ui, |ui| {
             let mut any = false;
             for (kind, role, param) in sensors::id_params(px4) {
@@ -791,7 +864,15 @@ impl App {
                 ui.label(theme::caption(role)).on_hover_text(&param);
                 ui.label(device.chip.unwrap_or("Unknown chip"))
                     .on_hover_text(format!("Device ID {id}"));
-                ui.label(theme::caption(device.bus));
+                let place = if kind == sensors::Kind::Compass {
+                    sensors::on_board(id, px4)
+                        .map(|b| if b { "Internal" } else { "External" })
+                        .or_else(|| compass_mount(&param, p))
+                } else {
+                    None
+                };
+                let bus = place.map_or(device.bus.clone(), |place| format!("{place}, {}", device.bus));
+                ui.label(theme::caption(bus));
                 ui.end_row();
                 any = true;
             }
@@ -799,7 +880,7 @@ impl App {
                 ui.label(theme::caption("The vehicle reports no sensor device IDs."));
             }
         });
-        heading(ui, "Sensor health");
+        theme::section(ui, "Sensor health");
         match v.sensors {
             None => {
                 ui.label(theme::caption("The vehicle did not send SYS_STATUS."));
@@ -823,7 +904,7 @@ impl App {
             }
         }
         if !px4 {
-            heading(ui, "Peripherals");
+            theme::section(ui, "Peripherals");
             let (mut short, mut long) = (Vec::new(), Vec::new());
             for (name, label) in PERIPHERALS {
                 // 0 is "None" for these parameters, except "Normal" (PWM) for the motor protocol.
@@ -855,6 +936,11 @@ impl App {
     fn sensors_tab(&mut self, ui: &mut egui::Ui, s: &VehicleCtx) {
         let running = s.calibration.as_ref().is_some_and(|c| c.running());
         let idle = !running && !s.vehicle.armed;
+        let px4 = s.vehicle.firmware == Firmware::Px4;
+        let docs = self.param_docs(ui.ctx(), s).0;
+        let docs = docs.as_deref();
+        ui.label(RichText::new("Calibration").strong());
+        ui.add_space(theme::SPACE_1);
         if s.vehicle.armed {
             ui.label(RichText::new("⚠ Disarm the vehicle to calibrate.").color(theme::caution()));
         }
@@ -868,19 +954,166 @@ impl App {
                 ui.end_row();
             }
         });
-        let Some(c) = &s.calibration else {
-            return;
-        };
-        ui.separator();
-        ui.add_space(theme::SPACE_2);
-        theme::title(ui, c.sensor.name());
+        if let Some(c) = &s.calibration {
+            self.calibration_status(ui, c);
+        }
+
+        theme::section(ui, "Compasses");
+        let p = |name: &str| s.params.params.get(name).map(|p| p.value);
+        let slots: Vec<MagSlot> = mag_slots(px4)
+            .into_iter()
+            .filter(|m| p(&m.id).is_some_and(|id| id != 0.0))
+            .collect();
+        if slots.is_empty() {
+            ui.label(theme::caption("The vehicle reports no compass."));
+        } else {
+            egui::Grid::new("compasses")
+                .num_columns(5)
+                .spacing(GRID)
+                .show(ui, |ui| {
+                    for head in ["", "Device", "Use", "Internal or external", "Orientation"] {
+                        ui.label(theme::caption(head));
+                    }
+                    ui.end_row();
+                    for (i, m) in slots.iter().enumerate() {
+                        ui.label(format!("Priority {}", i + 1)).on_hover_text(&m.id);
+                        let id = p(&m.id).unwrap_or(0.0) as i64 as u32;
+                        ui.vertical(|ui| match sensors::decode(id, sensors::Kind::Compass, px4) {
+                            Some(d) => {
+                                ui.add(egui::Label::new(d.chip.unwrap_or("Unknown chip")).extend())
+                                    .on_hover_text(format!("Device ID {id}"));
+                                ui.add(egui::Label::new(theme::caption(d.bus)).extend());
+                                if let Some(on_board) = sensors::on_board(id, px4) {
+                                    self.compass_place(ui, s, on_board, m.mount.as_deref());
+                                }
+                                if let Some([Some(x), Some(y), Some(z)]) =
+                                    m.offsets.as_ref().map(|o| o.each_ref().map(|n| p(n)))
+                                {
+                                    let max = p("COMPASS_OFFS_MAX").unwrap_or(f64::INFINITY);
+                                    let text = theme::caption(format!("Offsets {x:.0}, {y:.0}, {z:.0}"));
+                                    let text = if [x, y, z].iter().any(|v| v.abs() > max) {
+                                        text.color(theme::warning())
+                                    } else {
+                                        text
+                                    };
+                                    ui.add(egui::Label::new(text).extend())
+                                        .on_hover_text("From the last calibration, in milligauss");
+                                }
+                            }
+                            None => {
+                                ui.label("—");
+                            }
+                        });
+                        if px4 {
+                            // PX4 has a priority instead of a use flag; 0 is disabled.
+                            self.doc_value(ui, s, docs, &m.enable);
+                        } else {
+                            let mut on = self.shown_value(s, &m.enable).is_some_and(|v| v != 0.0);
+                            if ui.checkbox(&mut on, "").on_hover_text(&m.enable).changed()
+                                && let Some(current) = p(&m.enable)
+                            {
+                                self.stage(&m.enable, if on { 1.0 } else { 0.0 }, current);
+                            }
+                        }
+                        match &m.mount {
+                            Some(mount) => self.doc_value(ui, s, docs, mount),
+                            None => {
+                                ui.label("");
+                            }
+                        }
+                        // ArduPilot turns an internal compass with the board; its own orientation has no effect.
+                        let internal = m.mount.as_deref().is_some_and(|n| self.shown_value(s, n) == Some(0.0));
+                        ui.add_enabled_ui(!internal, |ui| self.doc_value(ui, s, docs, &m.orient))
+                            .response
+                            .on_disabled_hover_text("An internal compass turns with the board orientation");
+                        ui.end_row();
+                    }
+                });
+            if !px4 {
+                let spare = (4..=8)
+                    .filter_map(|n| p(&format!("COMPASS_DEV_ID{n}")).filter(|id| *id != 0.0))
+                    .filter_map(|id| sensors::decode(id as i64 as u32, sensors::Kind::Compass, false))
+                    .map(|d| format!("{} ({})", d.chip.unwrap_or("Unknown chip"), d.bus))
+                    .collect::<Vec<_>>();
+                if !spare.is_empty() {
+                    ui.label(theme::caption(format!(
+                        "Found but not used, because the vehicle uses three compasses at most: {}.",
+                        spare.join(", ")
+                    )));
+                }
+            }
+        }
+
+        theme::section(ui, "Compass settings");
+        let rows: &[(&str, &str)] = if px4 { PX4_MAG_SETTINGS } else { AP_MAG_SETTINGS };
+        egui::Grid::new("compass_settings")
+            .num_columns(2)
+            .spacing(GRID)
+            .show(ui, |ui| {
+                for (name, label) in rows {
+                    if !s.params.params.contains_key(*name) {
+                        continue;
+                    }
+                    ui.label(*label).on_hover_text(*name);
+                    // A declination that the vehicle sets itself cannot be changed.
+                    let automatic =
+                        *name == "COMPASS_DEC" && self.shown_value(s, "COMPASS_AUTODEC").is_some_and(|v| v != 0.0);
+                    ui.horizontal(|ui| {
+                        ui.add_enabled_ui(!automatic, |ui| self.doc_value(ui, s, docs, name));
+                        if let Some(units) = docs.and_then(|d| d.get(*name)).map(|m| m.units.as_str()) {
+                            ui.label(theme::caption(units));
+                        }
+                        self.change_status(ui, s, name);
+                    });
+                    ui.end_row();
+                }
+            });
+    }
+
+    /// The state of a running or finished calibration.
+    fn calibration_status(&mut self, ui: &mut egui::Ui, c: &crate::calibration::Calibration) {
+        theme::section(ui, c.sensor.name());
         let (status, color) = match &c.state {
             CalState::Running => ("In progress".to_string(), theme::command()),
             CalState::Done => ("Done".to_string(), theme::engaged()),
             CalState::Failed(why) => (why.clone(), theme::warning()),
         };
         theme::chip(ui, &status, color);
-        ui.add(theme::bar(c.progress as f32 / 100.0).show_percentage());
+        if c.compasses.is_empty() {
+            ui.add(theme::bar(c.progress as f32 / 100.0).show_percentage());
+        } else {
+            egui::Grid::new("compass_cal")
+                .num_columns(3)
+                .spacing(GRID)
+                .show(ui, |ui| {
+                    for (id, m) in &c.compasses {
+                        ui.label(format!("Priority {}", id + 1));
+                        ui.add(
+                            theme::bar(m.progress as f32 / 100.0)
+                                .show_percentage()
+                                .desired_width(GRAPH_WIDTH / 2.0),
+                        );
+                        match (m.ok, m.fitness) {
+                            (Some(ok), Some(fit)) => {
+                                let (text, color) = if ok {
+                                    ("OK", theme::engaged())
+                                } else {
+                                    ("FAILED", theme::warning())
+                                };
+                                ui.horizontal(|ui| {
+                                    theme::chip(ui, text, color);
+                                    ui.label(theme::caption(format!("Fitness {fit:.1} mGauss")))
+                                        .on_hover_text("The RMS error of the fit. COMPASS_CAL_FIT is the limit.");
+                                });
+                            }
+                            _ => {
+                                ui.label("");
+                            }
+                        }
+                        ui.end_row();
+                    }
+                });
+        }
         ui.label(&c.instruction);
         if let Some(sides) = c.sides {
             ui.horizontal_wrapped(|ui| {
@@ -902,6 +1135,50 @@ impl App {
                 self.cmd(VehicleCmd::CancelCalibration);
             }
         });
+    }
+
+    /// A control for one parameter, filled from its documentation: a list, check boxes or a number.
+    fn doc_value(&mut self, ui: &mut egui::Ui, s: &VehicleCtx, docs: Option<&MetaMap>, name: &str) {
+        let Some(param) = s.params.params.get(name) else {
+            ui.label("—");
+            return;
+        };
+        let shown = self.param_changes.get(name).copied().unwrap_or(param.value);
+        let meta = docs.and_then(|d| d.get(name));
+        if let Some(value) = self.value_control(ui, name, shown, param.ptype, meta) {
+            self.stage(name, value, param.value);
+        }
+    }
+
+    /// Where the bus puts a compass, and a warning when the internal or external setting says otherwise.
+    fn compass_place(&self, ui: &mut egui::Ui, s: &VehicleCtx, on_board: bool, mount: Option<&str>) {
+        let place = if on_board { "Internal bus" } else { "External bus" };
+        let set_external = mount.and_then(|n| self.shown_value(s, n)).map(|v| v != 0.0);
+        let label = match set_external {
+            Some(external) if external == on_board => {
+                let set = if external { "external" } else { "internal" };
+                egui::Label::new(theme::caption(format!("⚠ {place}, but set to {set}")).color(theme::caution()))
+            }
+            _ => egui::Label::new(theme::caption(place)),
+        };
+        ui.add(label.extend()).on_hover_text(
+            "From the bus of the device ID. ArduPilot treats I2C bus 0 as internal unless the board sets otherwise.",
+        );
+    }
+
+    /// The staged value of a parameter, else the value of the vehicle.
+    fn shown_value(&self, s: &VehicleCtx, name: &str) -> Option<f64> {
+        let current = s.params.params.get(name).map(|p| p.value);
+        self.param_changes.get(name).copied().or(current)
+    }
+
+    /// "Not written" for a staged change, else the state of the last write.
+    fn change_status(&self, ui: &mut egui::Ui, s: &VehicleCtx, name: &str) {
+        if self.param_changes.contains_key(name) {
+            ui.label(theme::caption("Not written").color(theme::caution()));
+        } else {
+            super::params::write_status(ui, s.params.write_state(name));
+        }
     }
 
     fn radio_tab(&mut self, ui: &mut egui::Ui, s: &VehicleCtx) {
@@ -1272,6 +1549,21 @@ mod tests {
                 ("RC3_TRIM".into(), 1100.0),
             ]
         );
+    }
+
+    #[test]
+    fn compasses_are_internal_or_external() {
+        let p = |name: &str| match name {
+            "COMPASS_EXTERNAL" => Some(1.0),
+            "COMPASS_EXTERN2" | "CAL_MAG1_ROT" => Some(0.0),
+            "CAL_MAG0_ROT" => Some(-1.0),
+            _ => None,
+        };
+        assert_eq!(compass_mount("COMPASS_DEV_ID", p), Some("External"));
+        assert_eq!(compass_mount("COMPASS_DEV_ID2", p), Some("Internal"));
+        assert_eq!(compass_mount("COMPASS_DEV_ID4", p), None);
+        assert_eq!(compass_mount("CAL_MAG0_ID", p), Some("Internal"));
+        assert_eq!(compass_mount("CAL_MAG1_ID", p), Some("External"));
     }
 
     #[test]

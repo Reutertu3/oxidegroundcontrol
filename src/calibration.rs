@@ -67,6 +67,15 @@ pub enum CalState {
     Failed(String),
 }
 
+/// The calibration of one ArduPilot compass.
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+pub struct MagCal {
+    pub progress: u8,
+    pub ok: Option<bool>,
+    /// RMS error of the fit in milligauss. Smaller is better.
+    pub fitness: Option<f32>,
+}
+
 pub struct Calibration {
     pub sensor: Sensor,
     pub state: CalState,
@@ -77,8 +86,8 @@ pub struct Calibration {
     pub current_side: Option<usize>,
     /// ArduPilot accelerometer: the orientation the vehicle waits for the user to confirm.
     pub awaiting_position: Option<u32>,
-    /// ArduPilot compass: progress and result per compass.
-    compasses: BTreeMap<u8, (u8, Option<bool>)>,
+    /// ArduPilot compass: progress and result per compass, by compass index.
+    pub compasses: BTreeMap<u8, MagCal>,
     target: Target,
     firmware: Firmware,
 }
@@ -186,19 +195,24 @@ impl Calibration {
                 }
             }
             MavMessage::MAG_CAL_PROGRESS(p) => {
-                self.compasses.entry(p.compass_id).or_default().0 = p.completion_pct;
-                self.progress = self.compasses.values().map(|c| c.0).min().unwrap_or(0);
+                self.compasses.entry(p.compass_id).or_default().progress = p.completion_pct;
+                self.progress = self.compasses.values().map(|c| c.progress).min().unwrap_or(0);
             }
             MavMessage::MAG_CAL_REPORT(r) => {
                 let ok = r.cal_status == MagCalStatus::MAG_CAL_SUCCESS;
-                self.compasses.entry(r.compass_id).or_default().1 = Some(ok);
-                if self.compasses.values().all(|c| c.1.is_some()) {
-                    if self.compasses.values().all(|c| c.1 == Some(true)) {
+                let cal = self.compasses.entry(r.compass_id).or_default();
+                cal.ok = Some(ok);
+                cal.fitness = Some(r.fitness);
+                if ok {
+                    cal.progress = 100;
+                }
+                if self.compasses.values().all(|c| c.ok.is_some()) {
+                    if self.compasses.values().all(|c| c.ok == Some(true)) {
                         self.finish(CalState::Done);
                         self.instruction = "Reboot the vehicle to use the new offsets".into();
                     } else {
                         self.finish(CalState::Failed(
-                            "Compass calibration failed, try again away from metal".into(),
+                            "Compass calibration failed. Try again away from metal, or set a relaxed fitness".into(),
                         ));
                     }
                 }
@@ -320,6 +334,7 @@ mod tests {
             MavMessage::MAG_CAL_REPORT(apm::MAG_CAL_REPORT_DATA {
                 compass_id: id,
                 cal_status,
+                fitness: 12.5,
                 ..Default::default()
             })
         };
@@ -328,6 +343,8 @@ mod tests {
         assert_eq!(c.progress, 40);
         c.handle(&report(0, MagCalStatus::MAG_CAL_SUCCESS));
         assert!(c.running());
+        let first = c.compasses[&0];
+        assert_eq!((first.progress, first.ok, first.fitness), (100, Some(true), Some(12.5)));
         c.handle(&report(1, MagCalStatus::MAG_CAL_FAILED));
         assert!(matches!(c.state, CalState::Failed(_)));
     }

@@ -309,6 +309,13 @@ pub fn title(ui: &mut egui::Ui, text: &str) {
     ui.label(RichText::new(text).heading());
 }
 
+/// The heading of a section in a panel, 16 below the section above it.
+pub fn section(ui: &mut egui::Ui, text: &str) {
+    ui.add_space(SPACE_4);
+    ui.label(RichText::new(text).strong());
+    ui.add_space(SPACE_1);
+}
+
 pub fn caption(text: impl Into<String>) -> RichText {
     RichText::new(text).size(TYPE_CAPTION).color(muted())
 }

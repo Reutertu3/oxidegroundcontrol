@@ -6,6 +6,23 @@ All important changes to OxideGroundControl are in this file. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Sensors:** The tab has three sections: Calibration, Compasses and Compass settings. For each compass you can
+  see the chip, the bus, internal or external and the offsets. You can set Use, internal or external, and the
+  orientation. Compass settings has the calibration fitness (for example Relaxed), automatic orientation,
+  offset learning, declination and the board orientation. The lists come from the parameter documentation.
+- **Compass calibration:** Progress and fitness for each compass.
+- **Compass position:** The app finds an internal or external compass from the bus in its device ID. SPI is
+  internal. DroneCAN, MSP and serial are external. On ArduPilot, I2C bus 0 is internal and the other I2C buses are
+  external. The Summary shows "Internal" or "External". The Sensors tab shows a warning when the internal or
+  external setting does not agree with the bus.
+
+### Fixed
+
+- The Setup panel kept a different width on each tab and moved during a motor test. Now its width is fixed.
+- Escape on an open list also closed Setup, Parameters or Settings. Now it only closes the list.
+
 ## [0.1.8] - 2026-12-04
 
 ### Added

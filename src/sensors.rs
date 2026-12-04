@@ -52,6 +52,22 @@ pub fn decode(id: u32, kind: Kind, px4: bool) -> Option<Device> {
     Some(Device { chip, bus })
 }
 
+/// Whether a device is on the flight controller board, from its bus. `None` when the bus does not tell.
+/// SPI is on the board. DroneCAN, MSP and serial devices are external. ArduPilot treats I2C bus 0 as the internal
+/// bus and all other I2C buses as external, unless the board sets HAL_I2C_INTERNAL_MASK. PX4 boards set their
+/// external I2C buses one by one.
+pub fn on_board(id: u32, px4: bool) -> Option<bool> {
+    if id == 0 {
+        return None;
+    }
+    match (id & 0x7, px4) {
+        (2, _) => Some(true),
+        (3, _) | (5, _) | (6, _) => Some(false),
+        (1, false) => Some((id >> 3) & 0x1f == 0),
+        _ => None,
+    }
+}
+
 /// The parameters that hold the device IDs: (kind, role, parameter).
 pub fn id_params(px4: bool) -> Vec<(Kind, String, String)> {
     let mut out = Vec::new();
@@ -549,6 +565,18 @@ const PX4_SENSORS: &[(u8, &str)] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_bus_tells_internal_from_external() {
+        // MicoAir743v2: the built-in QMC5883L on I2C bus 0, a GPS compass on I2C bus 1.
+        assert_eq!(on_board(855297, false), Some(true));
+        assert_eq!(on_board(855305, false), Some(false));
+        // ICM42688 on SPI.
+        assert_eq!(on_board(0x34_00_0A, false), Some(true));
+        assert_eq!(on_board(0x01_7D_03, false), Some(false));
+        assert_eq!(on_board(855305, true), None);
+        assert_eq!(on_board(0, false), None);
+    }
 
     #[test]
     fn device_ids_of_a_dakefpv_h743() {

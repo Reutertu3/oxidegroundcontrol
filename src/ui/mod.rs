@@ -185,6 +185,7 @@ pub struct App {
     param_group: Option<String>,
     /// The parameter whose number is typed: its name, the text, and its staged change before the edit.
     param_edit: Option<(String, String, Option<f64>)>,
+    popup_was_open: bool,
     /// Values that the operator changed and did not write yet, and the vehicle (ID, generation) they belong to.
     param_changes: std::collections::BTreeMap<String, f64>,
     param_changes_of: Option<(u8, u64)>,
@@ -308,6 +309,7 @@ impl App {
             // Not a group: the view selects the first group when the parameters come.
             param_group: Some(String::new()),
             param_edit: None,
+            popup_was_open: false,
             param_changes: Default::default(),
             param_changes_of: None,
             param_batch: Vec::new(),
@@ -879,13 +881,14 @@ impl eframe::App for App {
             && ctx.input(|i| i.key_pressed(egui::Key::Escape))
             && !ctx.egui_wants_keyboard_input()
             && !ctx.any_popup_open()
+            && !self.popup_was_open
         {
             self.view = View::Fly;
         }
         self.top_bar(&ctx, &s, vc);
         self.follow_param_owner(vc);
         // An edit that is not on screen would keep Escape from the views.
-        if self.view != View::Params {
+        if !matches!(self.view, View::Params | View::Setup) {
             self.param_edit = None;
         }
         match self.view {
@@ -905,6 +908,8 @@ impl eframe::App for App {
             self.offline_window(&ctx);
         }
         self.notice_card(&ctx);
+        // egui closes a list on Escape before the check above can see it.
+        self.popup_was_open = ctx.any_popup_open();
     }
 
     /// Closes all links before the app ends, so that the serial ports are free for other programs at once.

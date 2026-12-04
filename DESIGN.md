@@ -155,6 +155,7 @@ No pill shapes. Inner radius is never larger than the outer radius.
 | Field, combo box | 28 | 8 × 4 | |
 | Chip / annunciator (`CHIP_HEIGHT`) | 22 | 8 × 0, text centred | Colour at 10 % fill, 1 pt frame in the same colour |
 | Progress bar | 8 | — | `RADIUS_CONTROL` |
+| Section heading (`theme::section`) | — | 16 above, 4 below | Strong body text. Splits a Setup tab into sections. |
 | Motor diagram (`MOTOR_DIAGRAM`) | 240 × 240 | — | Front at the top. Each motor has its test name, its motor number and a spin arrow in `spin_cw` or `spin_ccw` with the words CW or CCW. The motor that turns has a `command` outline. |
 
 ## Layout
@@ -169,6 +170,7 @@ No pill shapes. Inner radius is never larger than the outer radius.
 - Formation: the leader route is the mission line (`command`). Follower routes are 1.5 wide in `text` with a dark
   edge, and an "F1" or "F2" marker at their start.
 - Setup, Parameters and Settings: one centred panel, maximum 900 wide. The map behind it is dimmed.
+- The Setup content column has a fixed width. Content that is wider scrolls; the panel does not move.
 - The minimum window is 1024 × 640.
 
 ## Motion

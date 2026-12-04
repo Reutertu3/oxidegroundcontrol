@@ -385,7 +385,7 @@ impl App {
 
     /// The value control: a list for named values, check boxes for a bitmask, otherwise a number. Returns the
     /// value that the operator selected.
-    fn value_control(
+    pub(super) fn value_control(
         &mut self,
         ui: &mut egui::Ui,
         name: &str,

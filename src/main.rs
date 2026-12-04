@@ -7,6 +7,8 @@ pub const FRAME: std::time::Duration = std::time::Duration::from_micros(16_667);
 
 mod calibration;
 mod comms;
+#[cfg(target_os = "linux")]
+mod desktop;
 mod firmware;
 mod formation;
 mod ftp;
@@ -60,6 +62,9 @@ fn main() -> eframe::Result {
             },
         }
     }
+
+    #[cfg(target_os = "linux")]
+    desktop::install();
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()

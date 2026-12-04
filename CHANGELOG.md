@@ -6,6 +6,15 @@ All important changes to OxideGroundControl are in this file. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **Links:** A serial link that you add replaces the autoconnect link of the same port. Before, the autoconnect
+  link kept the port and its baud (115200 for a flight controller, 57600 for a radio), and the new link could not
+  open the port.
+- **Linux:** The window has the app icon on Wayland. At start, the app writes its desktop entry and its icon to
+  `~/.local/share` when they are missing or out of date. A Wayland compositor takes the icon from this entry. The
+  entry starts the AppImage, or the program file when there is no AppImage.
+
 ## [0.1.10] - 2026-12-04
 
 ### Added

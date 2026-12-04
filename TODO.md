@@ -137,6 +137,14 @@ Start the AppImage on several distributions: for example Ubuntu 22.04, Fedora, A
 on Wayland. On a computer without FUSE, start it with `--appimage-extract-and-run`. Make sure that the serial
 ports and the video operate.
 
+Window icon on Wayland (KDE and GNOME): the compositor takes the icon from the desktop entry of the app ID
+`oxide-gcs`, not from the window. At start, the app writes `~/.local/share/applications/oxide-gcs.desktop` and
+`~/.local/share/icons/hicolor/256x256/apps/oxide-gcs.png` (`src/desktop.rs`). Make sure that:
+
+- The window and the task bar show the app icon, at the latest after the second start.
+- The menu entry starts the AppImage that wrote it, also when its path has spaces.
+- A start from `cargo run` changes the Exec line to the build. Decide if that is acceptable.
+
 ### 1.10 RTK corrections (NTRIP and base station)
 
 The NTRIP client was tested against a local test caster and the simulated vehicle only. "List mountpoints" was

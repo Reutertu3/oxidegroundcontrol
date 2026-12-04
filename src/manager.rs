@@ -536,7 +536,11 @@ impl Worker {
 
     fn on_command(&mut self, cmd: Command) {
         match cmd {
-            Command::AddLink(kind) => self.add_link(kind, false),
+            Command::AddLink(kind) => {
+                // The port takes one link: the baud that the user selected replaces the autoconnect baud.
+                self.links.retain(|l| !(l.auto && same_serial_port(&l.kind, &kind)));
+                self.add_link(kind, false);
+            }
             Command::Forget(id) => forget(&mut self.shared.lock().unwrap(), &[id]),
             // `run` handles it before this.
             Command::Shutdown(_) => {}
@@ -812,6 +816,10 @@ fn forget(s: &mut Shared, ids: &[u8]) {
     }
 }
 
+fn same_serial_port(a: &LinkKind, b: &LinkKind) -> bool {
+    matches!((a, b), (LinkKind::Serial { port: p, .. }, LinkKind::Serial { port: q, .. }) if p == q)
+}
+
 /// True when the boot time of the vehicle went back, so it started again. Two seconds of margin allow for
 /// messages that arrive out of order.
 fn restarted(last: Option<(Duration, Instant)>, time_boot_ms: u32) -> bool {
@@ -964,6 +972,26 @@ fn vehicle_command(v: &mut VehicleCtx, cmd: VehicleCmd, now: Instant) -> Vec<Mav
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_link_replaces_the_autoconnect_link_of_its_port_only() {
+        let serial = |port: &str, baud| LinkKind::Serial {
+            port: port.into(),
+            baud,
+        };
+        assert!(same_serial_port(
+            &serial("/dev/ttyACM0", 115200),
+            &serial("/dev/ttyACM0", 921600)
+        ));
+        assert!(!same_serial_port(
+            &serial("/dev/ttyACM0", 115200),
+            &serial("/dev/ttyACM1", 115200)
+        ));
+        assert!(!same_serial_port(
+            &LinkKind::UdpListen { port: 14550 },
+            &serial("/dev/ttyACM0", 115200)
+        ));
+    }
 
     #[test]
     fn a_boot_time_that_goes_back_is_a_restart() {

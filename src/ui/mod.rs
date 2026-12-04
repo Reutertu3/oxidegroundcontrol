@@ -60,7 +60,6 @@ enum Action {
     StartMission,
     ArmFormation,
     StartFormation,
-    EraseLogs,
     Reboot,
 }
 
@@ -75,7 +74,6 @@ impl Action {
             Action::StartMission => "Start mission",
             Action::ArmFormation => "Arm the formation",
             Action::StartFormation => "Start the formation",
-            Action::EraseLogs => "Erase all logs",
             Action::Reboot => "Reboot vehicle",
         }
     }
@@ -224,6 +222,9 @@ pub struct App {
     measured_amps: f32,
     props_off: bool,
     log_selected: BTreeSet<u16>,
+    /// The vehicle whose log list the Logs tab asked for by itself.
+    logs_listed_for: Option<u8>,
+    erase_logs_dialog: bool,
     motor_throttle: f32,
     motor_seconds: f32,
     /// Live slider throttle of each motor in test order, in percent.
@@ -338,6 +339,8 @@ impl App {
             measured_amps: 0.0,
             props_off: false,
             log_selected: BTreeSet::new(),
+            logs_listed_for: None,
+            erase_logs_dialog: false,
             motor_throttle: 10.0,
             motor_seconds: 2.0,
             motor_levels: Vec::new(),
@@ -705,7 +708,6 @@ impl App {
             Action::Land => VehicleCmd::Land,
             Action::ReturnHome => VehicleCmd::ReturnHome,
             Action::StartMission => VehicleCmd::StartMission,
-            Action::EraseLogs => VehicleCmd::EraseLogs,
             Action::Reboot => VehicleCmd::Reboot { bootloader: false },
             Action::ArmFormation | Action::StartFormation => return true,
         });
@@ -878,6 +880,7 @@ impl eframe::App for App {
         // egui takes the focus from a text field on Escape before this check, so the parameter edit is checked.
         if self.view != View::Fly
             && self.param_edit.is_none()
+            && !self.erase_logs_dialog
             && ctx.input(|i| i.key_pressed(egui::Key::Escape))
             && !ctx.egui_wants_keyboard_input()
             && !ctx.any_popup_open()

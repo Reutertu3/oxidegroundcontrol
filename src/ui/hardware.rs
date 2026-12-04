@@ -7,10 +7,13 @@ use eframe::egui::{self, Align2, RichText};
 use mavlink::dialects::ardupilotmega::MavCmd;
 
 use super::setup::{Options, ParamRows};
-use super::{Action, App, theme};
+use super::{App, theme};
 use crate::joystick::{self, ButtonAction};
 use crate::manager::{Command, Shared, VehicleCmd, VehicleCtx};
 use crate::vehicle::Firmware;
+
+/// Wide enough for the warning in three lines.
+const ERASE_DIALOG_WIDTH: f32 = 420.0;
 
 const POWER: ParamRows = &[
     (
@@ -420,10 +423,49 @@ impl App {
         }
     }
 
+    /// The question before all logs are erased. ArduPilot erases them in the background and does not tell when it is
+    /// done.
+    fn erase_logs_modal(&mut self, ctx: &egui::Context, count: usize) {
+        let modal = egui::Modal::new(egui::Id::unique("erase_logs")).show(ctx, |ui| {
+            ui.set_width(ERASE_DIALOG_WIDTH);
+            theme::title(ui, "Erase all logs?");
+            ui.add_space(theme::SPACE_2);
+            ui.label(format!(
+                "This erases all {count} logs on the vehicle. You cannot get them back."
+            ));
+            ui.add_space(theme::SPACE_2);
+            ui.label(
+                RichText::new(
+                    "⚠ The erase can take a minute or more, and you cannot stop it. Keep the vehicle powered \
+                     and connected until it is done.",
+                )
+                .color(theme::caution()),
+            );
+            ui.add_space(theme::SPACE_4);
+            ui.horizontal(|ui| {
+                if ui.add(theme::primary("Erase all logs")).clicked() {
+                    self.cmd(VehicleCmd::EraseLogs);
+                    self.erase_logs_dialog = false;
+                }
+                if ui.button("Cancel").clicked() {
+                    self.erase_logs_dialog = false;
+                }
+            });
+        });
+        if modal.should_close() {
+            self.erase_logs_dialog = false;
+        }
+    }
+
     pub(super) fn logs_tab(&mut self, ui: &mut egui::Ui, s: &VehicleCtx) {
         let logs = &s.logs;
         let busy = logs.download.is_some();
         self.log_selected.retain(|id| logs.entries.contains_key(id));
+        // The first visit to the tab lists the logs; later lists are on request.
+        if self.logs_listed_for != self.active && logs.entries.is_empty() && logs.listing.is_none() && !busy {
+            self.logs_listed_for = self.active;
+            self.cmd(VehicleCmd::ListLogs);
+        }
         ui.horizontal(|ui| {
             if ui.add_enabled(!busy, egui::Button::new("Refresh list")).clicked() {
                 self.cmd(VehicleCmd::ListLogs);
@@ -438,13 +480,17 @@ impl App {
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.set_max_width(200.0);
-                self.action_button(
-                    ui,
-                    Action::EraseLogs,
-                    !busy && !s.vehicle.armed && !logs.entries.is_empty(),
-                );
+                let enabled = !busy && !s.vehicle.armed && !logs.entries.is_empty();
+                let button = egui::Button::new("Erase all logs…")
+                    .min_size(egui::vec2(ui.available_width(), theme::COMMAND_HEIGHT));
+                if ui.add_enabled(enabled, button).clicked() {
+                    self.erase_logs_dialog = true;
+                }
             });
         });
+        if self.erase_logs_dialog {
+            self.erase_logs_modal(ui.ctx(), logs.entries.len());
+        }
         if let Some(d) = &logs.download {
             ui.horizontal(|ui| {
                 ui.add(theme::bar(d.progress()).desired_width(320.0).show_percentage());

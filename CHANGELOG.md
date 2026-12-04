@@ -6,6 +6,14 @@ All important changes to OxideGroundControl are in this file. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **Logs:** The tab lists the logs of a vehicle when you open it for the first time. You do not have to press
+  Refresh list.
+- **Logs:** "Erase all logs…" opens a dialog that asks again. It tells that the erase can take a minute or more and
+  that you cannot stop it. ArduPilot erases the logs in the background and does not tell when it is done, so the
+  tab tells you to press Refresh list after the erase.
+
 ## [0.1.9] - 2026-12-04
 
 ### Added

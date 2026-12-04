@@ -111,7 +111,11 @@ impl Logs {
     /// Erases all logs on the vehicle. The log protocol cannot erase one log.
     pub fn erase(&mut self, t: Target) -> MavMessage {
         self.entries.clear();
-        self.result = Some(Ok("Logs erased".into()));
+        self.result = Some(Ok(
+            "The vehicle erases the logs in the background. This can take a minute or more. \
+             Keep it powered, then press Refresh list."
+                .into(),
+        ));
         MavMessage::LOG_ERASE(apm::LOG_ERASE_DATA {
             target_system: t.system,
             target_component: t.component,

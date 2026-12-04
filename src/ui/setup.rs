@@ -8,6 +8,7 @@ use crate::calibration::{CalState, SIDES, Sensor};
 use crate::firmware::{self, Image, Stage};
 use crate::manager::{Command, Shared, VehicleCmd, VehicleCtx};
 use crate::releases::{Channel, Stack, Vehicle};
+use crate::sensors;
 use crate::vehicle::{Firmware, RATE_WINDOW};
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
@@ -253,6 +254,50 @@ const TUNING: ParamRows = &[
     ("MPC_Z_VEL_P_ACC", "Vertical velocity P", "", None),
 ];
 
+/// Label and value pairs of the summary: two pairs in a row, then the long values, one in a row.
+fn summary_grid(ui: &mut egui::Ui, id: &str, short: Vec<(String, RichText)>, long: Vec<(String, RichText)>) {
+    let pair = |ui: &mut egui::Ui, (k, v): (String, RichText)| {
+        ui.label(theme::caption(k));
+        ui.label(v);
+    };
+    egui::Grid::new(id).num_columns(4).spacing(GRID).show(ui, |ui| {
+        for (i, item) in short.into_iter().enumerate() {
+            pair(ui, item);
+            if i % 2 == 1 {
+                ui.end_row();
+            }
+        }
+    });
+    if !long.is_empty() {
+        egui::Grid::new(format!("{id}_long"))
+            .num_columns(2)
+            .spacing(GRID)
+            .show(ui, |ui| {
+                for item in long {
+                    pair(ui, item);
+                    ui.end_row();
+                }
+            });
+    }
+}
+
+/// ArduPilot peripheral types for the summary: (parameter, label). The values are named from the documentation.
+const PERIPHERALS: &[(&str, &str)] = &[
+    ("GPS1_TYPE", "GPS"),
+    ("GPS_TYPE", "GPS"),
+    ("GPS2_TYPE", "GPS 2"),
+    ("GPS_TYPE2", "GPS 2"),
+    ("BATT_MONITOR", "Battery monitor"),
+    ("BATT2_MONITOR", "Battery monitor 2"),
+    ("RNGFND1_TYPE", "Rangefinder"),
+    ("FLOW_TYPE", "Optical flow"),
+    ("ARSPD_TYPE", "Airspeed"),
+    ("OSD_TYPE", "OSD"),
+    ("MOT_PWM_TYPE", "Motor protocol"),
+    ("CAN_P1_DRIVER", "CAN 1"),
+    ("CAN_P2_DRIVER", "CAN 2"),
+];
+
 const AP_COPTER_FRAMES: Options = &[
     (1.0, "Quad"),
     (2.0, "Hexa"),
@@ -376,45 +421,44 @@ impl App {
             return;
         };
         let value = param.value;
+        let staged = self.param_changes.get(name).copied();
+        let shown = staged.unwrap_or(value);
         ui.horizontal(|ui| {
             match options {
                 Some(options) => {
                     egui::ComboBox::from_id_salt(("param", name))
-                        .selected_text(option_name(options, value))
+                        .selected_text(option_name(options, shown))
                         .width(200.0)
                         .show_ui(ui, |ui| {
                             for (v, n) in options {
-                                if ui.selectable_label(*v == value, *n).clicked() {
-                                    self.cmd(VehicleCmd::SetParam(name.into(), *v));
+                                if ui.selectable_label(*v == shown, *n).clicked() {
+                                    self.stage(name, *v, value);
                                 }
                             }
                         });
                 }
                 None => {
-                    let mut shown = match &self.setup_edit {
-                        Some((n, v)) if n == name => *v,
-                        _ => value,
-                    };
+                    let mut edit = shown;
                     // Gains of 0.003 and altitudes of 3000 both need a step that suits them.
                     let speed = (value.abs() * 0.01).max(0.001);
+                    let (lo, hi) = crate::params::type_range(param.ptype);
+                    let integer = crate::params::is_integer(param.ptype);
                     let r = ui.add(
-                        egui::DragValue::new(&mut shown)
+                        egui::DragValue::new(&mut edit)
                             .suffix(format!(" {unit}"))
-                            .speed(speed)
-                            .max_decimals(4),
+                            .speed(if integer { speed.max(0.1) } else { speed })
+                            .range(lo..=hi)
+                            .max_decimals(if integer { 0 } else { 4 }),
                     );
-                    if r.changed() {
-                        self.setup_edit = Some((name.into(), shown));
-                    }
-                    if (r.drag_stopped() || r.lost_focus())
-                        && let Some((n, v)) = self.setup_edit.take_if(|(n, _)| n == name)
-                    {
-                        self.cmd(VehicleCmd::SetParam(n, v));
+                    if r.changed() && crate::params::check_value(edit, param.ptype).is_ok() {
+                        self.stage(name, edit, value);
                     }
                 }
             }
-            if s.params.is_pending(name) {
-                ui.spinner();
+            if staged.is_some() {
+                ui.label(theme::caption("Not written").color(theme::caution()));
+            } else {
+                super::params::write_status(ui, s.params.write_state(name));
             }
         });
     }
@@ -489,6 +533,9 @@ impl App {
                             self.setup_tab = tab;
                         }
                     }
+                    ui.add_space(theme::SPACE_4);
+                    let docs = self.param_docs(ctx, s).0;
+                    self.write_bar(ui, s, docs.as_deref());
                 });
                 ui.separator();
                 ui.vertical(|ui| {
@@ -633,33 +680,175 @@ impl App {
             (_, Some(a)) => option_name(PX4_AIRFRAMES, a),
             _ => "—".into(),
         };
-        egui::Grid::new("summary").num_columns(2).spacing(GRID).show(ui, |ui| {
-            let mut row = |k: &str, val: String| {
-                ui.label(theme::caption(k));
-                ui.label(val);
-                ui.end_row();
-            };
-            row("Firmware", v.firmware_name().into());
-            row("Vehicle", v.type_name());
-            row("System id", v.target.map_or("—".into(), |t| t.system.to_string()));
-            row("Parameters", format!("{got} of {total}"));
-            row("Frame", frame);
-            row(
-                "RC channels",
-                if v.rc.is_empty() {
-                    "No RC input".into()
-                } else {
-                    v.rc.len().to_string()
-                },
-            );
-        });
-        ui.add_space(theme::SPACE_2);
-        let reboot = ui.add_enabled(!v.armed, egui::Button::new("Reboot vehicle"));
-        if reboot
-            .on_hover_text("Needed after calibration or frame changes")
-            .clicked()
+        let px4 = v.firmware == Firmware::Px4;
+        let docs = self.param_docs(ui.ctx(), s).0;
+        // The name of a parameter value from the documentation, else the number.
+        let named = |name: &str| {
+            let value = p(name)?;
+            let label = docs
+                .as_ref()
+                .and_then(|d| d.get(name))
+                .and_then(|m| m.values.iter().find(|(code, _)| *code == value))
+                .map_or_else(|| format!("{value}"), |(_, l)| l.clone());
+            Some(label)
+        };
+        let ident = |t: String| RichText::new(t).monospace();
+        let heading = |ui: &mut egui::Ui, text: &str| {
+            ui.add_space(theme::SPACE_4);
+            ui.label(RichText::new(text).strong());
+            ui.add_space(theme::SPACE_1);
+        };
+
+        let size = egui::vec2(super::params::REBOOT_WIDTH, theme::COMMAND_HEIGHT);
+        ui.allocate_ui(size, |ui| {
+            self.action_button(ui, super::Action::Reboot, v.connected() && !v.armed)
+        })
+        .response
+        .on_hover_text("Needed after calibration or frame changes. Click again to confirm.");
+        ui.label(RichText::new("Flight controller").strong());
+        ui.add_space(theme::SPACE_1);
+        let (mut short, mut long) = (Vec::new(), Vec::new());
         {
-            self.cmd(VehicleCmd::Reboot { bootloader: false });
+            let mut firmware = v.firmware_name().to_string();
+            if let Some((a, b, c)) = v.version {
+                firmware += &format!(" {a}.{b}.{c}");
+            }
+            if let Some(info) = &v.autopilot {
+                firmware += &format!(" ({})", info.release);
+            }
+            short.push(("Firmware".to_string(), firmware.into()));
+            if let Some(info) = &v.autopilot {
+                if !info.git.is_empty() {
+                    short.push(("Firmware git".to_string(), ident(info.git.clone())));
+                }
+                if !info.os_git.is_empty() {
+                    let os = if px4 { "NuttX git" } else { "ChibiOS git" };
+                    short.push((os.to_string(), ident(info.os_git.clone())));
+                }
+            }
+            if let Some((board, _)) = &v.board {
+                short.push(("Board".to_string(), board.clone().into()));
+            }
+            if let Some(info) = &v.autopilot {
+                if info.board_id != 0 {
+                    short.push(("Board ID".to_string(), theme::data(info.board_id.to_string())));
+                }
+                let (vendor, product) = info.usb;
+                if vendor != 0 {
+                    short.push(("USB ID".to_string(), ident(format!("{vendor:04X}:{product:04X}"))));
+                }
+            }
+            let uid = v.autopilot.as_ref().map(|i| i.uid.clone()).filter(|u| !u.is_empty());
+            if let Some(uid) = uid.or_else(|| v.board.as_ref().map(|(_, u)| u.clone())) {
+                long.push(("Processor UID".to_string(), ident(uid)));
+            }
+            if !px4 {
+                match &s.memory {
+                    sensors::MemoryRead::Idle => self.cmd(VehicleCmd::ReadMemory),
+                    sensors::MemoryRead::Reading(_) => short.push(("RAM".to_string(), theme::caption("Reading…"))),
+                    sensors::MemoryRead::Done(Ok(m)) => {
+                        if let Some(family) = m.family() {
+                            short.push(("Processor family".to_string(), family.into()));
+                        }
+                        let kib = |b: u32| b / 1024;
+                        let text = format!("{} KiB, {} KiB free", kib(m.total()), kib(m.free()));
+                        short.push(("RAM".to_string(), theme::data(text)));
+                    }
+                    sensors::MemoryRead::Done(Err(_)) => {}
+                }
+            }
+            if let Some(load) = v.cpu_load {
+                short.push(("Processor load".to_string(), theme::data(format!("{load:.0} %"))));
+            }
+            if let Some((boot, at)) = v.uptime {
+                let secs = (boot + at.elapsed()).as_secs();
+                let text = format!("{} h {:02} min", secs / 3600, secs % 3600 / 60);
+                short.push(("Time since boot".to_string(), theme::data(text)));
+            }
+            short.push(("Vehicle".to_string(), v.type_name().into()));
+            short.push(("Frame".to_string(), frame.into()));
+            short.push((
+                "System ID".to_string(),
+                theme::data(v.target.map_or("—".into(), |t| t.system.to_string())),
+            ));
+            short.push(("Parameters".to_string(), theme::data(format!("{got} of {total}"))));
+            let rc = if v.rc.is_empty() {
+                "No RC input".into()
+            } else {
+                v.rc.len().to_string()
+            };
+            short.push(("RC channels".to_string(), rc.into()));
+        }
+        summary_grid(ui, "summary", short, long);
+        heading(ui, "Sensors");
+        egui::Grid::new("devices").num_columns(3).spacing(GRID).show(ui, |ui| {
+            let mut any = false;
+            for (kind, role, param) in sensors::id_params(px4) {
+                let id = p(&param).map(|v| v as i64 as u32).unwrap_or(0);
+                let Some(device) = sensors::decode(id, kind, px4) else {
+                    continue;
+                };
+                ui.label(theme::caption(role)).on_hover_text(&param);
+                ui.label(device.chip.unwrap_or("Unknown chip"))
+                    .on_hover_text(format!("Device ID {id}"));
+                ui.label(theme::caption(device.bus));
+                ui.end_row();
+                any = true;
+            }
+            if !any {
+                ui.label(theme::caption("The vehicle reports no sensor device IDs."));
+            }
+        });
+        heading(ui, "Sensor health");
+        match v.sensors {
+            None => {
+                ui.label(theme::caption("The vehicle did not send SYS_STATUS."));
+            }
+            Some((present, enabled, healthy)) => {
+                // Three sensors in a row keep the long list short.
+                egui::Grid::new("health").num_columns(6).spacing(GRID).show(ui, |ui| {
+                    for (i, (name, state)) in sensors::health(present, enabled, healthy).into_iter().enumerate() {
+                        ui.label(name);
+                        let (text, color) = match state {
+                            sensors::Health::Ok => ("OK", theme::engaged()),
+                            sensors::Health::Unhealthy => ("UNHEALTHY", theme::warning()),
+                            sensors::Health::Disabled => ("DISABLED", theme::muted()),
+                        };
+                        theme::chip(ui, text, color);
+                        if i % 3 == 2 {
+                            ui.end_row();
+                        }
+                    }
+                });
+            }
+        }
+        if !px4 {
+            heading(ui, "Peripherals");
+            let (mut short, mut long) = (Vec::new(), Vec::new());
+            for (name, label) in PERIPHERALS {
+                // 0 is "None" for these parameters, except "Normal" (PWM) for the motor protocol.
+                if p(name).is_some_and(|v| v != 0.0 || *name == "MOT_PWM_TYPE")
+                    && let Some(text) = named(name)
+                {
+                    short.push((label.to_string(), text.into()));
+                }
+            }
+            for n in 0..=9 {
+                let name = format!("SERIAL{n}_PROTOCOL");
+                // -1 is "None".
+                if p(&name).is_some_and(|v| v >= 0.0)
+                    && let Some(text) = named(&name)
+                {
+                    short.push((format!("Serial {n}"), text.into()));
+                }
+            }
+            if let Some(out) = &v.outputs {
+                long.push(("Outputs".to_string(), ident(out.clone())));
+            }
+            if short.is_empty() && long.is_empty() {
+                ui.label(theme::caption("No peripherals set."));
+            }
+            summary_grid(ui, "peripherals", short, long);
         }
     }
 

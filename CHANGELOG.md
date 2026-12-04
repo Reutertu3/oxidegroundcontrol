@@ -6,6 +6,54 @@ All important changes to OxideGroundControl are in this file. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Logs:** Select more than one log with the check boxes and download them in one step to a folder. "Erase all
+  logs" erases the logs on the vehicle (second click confirms). The log protocol cannot erase one log.
+- **Motors:** Each motor has a slider. The motor turns while its slider is above zero and the tab is open. It stops
+  0.5 s after the last command.
+- **Motors:** A diagram shows the motor order and the spin direction of the frame. ArduPilot frames come from the
+  ArduPilot motor tables, PX4 frames from the CA_ROTOR parameters.
+- **Fly:** The attitude instrument and the compass move smoothly between the ATTITUDE messages, also on a slow link.
+  They continue with the last rates and follow the vehicle with a short lag. "Smooth movement" in the right-click
+  menu turns this off.
+- **Parameters:** Each written parameter shows "Written", "Rejected" with the value of the vehicle, or "No
+  response". The write bar shows the outcome of the last write, and "Reboot vehicle" when a written parameter needs
+  a reboot.
+- **Parameters:** A saved parameter file has the date and time (UTC) in its file name and in its header comment.
+
+- **Setup:** The summary shows the flight controller (firmware release type and git hash, operating system, board,
+  board ID, USB ID, processor UID, processor load, time since boot), the sensors with their chip and bus (from the
+  device IDs), the health of each sensor (SYS_STATUS) and, for ArduPilot, the peripherals and serial ports.
+- **Setup:** For ArduPilot, the summary shows the RAM (total and free) and the processor family. The app reads
+  them from the file `@SYS/memory.txt` (MAVLink FTP) when the summary opens. ArduPilot does not send the processor
+  type, so the family comes from the memory map.
+- **Setup:** "Reboot vehicle" is at the top of the summary. As "Arm", it needs a second click to confirm. The
+  reboot after a parameter write also needs it.
+
+### Changed
+
+- **Setup:** The summary has sections one below the other. Short values are in two columns.
+- **Links:** The link window has the title "Links and RTK corrections" and three tabs: vehicle links, NTRIP
+  corrections and RTK base station. A running service shows "(on)" on its tab. The window is opaque and stays at
+  the top when the tab changes.
+- **Setup:** A change in a Setup tab no longer goes to the vehicle at once. As in the parameter view, it waits for
+  "Write" (below the tabs). "Not written" shows beside the value until then.
+- **Parameters:** A typed value is a change as soon as it fits the type of the parameter. Enter is not necessary.
+  Escape cancels the edit. A whole-number parameter does not accept a fraction, and each type accepts only its
+  range. The reason shows below the value.
+
+### Fixed
+
+- **Parameters:** A typed value was lost when you clicked outside the field without Enter.
+- **Parameters:** Escape in a value field closed the parameter view and kept the typed value as a change.
+- **Motors:** On ArduPilot, the buttons turned the wrong motor. ArduCopter uses the test order (A, B, C, D:
+  clockwise from the front right) and ignores the board order. The rows now show the test letter and the motor
+  number.
+- **Motors:** A motor test no longer moves the tab. ArduPilot reports armed during the test, and the warning
+  "Disarm the vehicle" pushed the rows down.
+- **Parameters:** After you left the parameter view during an edit, Escape did not go back to the map.
+
 ## [0.1.7] - 2026-12-03
 
 ### Added

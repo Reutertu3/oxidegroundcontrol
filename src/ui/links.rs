@@ -10,6 +10,15 @@ const WINDOW_WIDTH: f32 = 720.0;
 const NAME_WIDTH: f32 = 260.0;
 const RECEIVING_WINDOW: Duration = Duration::from_secs(2);
 
+/// The tabs of the link window.
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub enum LinksTab {
+    #[default]
+    Links,
+    Ntrip,
+    Base,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 enum Kind {
     #[default]
@@ -87,176 +96,202 @@ impl App {
         };
         let warn = !s.warnings.is_empty();
         let label = RichText::new(format!("{}{text}", if warn { "⚠ " } else { "" })).color(color);
-        if ui.button(label).on_hover_text("Connections").clicked() {
+        if ui.button(label).on_hover_text("Links and RTK corrections").clicked() {
             self.show_links = !self.show_links;
         }
     }
 
     pub(super) fn links_window(&mut self, ctx: &egui::Context, s: &Shared) {
         let mut open = self.show_links;
-        egui::Window::new("Connections")
+        egui::Window::new("Links and RTK corrections")
             .open(&mut open)
-            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            // Top-anchored: the tabs stay in place when a tab has another height.
+            .anchor(Align2::CENTER_TOP, [0.0, theme::content_top(ctx) + theme::SPACE_6])
             .resizable(false)
             .collapsible(false)
-            .frame(theme::panel())
+            // Opaque: the window is above the setup and parameter panels, and their text must not show through.
+            .frame(theme::panel().fill(theme::surface().to_opaque()))
             .show(ctx, |ui| {
                 ui.set_width(WINDOW_WIDTH);
-                for w in &s.warnings {
-                    ui.label(RichText::new(format!("⚠ {w}")).color(theme::caution()));
-                }
-
-                let (mut usb, mut udp) = (s.autoconnect_usb, s.udp_listen);
                 ui.horizontal(|ui| {
-                    let a = ui.checkbox(&mut usb, "Autoconnect USB flight controllers and radios");
-                    let b = ui.checkbox(&mut udp, "Listen on UDP 14550");
-                    if a.changed() || b.changed() {
-                        self.manager.send(Command::SetAutoconnect { usb, udp });
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("MAVLink inspector").clicked() {
-                            self.show_inspector = true;
+                    let tabs = [
+                        (LinksTab::Links, "Vehicle links".to_string()),
+                        (
+                            LinksTab::Ntrip,
+                            format!("NTRIP corrections{}", on(self.ntrip.is_some())),
+                        ),
+                        (LinksTab::Base, format!("RTK base station{}", on(self.base.is_some()))),
+                    ];
+                    for (tab, label) in tabs {
+                        let button = egui::Button::selectable(self.links_tab == tab, label)
+                            .min_size(egui::vec2(0.0, theme::COMMAND_HEIGHT));
+                        if ui.add(button).clicked() {
+                            self.links_tab = tab;
                         }
-                    });
+                    }
                 });
                 ui.separator();
-
-                if s.links.is_empty() {
-                    ui.label(theme::caption("No links. Add one below."));
+                match self.links_tab {
+                    LinksTab::Links => self.links_tab_content(ui, s),
+                    LinksTab::Ntrip => self.ntrip_section(ui),
+                    LinksTab::Base => self.base_section(ui),
                 }
-                for l in &s.links {
-                    let live = l.info.last_rx.is_some_and(|t| t.elapsed() < RECEIVING_WINDOW);
-                    let (state, color) = match &l.info.state {
-                        LinkState::Open if live => ("Receiving", theme::engaged()),
-                        LinkState::Open => ("Open, no data", theme::caution()),
-                        LinkState::Connecting => ("Connecting", theme::muted()),
-                        LinkState::Failed(_) => ("Retrying", theme::warning()),
-                    };
-                    ui.horizontal(|ui| {
-                        let name = l.kind.describe();
-                        let shown = if name.chars().count() > 34 {
-                            format!(
-                                "…{}",
-                                name.chars()
-                                    .rev()
-                                    .take(33)
-                                    .collect::<Vec<_>>()
-                                    .into_iter()
-                                    .rev()
-                                    .collect::<String>()
-                            )
-                        } else {
-                            name.clone()
-                        };
-                        let left = egui::Layout::left_to_right(egui::Align::Center);
-                        ui.allocate_ui_with_layout(egui::vec2(NAME_WIDTH, theme::CONTROL_HEIGHT), left, |ui| {
-                            ui.set_min_width(NAME_WIDTH);
-                            ui.label(RichText::new(shown).monospace()).on_hover_text(name);
-                            if l.auto {
-                                ui.label(theme::caption("auto"));
-                            }
-                        });
-                        theme::chip(ui, state, color);
-                        ui.label(
-                            theme::data(format!(
-                                "↓ {:>8}  ↑ {:>8}  loss {:>4.1} %",
-                                human_bytes(l.info.rx_bytes),
-                                human_bytes(l.info.tx_bytes),
-                                l.info.loss_pct()
-                            ))
-                            .size(theme::TYPE_CAPTION)
-                            .color(theme::muted()),
-                        );
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let (close, hint) = if l.auto {
-                                ("Ignore", "Leave this device alone until it is unplugged")
-                            } else {
-                                ("Disconnect", "Close and forget")
-                            };
-                            if ui.button(close).on_hover_text(hint).clicked() {
-                                self.manager.send(Command::RemoveLink(l.id));
-                            }
-                        });
-                    });
-                    if let LinkState::Failed(why) = &l.info.state {
-                        ui.label(
-                            RichText::new(format!("⚠ {why}"))
-                                .size(theme::TYPE_CAPTION)
-                                .color(theme::warning()),
-                        );
-                    }
-                }
-                ui.separator();
-
-                ui.add_space(theme::SPACE_2);
-                theme::title(ui, "Add a link");
-                let n = &mut self.new_link;
-                ui.horizontal(|ui| {
-                    ui.selectable_value(&mut n.kind, Kind::Serial, "Serial / USB");
-                    ui.selectable_value(&mut n.kind, Kind::UdpListen, "UDP listen");
-                    ui.selectable_value(&mut n.kind, Kind::UdpTo, "UDP to");
-                    ui.selectable_value(&mut n.kind, Kind::Tcp, "TCP");
-                });
-                ui.horizontal(|ui| match n.kind {
-                    Kind::Serial => {
-                        let shown = s.ports.iter().find(|p| p.name == n.port).map_or_else(
-                            || {
-                                if n.port.is_empty() {
-                                    "Choose port".to_string()
-                                } else {
-                                    n.port.clone()
-                                }
-                            },
-                            |p| format!("{} {}", p.name, p.label),
-                        );
-                        egui::ComboBox::from_id_salt("port")
-                            .selected_text(shown)
-                            .width(300.0)
-                            .show_ui(ui, |ui| {
-                                if s.ports.is_empty() {
-                                    ui.label("No serial ports found");
-                                }
-                                for p in &s.ports {
-                                    ui.selectable_value(
-                                        &mut n.port,
-                                        p.name.clone(),
-                                        format!("{}  {}", p.name, p.label),
-                                    );
-                                }
-                            });
-                        egui::ComboBox::from_id_salt("baud")
-                            .selected_text(n.baud.to_string())
-                            .width(90.0)
-                            .show_ui(ui, |ui| {
-                                for b in SERIAL_BAUDS {
-                                    ui.selectable_value(&mut n.baud, *b, b.to_string());
-                                }
-                            });
-                    }
-                    Kind::UdpListen => {
-                        ui.label("Port");
-                        ui.add(egui::TextEdit::singleline(&mut n.udp_port).desired_width(80.0));
-                    }
-                    Kind::UdpTo | Kind::Tcp => {
-                        ui.label("Host:port");
-                        ui.add(egui::TextEdit::singleline(&mut n.address).desired_width(220.0));
-                    }
-                });
-                let built = n.build();
-                ui.horizontal(|ui| {
-                    if ui.add_enabled(built.is_ok(), theme::primary("Connect")).clicked()
-                        && let Ok(kind) = built.clone()
-                    {
-                        self.manager.send(Command::AddLink(kind));
-                    }
-                    if let Err(why) = built {
-                        ui.label(theme::caption(why));
-                    }
-                });
-                ui.separator();
-                self.ntrip_section(ui);
-                self.base_section(ui);
             });
         self.show_links = open;
     }
+
+    fn links_tab_content(&mut self, ui: &mut egui::Ui, s: &Shared) {
+        for w in &s.warnings {
+            ui.label(RichText::new(format!("⚠ {w}")).color(theme::caution()));
+        }
+
+        let (mut usb, mut udp) = (s.autoconnect_usb, s.udp_listen);
+        ui.horizontal(|ui| {
+            let a = ui.checkbox(&mut usb, "Autoconnect USB flight controllers and radios");
+            let b = ui.checkbox(&mut udp, "Listen on UDP 14550");
+            if a.changed() || b.changed() {
+                self.manager.send(Command::SetAutoconnect { usb, udp });
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("MAVLink inspector").clicked() {
+                    self.show_inspector = true;
+                }
+            });
+        });
+        ui.separator();
+
+        if s.links.is_empty() {
+            ui.label(theme::caption("No links. Add one below."));
+        }
+        for l in &s.links {
+            let live = l.info.last_rx.is_some_and(|t| t.elapsed() < RECEIVING_WINDOW);
+            let (state, color) = match &l.info.state {
+                LinkState::Open if live => ("Receiving", theme::engaged()),
+                LinkState::Open => ("Open, no data", theme::caution()),
+                LinkState::Connecting => ("Connecting", theme::muted()),
+                LinkState::Failed(_) => ("Retrying", theme::warning()),
+            };
+            ui.horizontal(|ui| {
+                let name = l.kind.describe();
+                let shown = if name.chars().count() > 34 {
+                    format!(
+                        "…{}",
+                        name.chars()
+                            .rev()
+                            .take(33)
+                            .collect::<Vec<_>>()
+                            .into_iter()
+                            .rev()
+                            .collect::<String>()
+                    )
+                } else {
+                    name.clone()
+                };
+                let left = egui::Layout::left_to_right(egui::Align::Center);
+                ui.allocate_ui_with_layout(egui::vec2(NAME_WIDTH, theme::CONTROL_HEIGHT), left, |ui| {
+                    ui.set_min_width(NAME_WIDTH);
+                    ui.label(RichText::new(shown).monospace()).on_hover_text(name);
+                    if l.auto {
+                        ui.label(theme::caption("auto"));
+                    }
+                });
+                theme::chip(ui, state, color);
+                ui.label(
+                    theme::data(format!(
+                        "↓ {:>8}  ↑ {:>8}  loss {:>4.1} %",
+                        human_bytes(l.info.rx_bytes),
+                        human_bytes(l.info.tx_bytes),
+                        l.info.loss_pct()
+                    ))
+                    .size(theme::TYPE_CAPTION)
+                    .color(theme::muted()),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let (close, hint) = if l.auto {
+                        ("Ignore", "Leave this device alone until it is unplugged")
+                    } else {
+                        ("Disconnect", "Close and forget")
+                    };
+                    if ui.button(close).on_hover_text(hint).clicked() {
+                        self.manager.send(Command::RemoveLink(l.id));
+                    }
+                });
+            });
+            if let LinkState::Failed(why) = &l.info.state {
+                ui.label(
+                    RichText::new(format!("⚠ {why}"))
+                        .size(theme::TYPE_CAPTION)
+                        .color(theme::warning()),
+                );
+            }
+        }
+        ui.separator();
+
+        ui.add_space(theme::SPACE_2);
+        ui.label(RichText::new("Add a link").strong());
+        let n = &mut self.new_link;
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut n.kind, Kind::Serial, "Serial / USB");
+            ui.selectable_value(&mut n.kind, Kind::UdpListen, "UDP listen");
+            ui.selectable_value(&mut n.kind, Kind::UdpTo, "UDP to");
+            ui.selectable_value(&mut n.kind, Kind::Tcp, "TCP");
+        });
+        ui.horizontal(|ui| match n.kind {
+            Kind::Serial => {
+                let shown = s.ports.iter().find(|p| p.name == n.port).map_or_else(
+                    || {
+                        if n.port.is_empty() {
+                            "Choose port".to_string()
+                        } else {
+                            n.port.clone()
+                        }
+                    },
+                    |p| format!("{} {}", p.name, p.label),
+                );
+                egui::ComboBox::from_id_salt("port")
+                    .selected_text(shown)
+                    .width(300.0)
+                    .show_ui(ui, |ui| {
+                        if s.ports.is_empty() {
+                            ui.label("No serial ports found");
+                        }
+                        for p in &s.ports {
+                            ui.selectable_value(&mut n.port, p.name.clone(), format!("{}  {}", p.name, p.label));
+                        }
+                    });
+                egui::ComboBox::from_id_salt("baud")
+                    .selected_text(n.baud.to_string())
+                    .width(90.0)
+                    .show_ui(ui, |ui| {
+                        for b in SERIAL_BAUDS {
+                            ui.selectable_value(&mut n.baud, *b, b.to_string());
+                        }
+                    });
+            }
+            Kind::UdpListen => {
+                ui.label("Port");
+                ui.add(egui::TextEdit::singleline(&mut n.udp_port).desired_width(80.0));
+            }
+            Kind::UdpTo | Kind::Tcp => {
+                ui.label("Host:port");
+                ui.add(egui::TextEdit::singleline(&mut n.address).desired_width(220.0));
+            }
+        });
+        let built = n.build();
+        ui.horizontal(|ui| {
+            if ui.add_enabled(built.is_ok(), theme::primary("Connect")).clicked()
+                && let Ok(kind) = built.clone()
+            {
+                self.manager.send(Command::AddLink(kind));
+            }
+            if let Err(why) = built {
+                ui.label(theme::caption(why));
+            }
+        });
+    }
+}
+
+/// The mark of a running service on its tab.
+fn on(running: bool) -> &'static str {
+    if running { " (on)" } else { "" }
 }

@@ -60,8 +60,12 @@ pub enum VehicleCmd {
     /// A COMMAND_LONG with the given parameters.
     Command(MavCmd, [f32; 7]),
     ListLogs,
-    DownloadLog(u16, PathBuf),
+    /// Logs and the files to save them to, downloaded one after the other.
+    DownloadLogs(Vec<(u16, PathBuf)>),
     CancelLog,
+    EraseLogs,
+    /// Reads the RAM information once (ArduPilot).
+    ReadMemory,
 }
 
 pub enum Command {
@@ -108,6 +112,8 @@ pub struct VehicleCtx {
     pub logs: Logs,
     /// The parameter documentation of a PX4 vehicle.
     pub px4_docs: Px4Docs,
+    /// The RAM of an ArduPilot vehicle, read when the setup summary shows.
+    pub memory: crate::sensors::MemoryRead,
     transfer: Option<Transfer>,
     camera_poll: Option<Instant>,
     camera_tries: u8,
@@ -464,6 +470,7 @@ impl Worker {
             }
             out.extend(v.logs.handle(msg, target, now));
             out.extend(v.px4_docs.handle(msg, target, now));
+            out.extend(v.memory.handle(msg, now));
             if is_new_autopilot {
                 out.extend(on_new_vehicle(v, target, now));
             }
@@ -686,6 +693,7 @@ impl Worker {
                     out.extend(v.px4_docs.ask(target, now));
                 }
                 out.extend(v.px4_docs.tick(target, now));
+                out.extend(v.memory.tick(now));
                 out.extend(camera_poll(v, target, now));
                 let (msgs, notes) = v.params.tick(target, now);
                 out.extend(msgs);
@@ -792,6 +800,8 @@ fn on_new_vehicle(v: &mut VehicleCtx, target: Target, now: Instant) -> Vec<MavMe
             req_stream_id: apm::MavDataStream::MAV_DATA_STREAM_ALL,
             start_stop: 1,
         }));
+        // The banner names the board. The vehicle sends it at boot, which can be before the link.
+        out.push(command(target, MavCmd::MAV_CMD_DO_SEND_BANNER, [0.0; 7]));
     }
     out.push(command(
         target,
@@ -901,8 +911,10 @@ fn vehicle_command(v: &mut VehicleCtx, cmd: VehicleCmd, now: Instant) -> Vec<Mav
             out.push(command(target, cmd, p));
         }
         VehicleCmd::ListLogs => out.push(v.logs.request_list(target, now)),
-        VehicleCmd::DownloadLog(id, path) => out.extend(v.logs.start(target, id, path, now)),
+        VehicleCmd::DownloadLogs(jobs) => out.extend(v.logs.start(target, jobs, now)),
         VehicleCmd::CancelLog => out.push(v.logs.cancel(target)),
+        VehicleCmd::EraseLogs => out.push(v.logs.erase(target)),
+        VehicleCmd::ReadMemory => out.extend(v.memory.start(target, now)),
         VehicleCmd::Reboot { bootloader } => {
             let p = [if bootloader { 3.0 } else { 1.0 }, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
             out.push(command(target, MavCmd::MAV_CMD_PREFLIGHT_REBOOT_SHUTDOWN, p));

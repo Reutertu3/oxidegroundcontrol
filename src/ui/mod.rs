@@ -12,7 +12,7 @@ mod setup;
 mod theme;
 mod units;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -60,6 +60,8 @@ enum Action {
     StartMission,
     ArmFormation,
     StartFormation,
+    EraseLogs,
+    Reboot,
 }
 
 impl Action {
@@ -73,6 +75,8 @@ impl Action {
             Action::StartMission => "Start mission",
             Action::ArmFormation => "Arm the formation",
             Action::StartFormation => "Start the formation",
+            Action::EraseLogs => "Erase all logs",
+            Action::Reboot => "Reboot vehicle",
         }
     }
 }
@@ -179,15 +183,17 @@ pub struct App {
     param_filter: String,
     /// The group that the parameter view shows; `None` shows all parameters.
     param_group: Option<String>,
-    param_edit: Option<(String, String)>,
+    /// The parameter whose number is typed: its name, the text, and its staged change before the edit.
+    param_edit: Option<(String, String, Option<f64>)>,
     /// Values that the operator changed and did not write yet, and the vehicle (ID, generation) they belong to.
     param_changes: std::collections::BTreeMap<String, f64>,
     param_changes_of: Option<(u8, u64)>,
-    /// Written values need a reboot of the vehicle.
-    param_reboot: bool,
+    /// The parameters of the last "Write", for its outcome.
+    param_batch: Vec<String>,
     /// Parameter documentation by vehicle type and firmware version.
     param_docs: std::collections::HashMap<String, crate::param_meta::Shared>,
     show_links: bool,
+    links_tab: links::LinksTab,
     new_link: links::NewLink,
     show_offline: bool,
     offline_max_zoom: u8,
@@ -207,8 +213,6 @@ pub struct App {
     tuning_axis: usize,
     /// The Tuning tab asked the vehicle for fast attitude messages.
     fast_rates: bool,
-    /// A number being dragged or typed in Setup, written to the vehicle when the edit ends.
-    setup_edit: Option<(String, f64)>,
     rc_cal: Option<setup::RcCal>,
     firmware_file: Option<(String, Image)>,
     /// `None`: flash `firmware_file`.
@@ -218,8 +222,14 @@ pub struct App {
     measured_volts: f32,
     measured_amps: f32,
     props_off: bool,
+    log_selected: BTreeSet<u16>,
     motor_throttle: f32,
     motor_seconds: f32,
+    /// Live slider throttle of each motor in test order, in percent.
+    motor_levels: Vec<f32>,
+    motor_sent: Option<Instant>,
+    /// The end of the last motor test, with the time the vehicle still reports armed.
+    motor_until: Option<Instant>,
     show_inspector: bool,
     inspect_sel: Option<(u8, u8, &'static str)>,
     ntrip_config: ntrip::Config,
@@ -228,6 +238,7 @@ pub struct App {
     base: Option<Base>,
     button_actions: Vec<ButtonAction>,
     instruments: fly::Instruments,
+    shown_attitude: fly::ShownAttitude,
     speech: speech::Speech,
     speech_on: bool,
     /// Each vehicle as last announced.
@@ -299,9 +310,10 @@ impl App {
             param_edit: None,
             param_changes: Default::default(),
             param_changes_of: None,
-            param_reboot: false,
+            param_batch: Vec::new(),
             param_docs: Default::default(),
             show_links: false,
+            links_tab: Default::default(),
             new_link: links::NewLink::default(),
             show_offline: false,
             offline_max_zoom: 18,
@@ -315,7 +327,6 @@ impl App {
             bar_widths: [0.0; 4],
             mounts: None,
             gps_status_rate: false,
-            setup_edit: None,
             rc_cal: None,
             firmware_file: None,
             firmware_stack: Some(Stack::Px4),
@@ -324,8 +335,12 @@ impl App {
             measured_volts: 0.0,
             measured_amps: 0.0,
             props_off: false,
+            log_selected: BTreeSet::new(),
             motor_throttle: 10.0,
             motor_seconds: 2.0,
+            motor_levels: Vec::new(),
+            motor_sent: None,
+            motor_until: None,
             show_inspector: false,
             inspect_sel: None,
             ntrip_config: settings.ntrip.clone(),
@@ -334,6 +349,7 @@ impl App {
             base: None,
             button_actions: settings.joystick_buttons.clone(),
             instruments: settings.instruments.clone(),
+            shown_attitude: fly::ShownAttitude::default(),
             speech: speech::Speech::start(),
             speech_on: settings.speech,
             speech_seen: BTreeMap::new(),
@@ -639,8 +655,9 @@ impl App {
         self.rtk_chip(ui);
     }
 
-    /// A button that sends `action` only after a second click within the confirm window.
-    fn action_button(&mut self, ui: &mut egui::Ui, action: Action, enabled: bool) {
+    /// A button that sends `action` only after a second click within the confirm window. Returns true when it
+    /// sent the action.
+    fn action_button(&mut self, ui: &mut egui::Ui, action: Action, enabled: bool) -> bool {
         let armed = self
             .confirm
             .is_some_and(|(a, t)| a == action && t.elapsed() < CONFIRM_WINDOW);
@@ -652,11 +669,11 @@ impl App {
             egui::Button::new(action.label())
         };
         if !ui.add_enabled(enabled, button.min_size(size)).clicked() {
-            return;
+            return false;
         }
         if !armed {
             self.confirm = Some((action, Instant::now()));
-            return;
+            return false;
         }
         self.confirm = None;
         if matches!(action, Action::ArmFormation | Action::StartFormation) {
@@ -677,7 +694,7 @@ impl App {
                     self.formation.max_speed,
                 ));
             }
-            return;
+            return true;
         }
         self.cmd(match action {
             Action::Arm => VehicleCmd::Arm(true),
@@ -686,8 +703,11 @@ impl App {
             Action::Land => VehicleCmd::Land,
             Action::ReturnHome => VehicleCmd::ReturnHome,
             Action::StartMission => VehicleCmd::StartMission,
-            Action::ArmFormation | Action::StartFormation => return,
+            Action::EraseLogs => VehicleCmd::EraseLogs,
+            Action::Reboot => VehicleCmd::Reboot { bootloader: false },
+            Action::ArmFormation | Action::StartFormation => return true,
         });
+        true
     }
 
     fn notice_card(&mut self, ctx: &egui::Context) {
@@ -853,7 +873,9 @@ impl eframe::App for App {
         }
 
         // Escape goes back to the map, unless a text field or a list uses it.
+        // egui takes the focus from a text field on Escape before this check, so the parameter edit is checked.
         if self.view != View::Fly
+            && self.param_edit.is_none()
             && ctx.input(|i| i.key_pressed(egui::Key::Escape))
             && !ctx.egui_wants_keyboard_input()
             && !ctx.any_popup_open()
@@ -861,6 +883,11 @@ impl eframe::App for App {
             self.view = View::Fly;
         }
         self.top_bar(&ctx, &s, vc);
+        self.follow_param_owner(vc);
+        // An edit that is not on screen would keep Escape from the views.
+        if self.view != View::Params {
+            self.param_edit = None;
+        }
         match self.view {
             View::Fly => self.fly(&ctx, vc),
             View::Plan => self.plan_panel(&ctx, &s, vc),

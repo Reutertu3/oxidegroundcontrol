@@ -15,6 +15,16 @@ pub struct Param {
     pub ptype: MavParamType,
 }
 
+/// The state of the last write of a parameter, for the UI.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum WriteState {
+    Pending,
+    Written,
+    /// The vehicle kept or set this other value.
+    Rejected(f64),
+    NoResponse,
+}
+
 struct PendingSet {
     value: f64,
     sent: Instant,
@@ -31,6 +41,8 @@ pub struct ParamStore {
     last_rx: Option<Instant>,
     list_retries: u8,
     pending: HashMap<String, PendingSet>,
+    /// The outcome of each write since the last full read.
+    results: HashMap<String, WriteState>,
     /// PX4 packs integer parameters bit-for-bit into the float field; ArduPilot casts them.
     pub bytewise: bool,
 }
@@ -201,8 +213,9 @@ pub fn read_file(text: &str) -> Vec<(String, f64)> {
 }
 
 /// Writes the parameters as a file: QGroundControl format for PX4, Mission Planner format for ArduPilot.
-pub fn write_file(params: &BTreeMap<String, Param>, qgc: bool, target: Target) -> String {
-    let mut out = String::from("# Parameters saved by OxideGroundControl\n");
+/// `saved` is the time of the save, for the header comment.
+pub fn write_file(params: &BTreeMap<String, Param>, qgc: bool, target: Target, saved: &str) -> String {
+    let mut out = format!("# Parameters saved by OxideGroundControl on {saved}\n");
     if qgc {
         out.push_str("# Vehicle-Id Component-Id Name Value Type\n");
     }
@@ -216,6 +229,47 @@ pub fn write_file(params: &BTreeMap<String, Param>, qgc: bool, target: Target) -
         }
     }
     out
+}
+
+/// The values that the MAVLink type of a parameter can hold.
+pub fn type_range(ptype: MavParamType) -> (f64, f64) {
+    match ptype {
+        MavParamType::MAV_PARAM_TYPE_UINT8 => (0.0, u8::MAX as f64),
+        MavParamType::MAV_PARAM_TYPE_INT8 => (i8::MIN as f64, i8::MAX as f64),
+        MavParamType::MAV_PARAM_TYPE_UINT16 => (0.0, u16::MAX as f64),
+        MavParamType::MAV_PARAM_TYPE_INT16 => (i16::MIN as f64, i16::MAX as f64),
+        MavParamType::MAV_PARAM_TYPE_UINT32 => (0.0, u32::MAX as f64),
+        MavParamType::MAV_PARAM_TYPE_INT32 => (i32::MIN as f64, i32::MAX as f64),
+        MavParamType::MAV_PARAM_TYPE_UINT64 => (0.0, u64::MAX as f64),
+        MavParamType::MAV_PARAM_TYPE_INT64 => (i64::MIN as f64, i64::MAX as f64),
+        _ => (f32::MIN as f64, f32::MAX as f64),
+    }
+}
+
+/// Checks a value against the MAVLink type of its parameter. The error tells the operator what fits.
+pub fn check_value(value: f64, ptype: MavParamType) -> Result<f64, String> {
+    if !value.is_finite() {
+        return Err("Type a number".into());
+    }
+    if is_integer(ptype) && value.fract() != 0.0 {
+        return Err("Type a whole number".into());
+    }
+    let (lo, hi) = type_range(ptype);
+    if value < lo || value > hi {
+        let integer = is_integer(ptype);
+        let (lo, hi) = (format_value(lo, integer), format_value(hi, integer));
+        return Err(format!("Type a value from {lo} to {hi}"));
+    }
+    Ok(value)
+}
+
+/// Parses typed text and checks it against the type of the parameter.
+pub fn parse_value(text: &str, ptype: MavParamType) -> Result<f64, String> {
+    let value = text
+        .trim()
+        .parse::<f64>()
+        .map_err(|_| format!("'{}' is not a number", text.trim()))?;
+    check_value(value, ptype)
 }
 
 pub fn is_integer(ptype: MavParamType) -> bool {
@@ -239,8 +293,16 @@ impl ParamStore {
         self.pending.contains_key(name)
     }
 
+    pub fn write_state(&self, name: &str) -> Option<WriteState> {
+        if self.pending.contains_key(name) {
+            return Some(WriteState::Pending);
+        }
+        self.results.get(name).copied()
+    }
+
     pub fn request_all(&mut self, target: Target, now: Instant) -> MavMessage {
         self.params.clear();
+        self.results.clear();
         self.total = 0;
         self.received.clear();
         self.loading = true;
@@ -254,6 +316,7 @@ impl ParamStore {
 
     pub fn set(&mut self, target: Target, name: &str, value: f64, now: Instant) -> Option<MavMessage> {
         let ptype = self.params.get(name)?.ptype;
+        self.results.remove(name);
         self.pending.insert(
             name.to_string(),
             PendingSet {
@@ -295,7 +358,14 @@ impl ParamStore {
         } else {
             1e-4 * pending.value.abs().max(1.0)
         };
-        ((value - pending.value).abs() > tolerance).then(|| format!("{name} rejected by vehicle, value is {value}"))
+        let rejected = (value - pending.value).abs() > tolerance;
+        let state = if rejected {
+            WriteState::Rejected(value)
+        } else {
+            WriteState::Written
+        };
+        self.results.insert(name.clone(), state);
+        rejected.then(|| format!("{name} rejected by vehicle, value is {value}"))
     }
 
     /// Re-requests missing parameters and unacknowledged writes. Returns messages to send and notes for the user.
@@ -351,6 +421,7 @@ impl ParamStore {
         for name in expired {
             self.pending.remove(&name);
             notes.push(format!("No response setting {name}"));
+            self.results.insert(name, WriteState::NoResponse);
         }
         (out, notes)
     }
@@ -389,7 +460,9 @@ mod tests {
         };
         let want = vec![("ATC_ANG_RLL_P".to_string(), 4.5), ("FRAME_CLASS".to_string(), 1.0)];
         for qgc in [false, true] {
-            assert_eq!(read_file(&write_file(&params, qgc, target)), want);
+            let text = write_file(&params, qgc, target, "2026-12-04 10:12 UTC");
+            assert!(text.starts_with("# Parameters saved by OxideGroundControl on 2026-12-04 10:12 UTC\n"));
+            assert_eq!(read_file(&text), want);
         }
         let text = "# comment\nRTL_ALT_M 30\n\nBATT_CAPACITY,5000\nnot a parameter line\n1\t1\tMPC_XY_VEL_MAX\t12\t9\nBAD-NAME,1\n";
         assert_eq!(
@@ -476,5 +549,54 @@ mod tests {
         let note = s.handle(&value("RATE", 10.0, MavParamType::MAV_PARAM_TYPE_INT32, 0, 1), now);
         assert!(note.unwrap().contains("rejected"));
         assert!(!s.is_pending("RATE"));
+        assert_eq!(s.write_state("RATE"), Some(WriteState::Rejected(10.0)));
+    }
+
+    #[test]
+    fn write_states_follow_the_vehicle() {
+        let mut s = ParamStore::default();
+        let now = Instant::now();
+        s.handle(&value("A", 1.0, MavParamType::MAV_PARAM_TYPE_REAL32, 0, 2), now);
+        s.handle(&value("B", 1.0, MavParamType::MAV_PARAM_TYPE_REAL32, 1, 2), now);
+        assert_eq!(s.write_state("A"), None);
+        s.set(T, "A", 2.5, now);
+        s.set(T, "B", 3.0, now);
+        assert_eq!(s.write_state("A"), Some(WriteState::Pending));
+        s.handle(&value("A", 2.5, MavParamType::MAV_PARAM_TYPE_REAL32, 0, 2), now);
+        assert_eq!(s.write_state("A"), Some(WriteState::Written));
+        let mut t = now;
+        for _ in 0..MAX_SET_TRIES {
+            t += RETRY_AFTER + Duration::from_millis(1);
+            s.tick(T, t);
+        }
+        assert_eq!(s.write_state("B"), Some(WriteState::NoResponse));
+        // A new write clears the old result.
+        s.set(T, "A", 3.0, t);
+        assert_eq!(s.write_state("A"), Some(WriteState::Pending));
+    }
+
+    #[test]
+    fn typed_values_must_fit_the_parameter_type() {
+        use MavParamType::*;
+        assert_eq!(parse_value(" 140 ", MAV_PARAM_TYPE_INT16), Ok(140.0));
+        assert_eq!(parse_value("-0.25", MAV_PARAM_TYPE_REAL32), Ok(-0.25));
+        assert_eq!(parse_value("1e3", MAV_PARAM_TYPE_REAL32), Ok(1000.0));
+        assert!(
+            parse_value("12x", MAV_PARAM_TYPE_REAL32)
+                .unwrap_err()
+                .contains("not a number")
+        );
+        assert!(parse_value("", MAV_PARAM_TYPE_REAL32).is_err());
+        assert!(parse_value("NaN", MAV_PARAM_TYPE_REAL32).is_err());
+        assert!(parse_value("inf", MAV_PARAM_TYPE_REAL32).is_err());
+        assert!(parse_value("1e39", MAV_PARAM_TYPE_REAL32).is_err());
+        assert!(parse_value("12.7", MAV_PARAM_TYPE_INT32).unwrap_err().contains("whole"));
+        assert_eq!(parse_value("127", MAV_PARAM_TYPE_INT8), Ok(127.0));
+        assert_eq!(
+            parse_value("128", MAV_PARAM_TYPE_INT8).unwrap_err(),
+            "Type a value from -128 to 127"
+        );
+        assert!(parse_value("-1", MAV_PARAM_TYPE_UINT8).is_err());
+        assert!(parse_value("70000", MAV_PARAM_TYPE_INT16).is_err());
     }
 }

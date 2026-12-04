@@ -5,7 +5,7 @@ token name in `src/ui/theme.rs`. When a value is missing, add it here and in `th
 
 The text follows ASD-STE100 (Simplified Technical English).
 
-Updated: 2026-12-03
+Updated: 2026-12-04
 
 ## Direction
 
@@ -74,6 +74,8 @@ same palette: cream surfaces, charcoal text, and dark tints of rust, olive and a
 | caution | `caution()` | #F0B24A (amber) | #8A5700 (amber, dark tint) | Caution |
 | warning | `warning()` | #FF7370 | #B0241D | Warning, failure. Not from the palette: red must stay different from rust. |
 | field | `field` | #0B0F13 | #FFFAF1 | Text fields, empty video |
+| spin CW | `spin_cw()` | #7FC97F | #2F6B2F | Clockwise propeller arrow in the motor diagram. Green, as in the ArduPilot diagrams. |
+| spin CCW | `spin_ccw()` | #7FB2E5 | #24578F | Counter-clockwise propeller arrow in the motor diagram. Blue, as in the ArduPilot diagrams. |
 
 The confirm step of a vehicle command uses the dark caution value (#F0B24A) with black text in both themes. The
 map overlays use the dark palette in both themes (refer to TODO.md, section 2.2).
@@ -91,6 +93,8 @@ Measured contrast pairs (on the opaque surface value):
 | engaged / surface | 7.1 | 6.3 | 4.5 |
 | caution / surface | 7.7 | 5.3 | 4.5 |
 | warning / surface | 5.5 | 5.8 | 4.5 |
+| spin CW / surface | 7.3 | 5.5 | 4.5 |
+| spin CCW / surface | 6.5 | 6.4 | 4.5 |
 | black / confirm amber | 11.2 | 11.2 | 4.5 |
 | control stroke / surface | 4.0 | 4.0 | 3 (non-text) |
 | control stroke / raised | 3.4 | 3.6 | 3 (non-text) |
@@ -151,6 +155,7 @@ No pill shapes. Inner radius is never larger than the outer radius.
 | Field, combo box | 28 | 8 × 4 | |
 | Chip / annunciator (`CHIP_HEIGHT`) | 22 | 8 × 0, text centred | Colour at 10 % fill, 1 pt frame in the same colour |
 | Progress bar | 8 | — | `RADIUS_CONTROL` |
+| Motor diagram (`MOTOR_DIAGRAM`) | 240 × 240 | — | Front at the top. Each motor has its test name, its motor number and a spin arrow in `spin_cw` or `spin_ccw` with the words CW or CCW. The motor that turns has a `command` outline. |
 
 ## Layout
 
@@ -172,6 +177,9 @@ No pill shapes. Inner radius is never larger than the outer radius.
 - egui cannot do spring, scale or position transitions on standard widgets. This is a known limit
   (refer to Discrepancies).
 - No pulse and no idle animation. A spinner shows only while an operation runs.
+- The attitude instrument and the compass move between the ATTITUDE messages: they continue with the last
+  rates for a maximum of 0.5 s and follow the vehicle with a 0.1 s lag. "Smooth movement" in their right-click
+  menu turns this off.
 
 ## Voice and copy
 
@@ -193,3 +201,4 @@ No pill shapes. Inner radius is never larger than the outer radius.
 | Press feedback is a colour change only | All egui widgets | egui does not support scale or spring on standard widgets | Platform limit |
 | Capitals on annunciators | Top bar state chip | Cockpit annunciator convention | Direction |
 | Panel fill at 92 % opacity | Floating panels | Map context stays visible at the edges. Text contrast is measured on the opaque value. | Direction |
+| Opaque fill | "Links and RTK corrections" window | The window opens above the Setup and Parameters panels. Their text must not show through. | Legibility |

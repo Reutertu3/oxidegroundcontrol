@@ -42,6 +42,10 @@ pub struct Vehicle {
     pub roll_deg: f32,
     pub pitch_deg: f32,
     pub heading_deg: f32,
+    /// Roll, pitch and heading rates in deg/s from the last ATTITUDE, and when it came. The instruments use them
+    /// to move between the messages of a slow link.
+    pub attitude_rates: [f32; 3],
+    pub attitude_at: Option<Instant>,
     /// (lat, lon) in degrees.
     pub position: Option<(f64, f64)>,
     pub home: Option<(f64, f64)>,
@@ -70,6 +74,76 @@ pub struct Vehicle {
     pub camera: Option<Camera>,
     /// Gimbal (pitch, yaw) in degrees, from GIMBAL_DEVICE_ATTITUDE_STATUS.
     pub gimbal: Option<(f32, f32)>,
+    /// MAV_SYS_STATUS_SENSOR bits (present, enabled, healthy), from SYS_STATUS.
+    pub sensors: Option<(u32, u32, u32)>,
+    /// Processor load in percent, from SYS_STATUS.
+    pub cpu_load: Option<f32>,
+    /// Time since boot, and when it came (SYSTEM_TIME).
+    pub uptime: Option<(Duration, Instant)>,
+    pub autopilot: Option<AutopilotInfo>,
+    /// Board name and processor UID, from the ArduPilot banner.
+    pub board: Option<(String, String)>,
+    /// The output protocols of the ArduPilot banner, as "DS300:1-4 PWM:5-13".
+    pub outputs: Option<String>,
+}
+
+/// The details of AUTOPILOT_VERSION.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AutopilotInfo {
+    /// "official", "beta" and so on: FIRMWARE_VERSION_TYPE.
+    pub release: &'static str,
+    /// Git hash of the firmware and of the operating system.
+    pub git: String,
+    pub os_git: String,
+    pub board_id: u32,
+    /// USB vendor and product ID.
+    pub usb: (u16, u16),
+    /// Processor UID in hexadecimal, empty when not sent.
+    pub uid: String,
+}
+
+impl AutopilotInfo {
+    fn from(a: &apm::AUTOPILOT_VERSION_DATA) -> Self {
+        let text = |b: &[u8]| -> String {
+            b.iter()
+                .take_while(|c| **c != 0)
+                .filter(|c| c.is_ascii_graphic())
+                .map(|c| *c as char)
+                .collect()
+        };
+        let release = match a.flight_sw_version & 0xff {
+            0..=63 => "development",
+            64..=127 => "alpha",
+            128..=191 => "beta",
+            192..=254 => "release candidate",
+            _ => "official",
+        };
+        let uid = if a.uid2.iter().any(|b| *b != 0) {
+            let used = a.uid2.len() - a.uid2.iter().rev().take_while(|b| **b == 0).count();
+            a.uid2[..used].iter().map(|b| format!("{b:02X}")).collect()
+        } else if a.uid != 0 {
+            format!("{:016X}", a.uid)
+        } else {
+            String::new()
+        };
+        Self {
+            release,
+            git: text(&a.flight_custom_version),
+            os_git: text(&a.os_custom_version),
+            board_id: a.board_version >> 16,
+            usb: (a.vendor_id, a.product_id),
+            uid,
+        }
+    }
+}
+
+/// The board line of the ArduPilot banner: the board name and three or more 8-digit hex groups of the UID.
+fn banner_board(text: &str) -> Option<(String, String)> {
+    let mut words = text.split_whitespace();
+    let name = words.next()?;
+    let groups: Vec<&str> = words.collect();
+    let hex = |w: &&str| w.len() == 8 && w.chars().all(|c| c.is_ascii_hexdigit());
+    (groups.len() >= 3 && groups.iter().all(hex)).then(|| (name.to_string(), groups.join(" ")))
 }
 
 /// A MAVLink camera: a component of its own, or the autopilot with a camera driver.
@@ -377,7 +451,15 @@ impl Vehicle {
             return;
         }
         if let MavMessage::STATUSTEXT(t) = msg {
-            self.log(t.severity, t.text.to_str().unwrap_or_default().to_string());
+            let text = t.text.to_str().unwrap_or_default().to_string();
+            if self.firmware == Firmware::ArduPilot {
+                if let Some(board) = banner_board(&text) {
+                    self.board = Some(board);
+                } else if let Some(out) = text.strip_prefix("RCOut: ") {
+                    self.outputs = Some(out.to_string());
+                }
+            }
+            self.log(t.severity, text);
             return;
         }
         match msg {
@@ -418,6 +500,9 @@ impl Vehicle {
             MavMessage::ATTITUDE(a) => {
                 self.roll_deg = a.roll.to_degrees();
                 self.pitch_deg = a.pitch.to_degrees();
+                self.heading_deg = a.yaw.to_degrees().rem_euclid(360.0);
+                self.attitude_rates = euler_rates(a.roll, a.pitch, [a.rollspeed, a.pitchspeed, a.yawspeed]);
+                self.attitude_at = Some(Instant::now());
                 if self.firmware != Firmware::ArduPilot {
                     let now = Instant::now();
                     for (s, v) in self
@@ -455,7 +540,8 @@ impl Vehicle {
             MavMessage::GLOBAL_POSITION_INT(p) => {
                 self.alt_rel_m = p.relative_alt as f32 / 1000.0;
                 self.alt_amsl_m = p.alt as f32 / 1000.0;
-                if p.hdg != u16::MAX {
+                // ATTITUDE gives the heading with the time that the instruments predict from.
+                if p.hdg != u16::MAX && self.attitude_at.is_none() {
                     self.heading_deg = p.hdg as f32 / 100.0;
                 }
                 if p.lat == 0 && p.lon == 0 {
@@ -497,6 +583,12 @@ impl Vehicle {
                     .collect();
             }
             MavMessage::SYS_STATUS(s) => {
+                self.sensors = Some((
+                    s.onboard_control_sensors_present.bits(),
+                    s.onboard_control_sensors_enabled.bits(),
+                    s.onboard_control_sensors_health.bits(),
+                ));
+                self.cpu_load = Some(s.load as f32 / 10.0);
                 self.battery_pct = u8::try_from(s.battery_remaining).ok();
                 self.battery_v = (s.voltage_battery != u16::MAX).then(|| s.voltage_battery as f32 / 1000.0);
                 self.battery_a = (s.current_battery >= 0).then(|| s.current_battery as f32 / 100.0);
@@ -530,10 +622,28 @@ impl Vehicle {
             MavMessage::AUTOPILOT_VERSION(a) => {
                 let [major, minor, patch, _] = a.flight_sw_version.to_be_bytes();
                 self.version = Some((major, minor, patch));
+                self.autopilot = Some(AutopilotInfo::from(a));
+            }
+            MavMessage::SYSTEM_TIME(t) => {
+                self.uptime = Some((Duration::from_millis(t.time_boot_ms as u64), Instant::now()));
             }
             _ => {}
         }
     }
+}
+
+/// Body rates (rad/s) to the rates of roll, pitch and heading (deg/s).
+fn euler_rates(roll: f32, pitch: f32, [p, q, r]: [f32; 3]) -> [f32; 3] {
+    let (sin, cos) = roll.sin_cos();
+    // Near ±90° pitch the heading rate has no limit; the instruments then use the body rate.
+    let cos_pitch = pitch.cos().max(0.1);
+    let yaw_part = q * sin + r * cos;
+    [
+        p + yaw_part * pitch.sin() / cos_pitch,
+        q * cos - r * sin,
+        yaw_part / cos_pitch,
+    ]
+    .map(f32::to_degrees)
 }
 
 #[cfg(test)]
@@ -788,5 +898,44 @@ mod tests {
         assert_eq!(v.roll_deg, 0.0);
         v.apply(&header(1, 1), &att);
         assert!((v.roll_deg - 0.5f32.to_degrees()).abs() < 1e-4);
+    }
+
+    #[test]
+    fn body_rates_become_heading_rates() {
+        let level = euler_rates(0.0, 0.0, [0.0, 0.0, 1.0]);
+        assert!((level[2] - 1f32.to_degrees()).abs() < 1e-3 && level[0].abs() < 1e-6);
+        // Banked 90° to the right, a body pitch rate turns the nose to the right.
+        let banked = euler_rates(std::f32::consts::FRAC_PI_2, 0.0, [0.0, 1.0, 0.0]);
+        assert!((banked[2] - 1f32.to_degrees()).abs() < 1e-3 && banked[1].abs() < 1e-3);
+        assert!(
+            euler_rates(0.0, std::f32::consts::FRAC_PI_2, [0.0, 0.0, 1.0])
+                .iter()
+                .all(|r| r.is_finite())
+        );
+    }
+
+    #[test]
+    fn flight_controller_details() {
+        // Measured on a DAKEFPV H743 with ArduCopter 4.7.0.
+        let a = apm::AUTOPILOT_VERSION_DATA {
+            flight_sw_version: 67_567_871,
+            board_version: 78_184_448,
+            flight_custom_version: *b"1511f271",
+            os_custom_version: *b"4f34e217",
+            vendor_id: 4617,
+            product_id: 22337,
+            uid2: [44, 0, 34, 0, 4, 81, 51, 50, 54, 57, 53, 52, 0, 0, 0, 0, 0, 0],
+            ..Default::default()
+        };
+        let info = AutopilotInfo::from(&a);
+        assert_eq!(info.release, "official");
+        assert_eq!((info.git.as_str(), info.os_git.as_str()), ("1511f271", "4f34e217"));
+        assert_eq!(info.board_id, 1193);
+        assert_eq!(info.usb, (0x1209, 0x5741));
+        assert_eq!(info.uid, "2C0022000451333236393534");
+        let board = banner_board("DAKEFPVH743 0022002C 32335104 34353936");
+        assert_eq!(board, Some(("DAKEFPVH743".into(), "0022002C 32335104 34353936".into())));
+        assert_eq!(banner_board("ChibiOS: 4f34e217"), None);
+        assert_eq!(banner_board("Frame: QUAD/X"), None);
     }
 }

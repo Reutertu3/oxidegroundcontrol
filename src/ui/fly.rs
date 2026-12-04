@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Align2, Color32, Pos2, RichText, Sense, Shape, Stroke, Vec2};
 
@@ -45,6 +45,47 @@ pub struct Instruments {
     pub compass: CompassPlace,
     pub roll_scale: bool,
     pub pitch_numbers: bool,
+    /// Move between the attitude messages (refer to `ShownAttitude`).
+    pub smooth: bool,
+}
+
+/// The time constant of the drawn attitude. It hides the step when a message corrects the prediction.
+const SMOOTHING: f32 = 0.1;
+/// The longest time that the instruments move on with the last rates. A slow link sends ATTITUDE at 2 Hz.
+const MAX_PREDICTION: f32 = 0.5;
+
+/// The attitude as drawn. Between the messages it moves on with the rates of the last message, and it follows
+/// the vehicle with a short lag. Thus the instruments move smoothly also on a slow link.
+#[derive(Default)]
+pub struct ShownAttitude {
+    roll: f32,
+    pitch: f32,
+    heading: f32,
+    at: Option<Instant>,
+}
+
+impl ShownAttitude {
+    /// Moves towards the predicted vehicle attitude. Returns true while the drawn attitude still moves.
+    fn follow(&mut self, v: &Vehicle, now: Instant) -> bool {
+        let ahead = v.attitude_at.map_or(0.0, |t| {
+            now.saturating_duration_since(t).as_secs_f32().min(MAX_PREDICTION)
+        });
+        let [roll, pitch, heading] = v.attitude_rates.map(|r| r * ahead);
+        let roll = v.roll_deg + roll;
+        let pitch = (v.pitch_deg + pitch).clamp(-90.0, 90.0);
+        let heading = v.heading_deg + heading;
+        // The first frame, or the first after a pause, starts at the vehicle attitude.
+        let dt = self.at.map_or(f32::INFINITY, |t| (now - t).as_secs_f32());
+        self.at = Some(now);
+        let k = 1.0 - (-dt / SMOOTHING).exp();
+        let turn = (heading - self.heading + 180.0).rem_euclid(360.0) - 180.0;
+        let rest = [roll - self.roll, pitch - self.pitch, turn];
+        self.roll += rest[0] * k;
+        self.pitch += rest[1] * k;
+        self.heading = (self.heading + turn * k).rem_euclid(360.0);
+        let predicting = ahead < MAX_PREDICTION && v.attitude_rates.iter().any(|r| r.abs() > 0.1);
+        predicting || rest.iter().any(|d| (d * (1.0 - k)).abs() > 0.05)
+    }
 }
 
 impl Default for Instruments {
@@ -54,6 +95,7 @@ impl Default for Instruments {
             compass: CompassPlace::Off,
             roll_scale: true,
             pitch_numbers: true,
+            smooth: true,
         }
     }
 }
@@ -96,16 +138,23 @@ impl App {
                 r.on_hover_text("Right-click to change the instrument")
                     .context_menu(|ui| instrument_menu(ui, o));
             };
+            let a = &mut self.shown_attitude;
+            if !o.smooth {
+                *a = ShownAttitude::default();
+                (a.roll, a.pitch, a.heading) = (v.roll_deg, v.pitch_deg, v.heading_deg);
+            } else if a.follow(v, Instant::now()) {
+                ui.ctx().request_repaint();
+            }
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = theme::SPACE_2;
-                menu(attitude_indicator(ui, v.roll_deg, v.pitch_deg, size, o), o);
+                menu(attitude_indicator(ui, a.roll, a.pitch, size, o), o);
                 if o.compass == CompassPlace::Beside {
-                    menu(compass(ui, v.heading_deg, size.y), o);
+                    menu(compass(ui, a.heading, size.y), o);
                 }
             });
             if o.compass == CompassPlace::Below {
                 ui.add_space(theme::SPACE_2);
-                ui.vertical_centered(|ui| menu(compass(ui, v.heading_deg, size.x.min(LARGE_HEIGHT)), o));
+                ui.vertical_centered(|ui| menu(compass(ui, a.heading, size.x.min(LARGE_HEIGHT)), o));
             }
             ui.add_space(theme::SPACE_2);
             egui::Grid::new("readouts")
@@ -436,6 +485,8 @@ fn instrument_menu(ui: &mut egui::Ui, o: &mut Instruments) {
     ui.separator();
     ui.checkbox(&mut o.roll_scale, "Roll scale");
     ui.checkbox(&mut o.pitch_numbers, "Pitch numbers");
+    ui.checkbox(&mut o.smooth, "Smooth movement")
+        .on_hover_text("Moves the instruments between the messages of a slow link");
 }
 
 /// Text centred on `at`, turned by `angle` radians.
@@ -602,6 +653,32 @@ fn compass(ui: &mut egui::Ui, heading_deg: f32, side: f32) -> egui::Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shown_attitude_moves_on_between_messages_and_turns_through_north() {
+        let now = Instant::now();
+        let mut v = Vehicle {
+            heading_deg: 350.0,
+            attitude_rates: [0.0, 0.0, 40.0],
+            attitude_at: Some(now),
+            ..Default::default()
+        };
+        let mut a = ShownAttitude::default();
+        assert!(a.follow(&v, now));
+        assert_eq!(a.heading, 350.0);
+        // 0.4 s later, with no new message, the heading moved on through north to near 6°.
+        let mut t = now;
+        for _ in 0..40 {
+            t += Duration::from_millis(10);
+            a.follow(&v, t);
+        }
+        assert!(a.heading > 1.0 && a.heading < 7.0, "heading {}", a.heading);
+        // A new message without rates: the drawn heading settles on it.
+        v.attitude_rates = [0.0; 3];
+        v.heading_deg = 10.0;
+        assert!(!a.follow(&v, t + Duration::from_secs(3)));
+        assert!((a.heading - 10.0).abs() < 0.01);
+    }
 
     #[test]
     fn half_plane_clip_cuts_square_in_half() {

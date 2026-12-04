@@ -67,8 +67,6 @@ impl App {
     }
 
     pub(super) fn base_section(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(theme::SPACE_4);
-        theme::title(ui, "RTK base station");
         ui.label(theme::caption(
             "A u-blox receiver (M8P, F9P) on a serial port. Its RTCM3 goes to every connected vehicle.",
         ));
@@ -230,8 +228,6 @@ impl App {
     }
 
     pub(super) fn ntrip_section(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(theme::SPACE_2);
-        theme::title(ui, "RTK corrections (NTRIP)");
         ui.label(theme::caption(
             "RTCM3 from an NTRIP caster goes to the GPS of every connected vehicle.",
         ));

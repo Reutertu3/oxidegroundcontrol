@@ -1,10 +1,13 @@
 //! Setup tabs for power, motors, the gamepad and onboard logs.
 
-use eframe::egui::{self, RichText};
+use std::collections::BTreeSet;
+use std::time::{Duration, Instant};
+
+use eframe::egui::{self, Align2, RichText};
 use mavlink::dialects::ardupilotmega::MavCmd;
 
 use super::setup::{Options, ParamRows};
-use super::{App, theme};
+use super::{Action, App, theme};
 use crate::joystick::{self, ButtonAction};
 use crate::manager::{Command, Shared, VehicleCmd, VehicleCtx};
 use crate::vehicle::Firmware;
@@ -71,7 +74,7 @@ fn corrected_scale(scale: f64, reported: f64, measured: f64) -> Option<f64> {
 }
 
 /// "YYYY-MM-DD HH:MM" in UTC from Unix seconds.
-fn utc_date(secs: u32) -> String {
+pub(super) fn utc_date(secs: u32) -> String {
     let days = (secs / 86_400) as i64;
     let rem = secs % 86_400;
     // Civil-from-days (Howard Hinnant), valid for every u32 timestamp.
@@ -247,29 +250,81 @@ impl App {
                 ui.end_row();
             });
         ui.add_space(theme::SPACE_2);
-        let ready = self.props_off && !s.vehicle.armed;
-        if s.vehicle.armed {
-            ui.label(RichText::new("⚠ Disarm the vehicle to test motors.").color(theme::caution()));
-        }
-        ui.horizontal_wrapped(|ui| {
-            for motor in 1..=Self::motor_count(s) {
-                let button =
-                    egui::Button::new(format!("Motor {motor}")).min_size(egui::vec2(96.0, theme::CONTROL_HEIGHT));
-                if ui.add_enabled(ready, button).clicked() {
-                    // Percent throttle, outputs in board order.
-                    let p = [
-                        motor as f32,
-                        0.0,
-                        self.motor_throttle,
-                        self.motor_seconds,
-                        0.0,
-                        2.0,
-                        0.0,
-                    ];
-                    self.cmd(VehicleCmd::Command(MavCmd::MAV_CMD_DO_MOTOR_TEST, p));
-                }
+        let now = Instant::now();
+        // ArduPilot reports armed while a motor test runs.
+        let testing = self.motor_until.is_some_and(|t| now < t);
+        let ready = self.props_off && (testing || !s.vehicle.armed);
+        // A fixed height, so that the warning does not move the rows.
+        ui.allocate_ui(egui::vec2(ui.available_width(), theme::CONTROL_HEIGHT), |ui| {
+            if s.vehicle.armed && !testing {
+                ui.label(RichText::new("⚠ Disarm the vehicle to test motors.").color(theme::caution()));
             }
         });
+        let param = |n: &str| s.params.params.get(n).map(|p| p.value);
+        let rotors = rotors(s.vehicle.firmware == Firmware::Px4, param, Self::motor_count(s));
+        self.motor_levels.resize(rotors.len(), 0.0);
+        if !ready {
+            self.motor_levels.fill(0.0);
+        }
+        let mut live = self.motor_levels.iter().position(|l| *l > 0.0);
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().slider_width = theme::MOTOR_DIAGRAM;
+            egui::Grid::new("motors")
+                .num_columns(4)
+                .spacing([theme::SPACE_4, theme::SPACE_2])
+                .show(ui, |ui| {
+                    for (i, r) in rotors.iter().enumerate() {
+                        ui.label(theme::data(&r.name));
+                        ui.label(theme::caption(r.motor.map_or(String::new(), |m| format!("Motor {m}"))));
+                        if ui.add_enabled(ready, egui::Button::new("Test")).clicked() {
+                            self.motor_levels.fill(0.0);
+                            live = None;
+                            self.motor_test(i, self.motor_throttle, self.motor_seconds);
+                        }
+                        let slider = egui::Slider::new(&mut self.motor_levels[i], 0.0..=100.0)
+                            .suffix(" %")
+                            .fixed_decimals(0);
+                        if ui.add_enabled(ready, slider).changed() && self.motor_levels[i] > 0.0 {
+                            // The autopilot runs one motor at a time.
+                            for (j, l) in self.motor_levels.iter_mut().enumerate() {
+                                if j != i {
+                                    *l = 0.0;
+                                }
+                            }
+                            live = Some(i);
+                            self.motor_sent = None;
+                        }
+                        ui.end_row();
+                    }
+                });
+            ui.add_space(theme::SPACE_6);
+            motor_diagram(ui, &rotors, live);
+        });
+        if ui.add_enabled(live.is_some(), egui::Button::new("Stop")).clicked() {
+            self.motor_levels.fill(0.0);
+            live = None;
+        }
+        ui.label(theme::caption(
+            "A slider turns its motor while the slider is above zero and this tab is open.",
+        ));
+        if let Some(i) = live
+            && self.motor_sent.is_none_or(|t| now - t >= MOTOR_RESEND)
+        {
+            self.motor_test(i, self.motor_levels[i], MOTOR_LIVE_TIMEOUT.as_secs_f32());
+        }
+        if live.is_some() || testing {
+            ui.ctx().request_repaint_after(MOTOR_RESEND / 2);
+        }
+    }
+
+    /// Turns the motor at `index` in test order for `seconds`.
+    fn motor_test(&mut self, index: usize, throttle: f32, seconds: f32) {
+        let now = Instant::now();
+        self.motor_sent = Some(now);
+        self.motor_until = Some(now + Duration::from_secs_f32(seconds) + ARMED_AFTER_TEST);
+        // Percent throttle. ArduCopter ignores the order (param 6) and always uses the test order.
+        let p = [(index + 1) as f32, 0.0, throttle, seconds, 0.0, 0.0, 0.0];
+        self.cmd(VehicleCmd::Command(MavCmd::MAV_CMD_DO_MOTOR_TEST, p));
     }
 
     pub(super) fn joystick_tab(&mut self, ui: &mut egui::Ui, sh: &Shared, s: &VehicleCtx) {
@@ -368,13 +423,27 @@ impl App {
     pub(super) fn logs_tab(&mut self, ui: &mut egui::Ui, s: &VehicleCtx) {
         let logs = &s.logs;
         let busy = logs.download.is_some();
+        self.log_selected.retain(|id| logs.entries.contains_key(id));
         ui.horizontal(|ui| {
             if ui.add_enabled(!busy, egui::Button::new("Refresh list")).clicked() {
                 self.cmd(VehicleCmd::ListLogs);
             }
+            let n = self.log_selected.len();
+            let download = egui::Button::new(format!("Download {n} selected…"));
+            if ui.add_enabled(!busy && n > 0, download).clicked() {
+                self.save_logs(s, self.log_selected.iter().copied().collect());
+            }
             if logs.listing.is_some() {
                 ui.spinner();
             }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.set_max_width(200.0);
+                self.action_button(
+                    ui,
+                    Action::EraseLogs,
+                    !busy && !s.vehicle.armed && !logs.entries.is_empty(),
+                );
+            });
         });
         if let Some(d) = &logs.download {
             ui.horizontal(|ui| {
@@ -383,7 +452,11 @@ impl App {
                     self.cmd(VehicleCmd::CancelLog);
                 }
             });
-            ui.label(theme::caption(format!("Log {} to {}", d.id, d.path.display())));
+            let more = match logs.queue.len() {
+                0 => String::new(),
+                n => format!(", {n} more after it"),
+            };
+            ui.label(theme::caption(format!("Log {} to {}{more}", d.id, d.path.display())));
         }
         match &logs.result {
             Some(Ok(note)) => {
@@ -399,22 +472,33 @@ impl App {
             return;
         }
         ui.add_space(theme::SPACE_2);
-        let extension = if s.vehicle.firmware == Firmware::Px4 {
-            "ulg"
-        } else {
-            "bin"
-        };
-        let mut start = None;
+        let mut single = None;
         egui::Grid::new("logs")
-            .num_columns(4)
+            .num_columns(5)
             .spacing([theme::SPACE_6, theme::SPACE_2])
             .striped(true)
             .show(ui, |ui| {
+                let mut all = self.log_selected.len() == logs.entries.len();
+                if ui.add_enabled(!busy, egui::Checkbox::without_text(&mut all)).changed() {
+                    self.log_selected = if all {
+                        logs.entries.keys().copied().collect()
+                    } else {
+                        BTreeSet::new()
+                    };
+                }
                 for header in ["Log", "Date (UTC)", "Size", ""] {
                     ui.label(theme::caption(header));
                 }
                 ui.end_row();
                 for e in logs.entries.values().rev() {
+                    let mut on = self.log_selected.contains(&e.id);
+                    if ui.add_enabled(!busy, egui::Checkbox::without_text(&mut on)).changed() {
+                        if on {
+                            self.log_selected.insert(e.id);
+                        } else {
+                            self.log_selected.remove(&e.id);
+                        }
+                    }
                     ui.label(theme::data(e.id.to_string()));
                     ui.label(theme::data(if e.time_utc == 0 {
                         "—".into()
@@ -423,19 +507,246 @@ impl App {
                     }));
                     ui.label(theme::data(human_size(e.size)));
                     if ui.add_enabled(!busy, egui::Button::new("Download…")).clicked() {
-                        start = Some(e.id);
+                        single = Some(e.id);
                     }
                     ui.end_row();
                 }
             });
-        if let Some(id) = start
-            && let Some(path) = rfd::FileDialog::new()
-                .set_file_name(format!("log_{id}.{extension}"))
+        if let Some(id) = single {
+            self.save_logs(s, vec![id]);
+        }
+    }
+
+    /// Asks where to save the selected logs: a file name for one log, a folder for more.
+    fn save_logs(&mut self, s: &VehicleCtx, ids: Vec<u16>) {
+        let extension = if s.vehicle.firmware == Firmware::Px4 {
+            "ulg"
+        } else {
+            "bin"
+        };
+        let name = |id: u16| format!("log_{id}.{extension}");
+        let jobs = match ids.as_slice() {
+            [id] => rfd::FileDialog::new()
+                .set_file_name(name(*id))
                 .set_title("Save log")
                 .save_file()
-        {
-            self.cmd(VehicleCmd::DownloadLog(id, path));
+                .map(|path| vec![(*id, path)]),
+            ids => rfd::FileDialog::new()
+                .set_title("Save logs to folder")
+                .pick_folder()
+                .map(|dir| ids.iter().map(|&id| (id, dir.join(name(id)))).collect()),
+        };
+        if let Some(jobs) = jobs {
+            self.cmd(VehicleCmd::DownloadLogs(jobs));
         }
+    }
+}
+
+const MOTOR_RESEND: Duration = Duration::from_millis(250);
+/// The motor stops this long after the last live command.
+const MOTOR_LIVE_TIMEOUT: Duration = Duration::from_millis(500);
+/// The heartbeat can still show armed this long after a motor test.
+const ARMED_AFTER_TEST: Duration = Duration::from_secs(2);
+
+/// A motor as the motor test addresses it.
+struct Rotor {
+    /// "A", "B"… on ArduPilot (the test order), "1", "2"… on PX4.
+    name: String,
+    /// The output function "Motor n". `None` when the frame is not known.
+    motor: Option<usize>,
+    /// Right and forward, the farthest motor at 1. `None` when the frame is not known.
+    at: Option<egui::Vec2>,
+    cw: bool,
+}
+
+/// Angle clockwise from the front in degrees, clockwise spin, test order. Motor n is entry n − 1.
+/// From `AP_MotorsMatrix.cpp` of ArduPilot.
+type MotorDef = (f32, bool, u8);
+
+fn ardupilot_frame(class: i64, frame_type: i64) -> Option<&'static [MotorDef]> {
+    const CW: bool = true;
+    const CCW: bool = false;
+    Some(match (class, frame_type) {
+        (1, 0) => &[(90.0, CCW, 2), (-90.0, CCW, 4), (0.0, CW, 1), (180.0, CW, 3)],
+        (1, 1) => &[(45.0, CCW, 1), (-135.0, CCW, 3), (-45.0, CW, 4), (135.0, CW, 2)],
+        (1, 3) => &[(45.0, CW, 1), (-135.0, CW, 3), (-45.0, CCW, 4), (135.0, CCW, 2)],
+        (1, 12) => &[(135.0, CW, 2), (45.0, CCW, 1), (-135.0, CCW, 3), (-45.0, CW, 4)],
+        (1, 13) => &[(45.0, CCW, 1), (-45.0, CW, 4), (-135.0, CCW, 3), (135.0, CW, 2)],
+        (1, 14) => &[(45.0, CCW, 1), (135.0, CW, 2), (-135.0, CCW, 3), (-45.0, CW, 4)],
+        (1, 18) => &[(135.0, CCW, 2), (45.0, CW, 1), (-135.0, CW, 3), (-45.0, CCW, 4)],
+        (2, 0) => &[
+            (0.0, CW, 1),
+            (180.0, CCW, 4),
+            (-120.0, CW, 5),
+            (60.0, CCW, 2),
+            (-60.0, CCW, 6),
+            (120.0, CW, 3),
+        ],
+        (2, 1) => &[
+            (90.0, CW, 2),
+            (-90.0, CCW, 5),
+            (-30.0, CW, 6),
+            (150.0, CCW, 3),
+            (30.0, CCW, 1),
+            (-150.0, CW, 4),
+        ],
+        (3, 0) => &[
+            (0.0, CW, 1),
+            (180.0, CW, 5),
+            (45.0, CCW, 2),
+            (135.0, CCW, 4),
+            (-45.0, CCW, 8),
+            (-135.0, CCW, 6),
+            (-90.0, CW, 7),
+            (90.0, CW, 3),
+        ],
+        (3, 1) => &[
+            (22.5, CW, 1),
+            (-157.5, CW, 5),
+            (67.5, CCW, 2),
+            (157.5, CCW, 4),
+            (-22.5, CCW, 8),
+            (-112.5, CCW, 6),
+            (-67.5, CW, 7),
+            (112.5, CW, 3),
+        ],
+        _ => return None,
+    })
+}
+
+/// The motors in test order. ArduPilot frames come from a table; PX4 frames from the CA_ROTOR parameters.
+/// `count` is the number of motors when the frame is not known.
+fn rotors(px4: bool, p: impl Fn(&str) -> Option<f64>, count: usize) -> Vec<Rotor> {
+    if px4 && let Some(count) = p("CA_ROTOR_COUNT").filter(|n| *n > 0.0) {
+        let geometry: Option<Vec<_>> = (0..count as usize)
+            .map(|i| {
+                let get = |k: &str| p(&format!("CA_ROTOR{i}_{k}")).map(|v| v as f32);
+                // A positive moment coefficient is a counter-clockwise rotor.
+                Some((egui::vec2(get("PY")?, get("PX")?), get("KM")? < 0.0))
+            })
+            .collect();
+        if let Some(geometry) = geometry {
+            let reach = geometry.iter().map(|(at, _)| at.length()).fold(f32::EPSILON, f32::max);
+            return geometry
+                .into_iter()
+                .enumerate()
+                .map(|(i, (at, cw))| Rotor {
+                    name: (i + 1).to_string(),
+                    motor: Some(i + 1),
+                    at: Some(at / reach),
+                    cw,
+                })
+                .collect();
+        }
+    }
+    let letter = |i: usize| char::from(b'A' + i as u8).to_string();
+    if !px4
+        && let (Some(class), Some(frame_type)) = (p("FRAME_CLASS"), p("FRAME_TYPE"))
+        && let Some(defs) = ardupilot_frame(class as i64, frame_type as i64)
+    {
+        let mut rotors: Vec<(u8, Rotor)> = defs
+            .iter()
+            .enumerate()
+            .map(|(i, &(angle, cw, order))| {
+                let (right, forward) = angle.to_radians().sin_cos();
+                let rotor = Rotor {
+                    name: letter(order as usize - 1),
+                    motor: Some(i + 1),
+                    at: Some(egui::vec2(right, forward)),
+                    cw,
+                };
+                (order, rotor)
+            })
+            .collect();
+        rotors.sort_by_key(|(order, _)| *order);
+        return rotors.into_iter().map(|(_, r)| r).collect();
+    }
+    (0..count)
+        .map(|i| Rotor {
+            name: if px4 { (i + 1).to_string() } else { letter(i) },
+            motor: px4.then_some(i + 1),
+            at: None,
+            cw: false,
+        })
+        .collect()
+}
+
+/// The frame seen from above, front at the top, with the name and spin of each motor.
+fn motor_diagram(ui: &mut egui::Ui, rotors: &[Rotor], live: Option<usize>) {
+    if rotors.iter().any(|r| r.at.is_none()) {
+        ui.label(theme::caption(
+            "No diagram for this frame. Refer to the motor order of the autopilot.",
+        ));
+        return;
+    }
+    let size = egui::Vec2::splat(theme::MOTOR_DIAGRAM);
+    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let painter = ui.painter_at(rect);
+    let c = rect.center();
+    let radius = theme::MOTOR_DIAGRAM * 0.12;
+    // Room for the spin arrow and the caption below the lowest motor.
+    let reach = theme::MOTOR_DIAGRAM / 2.0 - radius - theme::SPACE_2 - theme::SPACE_6;
+    let arm = egui::Stroke::new(3.0, theme::palette().control_stroke);
+    let caption = egui::FontId::proportional(theme::TYPE_CAPTION);
+    let at = |r: &Rotor| c + r.at.map_or(egui::Vec2::ZERO, |a| egui::vec2(a.x, -a.y)) * reach;
+    for r in rotors {
+        painter.line_segment([c, at(r)], arm);
+    }
+    let front = c - egui::vec2(0.0, theme::SPACE_6);
+    painter.add(egui::Shape::convex_polygon(
+        vec![
+            front,
+            c + egui::vec2(-theme::SPACE_2, 0.0),
+            c + egui::vec2(theme::SPACE_2, 0.0),
+        ],
+        theme::command(),
+        egui::Stroke::NONE,
+    ));
+    painter.text(
+        rect.center_top(),
+        Align2::CENTER_TOP,
+        "Front",
+        caption.clone(),
+        theme::muted(),
+    );
+    for (i, r) in rotors.iter().enumerate() {
+        let p = at(r);
+        let color = if live == Some(i) {
+            theme::command()
+        } else {
+            theme::text()
+        };
+        painter.circle(p, radius, theme::palette().raised, egui::Stroke::new(1.5, color));
+        // A spin arrow: an arc of three quarters with its head at the end.
+        let (sign, spin) = if r.cw {
+            (1.0, theme::spin_cw())
+        } else {
+            (-1.0, theme::spin_ccw())
+        };
+        let arc = radius + theme::SPACE_2;
+        let points: Vec<_> = (0..=18)
+            .map(|k| {
+                let a = -std::f32::consts::FRAC_PI_2 + sign * k as f32 / 18.0 * 1.5 * std::f32::consts::PI;
+                p + egui::vec2(a.cos(), a.sin()) * arc
+            })
+            .collect();
+        let (tip, before) = (points[18], points[16]);
+        let back = (before - tip).normalized() * theme::SPACE_3;
+        let side = egui::vec2(-back.y, back.x) * 0.5;
+        painter.add(egui::Shape::line(points, egui::Stroke::new(2.0, spin)));
+        painter.add(egui::Shape::convex_polygon(
+            vec![tip, tip + back + side, tip + back - side],
+            spin,
+            egui::Stroke::NONE,
+        ));
+        let font = egui::FontId::proportional(theme::TYPE_BODY);
+        painter.text(p, Align2::CENTER_CENTER, &r.name, font, color);
+        let below = match r.motor {
+            Some(m) if r.name != m.to_string() => format!("M{m} {}", if r.cw { "CW" } else { "CCW" }),
+            _ => (if r.cw { "CW" } else { "CCW" }).into(),
+        };
+        let under = p + egui::vec2(0.0, arc + theme::SPACE_2);
+        painter.text(under, Align2::CENTER_TOP, below, caption.clone(), spin);
     }
 }
 
@@ -455,5 +766,44 @@ mod tests {
         assert_eq!(utc_date(0), "1970-01-01 00:00");
         assert_eq!(utc_date(951_782_400), "2000-02-29 00:00");
         assert_eq!(utc_date(1_796_215_200), "2026-12-02 12:40");
+    }
+
+    #[test]
+    fn ardupilot_quad_x_runs_in_test_order() {
+        let p = |n: &str| match n {
+            "FRAME_CLASS" | "FRAME_TYPE" => Some(1.0),
+            _ => None,
+        };
+        let r = rotors(false, p, 4);
+        let order: Vec<_> = r.iter().map(|r| (r.name.as_str(), r.motor, r.cw)).collect();
+        // Measured on an ArduCopter 4.6 vehicle: test 2 (B) turns Motor 4, rear right.
+        let expected = [
+            ("A", Some(1), false),
+            ("B", Some(4), true),
+            ("C", Some(2), false),
+            ("D", Some(3), true),
+        ];
+        assert_eq!(order, expected);
+        let rear_right = r[1].at.unwrap();
+        assert!(rear_right.x > 0.5 && rear_right.y < -0.5);
+    }
+
+    #[test]
+    fn px4_geometry_comes_from_the_rotor_parameters() {
+        let p = |n: &str| {
+            Some(match n {
+                "CA_ROTOR_COUNT" => 2.0,
+                "CA_ROTOR0_PX" | "CA_ROTOR0_PY" => 0.2,
+                "CA_ROTOR0_KM" => 0.05,
+                "CA_ROTOR1_PX" | "CA_ROTOR1_PY" => -0.1,
+                "CA_ROTOR1_KM" => -0.05,
+                _ => return None,
+            })
+        };
+        let r = rotors(true, p, 4);
+        assert_eq!(r.len(), 2);
+        assert!(!r[0].cw && r[1].cw);
+        assert!((r[0].at.unwrap().length() - 1.0).abs() < 1e-5);
+        assert_eq!(rotors(true, |_| None, 6).len(), 6);
     }
 }

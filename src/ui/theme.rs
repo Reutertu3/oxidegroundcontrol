@@ -30,6 +30,8 @@ pub struct Palette {
     pub caution: Color32,
     pub warning: Color32,
     pub field: Color32,
+    pub spin_cw: Color32,
+    pub spin_ccw: Color32,
 }
 
 pub const DARK: Palette = Palette {
@@ -48,6 +50,8 @@ pub const DARK: Palette = Palette {
     caution: hex(0xF0B24A),
     warning: hex(0xFF7370),
     field: hex(0x0B0F13),
+    spin_cw: hex(0x7FC97F),
+    spin_ccw: hex(0x7FB2E5),
 };
 
 pub const LIGHT: Palette = Palette {
@@ -66,6 +70,8 @@ pub const LIGHT: Palette = Palette {
     caution: hex(0x8A5700),
     warning: hex(0xB0241D),
     field: hex(0xFFFAF1),
+    spin_cw: hex(0x2F6B2F),
+    spin_ccw: hex(0x24578F),
 };
 
 static LIGHT_THEME: AtomicBool = AtomicBool::new(false);
@@ -95,7 +101,9 @@ roles!(
     on_command,
     engaged,
     caution,
-    warning
+    warning,
+    spin_cw,
+    spin_ccw
 );
 
 // Spacing.
@@ -121,6 +129,8 @@ pub const TYPE_CAPTION: f32 = 12.0;
 pub const CONTROL_HEIGHT: f32 = 28.0;
 pub const COMMAND_HEIGHT: f32 = 32.0;
 pub const CHIP_HEIGHT: f32 = 22.0;
+/// Side of the motor order diagram in Setup, Motors.
+pub const MOTOR_DIAGRAM: f32 = 240.0;
 
 const BOLD: &str = "bold";
 

@@ -2,12 +2,16 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use eframe::egui::{self, Align2, Key, RichText};
+use mavlink::dialects::ardupilotmega::MavParamType;
 
 use super::App;
+use super::hardware::utc_date;
 use super::theme;
 use crate::manager::{VehicleCmd, VehicleCtx};
 use crate::param_meta::{self, Meta, MetaMap, Px4Docs, State};
-use crate::params::{Param, format_value, group, is_integer, read_file, write_file};
+use crate::params::{
+    Param, WriteState, check_value, format_value, group, is_integer, parse_value, read_file, write_file,
+};
 use crate::vehicle::Firmware;
 
 const ROW_HEIGHT: f32 = theme::CONTROL_HEIGHT + theme::TYPE_CAPTION + theme::SPACE_1 + theme::SPACE_2;
@@ -16,22 +20,106 @@ const GROUP_WIDTH: f32 = 158.0;
 const NAME_WIDTH: f32 = 190.0;
 const VALUE_WIDTH: f32 = 180.0;
 const UNITS_WIDTH: f32 = 64.0;
+/// Fits "Confirm Reboot vehicle".
+pub(super) const REBOOT_WIDTH: f32 = 200.0;
 
 /// Two values are the same if they differ only by float rounding.
-fn same(a: f64, b: f64) -> bool {
+pub(super) fn same(a: f64, b: f64) -> bool {
     (a - b).abs() <= 1e-6 * a.abs().max(1.0)
 }
 
 impl App {
-    pub(super) fn params_panel(&mut self, ctx: &egui::Context, s: &VehicleCtx) {
-        // Changes that are not written belong to one vehicle.
+    /// Changes that are not written belong to one vehicle. They go when another vehicle becomes active.
+    pub(super) fn follow_param_owner(&mut self, s: &VehicleCtx) {
         let owner = self.active.map(|id| (id, s.generation));
         if self.param_changes_of != owner {
             self.param_changes.clear();
             self.param_changes_of = owner;
             self.param_edit = None;
-            self.param_reboot = false;
+            self.param_batch.clear();
         }
+    }
+
+    /// Stages `value` as a change, or removes the change when `value` is the value of the vehicle.
+    pub(super) fn stage(&mut self, name: &str, value: f64, current: f64) {
+        if same(value, current) {
+            self.param_changes.remove(name);
+        } else {
+            self.param_changes.insert(name.to_string(), value);
+        }
+    }
+
+    /// "Write" and "Discard" for the staged changes. After a write: its outcome, and "Reboot vehicle" when a
+    /// written parameter needs it.
+    pub(super) fn write_bar(&mut self, ui: &mut egui::Ui, s: &VehicleCtx, docs: Option<&MetaMap>) {
+        let reboot_required = |name: &String| docs.and_then(|d| d.get(name)).is_some_and(|m| m.reboot_required);
+        let n = self.param_changes.len();
+        if n > 0 {
+            let label = format!("Write {n} {}", if n == 1 { "change" } else { "changes" });
+            let write = ui
+                .add_enabled(s.vehicle.connected(), theme::primary(&label))
+                .on_disabled_hover_text("Connect the vehicle first");
+            if write.clicked() {
+                self.param_batch = self.param_changes.keys().cloned().collect();
+                for (name, value) in std::mem::take(&mut self.param_changes) {
+                    self.cmd(VehicleCmd::SetParam(name, value));
+                }
+            }
+            if ui.button("Discard").clicked() {
+                self.param_changes.clear();
+                self.param_edit = None;
+            }
+            if self.param_changes.keys().any(reboot_required) {
+                ui.label(theme::caption("Reboot the vehicle after writing").color(theme::caution()));
+            }
+            return;
+        }
+        let states: Vec<_> = self.param_batch.iter().map(|n| (n, s.params.write_state(n))).collect();
+        // A full read of the parameters forgets the outcome.
+        if states.iter().all(|(_, st)| st.is_none()) {
+            self.param_batch.clear();
+            return;
+        }
+        let total = states.len();
+        let pending = states.iter().filter(|(_, st)| *st == Some(WriteState::Pending)).count();
+        if pending > 0 {
+            ui.spinner();
+            ui.label(format!("Writing {} of {total}", total - pending + 1));
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+            return;
+        }
+        let failed: Vec<&str> = states
+            .iter()
+            .filter(|(_, st)| !matches!(st, Some(WriteState::Written)))
+            .map(|(n, _)| n.as_str())
+            .collect();
+        if failed.is_empty() {
+            let text = match states.as_slice() {
+                [(name, _)] => format!("{name} written"),
+                _ => format!("{total} parameters written"),
+            };
+            ui.label(RichText::new(text).color(theme::engaged()));
+        } else {
+            let text = format!("⚠ Not written: {}", failed.join(", "));
+            ui.label(RichText::new(text).color(theme::warning()));
+        }
+        let written_reboot = states
+            .iter()
+            .any(|(n, st)| *st == Some(WriteState::Written) && reboot_required(n));
+        if written_reboot {
+            let enabled = s.vehicle.connected() && !s.vehicle.armed;
+            let sent = ui
+                .allocate_ui(egui::vec2(REBOOT_WIDTH, theme::COMMAND_HEIGHT), |ui| {
+                    self.action_button(ui, super::Action::Reboot, enabled)
+                })
+                .inner;
+            if sent {
+                self.param_batch.clear();
+            }
+        }
+    }
+
+    pub(super) fn params_panel(&mut self, ctx: &egui::Context, s: &VehicleCtx) {
         let (docs, docs_note) = self.param_docs(ctx, s);
         let screen = ctx.content_rect();
         let size = egui::vec2(
@@ -81,40 +169,8 @@ impl App {
                             .hint_text("Find a parameter or a description")
                             .desired_width(GROUP_WIDTH * 2.0 + theme::SPACE_2),
                     );
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let n = self.param_changes.len();
-                        if n == 0 {
-                            if self.param_reboot {
-                                let reboot = ui
-                                    .add_enabled(connected && !s.vehicle.armed, theme::primary("Reboot vehicle"))
-                                    .on_disabled_hover_text("Disarm the vehicle first");
-                                if reboot.clicked() {
-                                    self.cmd(VehicleCmd::Reboot { bootloader: false });
-                                    self.param_reboot = false;
-                                }
-                                ui.label(theme::caption("The vehicle uses some new values after a reboot"));
-                            }
-                            return;
-                        }
-                        let reboot = self.param_changes.keys().any(|name| {
-                            docs.as_ref()
-                                .and_then(|d| d.get(name))
-                                .is_some_and(|m| m.reboot_required)
-                        });
-                        let label = format!("Write {n} {}", if n == 1 { "change" } else { "changes" });
-                        if ui.add_enabled(connected, theme::primary(&label)).clicked() {
-                            for (name, value) in std::mem::take(&mut self.param_changes) {
-                                self.cmd(VehicleCmd::SetParam(name, value));
-                            }
-                            self.param_reboot |= reboot;
-                        }
-                        if ui.button("Discard").clicked() {
-                            self.param_changes.clear();
-                        }
-                        if reboot {
-                            ui.label(theme::caption("Reboot the vehicle after writing").color(theme::caution()));
-                        }
-                    });
+                    ui.add_space(theme::SPACE_4);
+                    self.write_bar(ui, s, docs.as_deref());
                 });
                 if store.loading() {
                     let (got, total) = store.progress();
@@ -127,7 +183,7 @@ impl App {
     }
 
     /// The documentation of the vehicle's parameters, and a note on its state.
-    fn param_docs(&mut self, ctx: &egui::Context, s: &VehicleCtx) -> (Option<Arc<MetaMap>>, String) {
+    pub(super) fn param_docs(&mut self, ctx: &egui::Context, s: &VehicleCtx) -> (Option<Arc<MetaMap>>, String) {
         let v = &s.vehicle;
         if v.firmware == Firmware::Px4 {
             return match &s.px4_docs {
@@ -243,14 +299,21 @@ impl App {
                     .show_rows(ui, ROW_HEIGHT, names.len(), |ui, range| {
                         for name in &names[range] {
                             let meta = docs.and_then(|d| d.get(*name));
-                            self.list_row(ui, name, &params[*name], meta, s.params.is_pending(name));
+                            self.list_row(ui, name, &params[*name], meta, s.params.write_state(name));
                         }
                     });
             });
         });
     }
 
-    fn list_row(&mut self, ui: &mut egui::Ui, name: &str, param: &Param, meta: Option<&Meta>, pending: bool) {
+    fn list_row(
+        &mut self,
+        ui: &mut egui::Ui,
+        name: &str,
+        param: &Param,
+        meta: Option<&Meta>,
+        state: Option<WriteState>,
+    ) {
         let integer = is_integer(param.ptype);
         let shown = self.param_changes.get(name).copied().unwrap_or(param.value);
         let changed = self.param_changes.contains_key(name);
@@ -272,7 +335,7 @@ impl App {
                 ui.allocate_ui_with_layout(egui::vec2(VALUE_WIDTH, theme::CONTROL_HEIGHT), left, |ui| {
                     ui.set_width(VALUE_WIDTH);
                     ui.add_enabled_ui(!meta.is_some_and(|m| m.read_only), |ui| {
-                        new = self.value_control(ui, name, shown, integer, meta);
+                        new = self.value_control(ui, name, shown, param.ptype, meta);
                     });
                 });
                 ui.allocate_ui_with_layout(egui::vec2(UNITS_WIDTH, theme::CONTROL_HEIGHT), left, |ui| {
@@ -293,11 +356,17 @@ impl App {
                     ui.label(theme::caption("Reboot").color(theme::muted()))
                         .on_hover_text("The vehicle uses a new value after a reboot");
                 }
-                if pending {
-                    ui.spinner();
+                if !changed {
+                    write_status(ui, state);
                 }
             });
-            if let Some(m) = meta {
+            let typing_error = match &self.param_edit {
+                Some((editing, text, _)) if editing == name => parse_value(text, param.ptype).err(),
+                _ => None,
+            };
+            if let Some(why) = typing_error {
+                ui.label(theme::caption(format!("⚠ {why}")).color(theme::warning()));
+            } else if let Some(m) = meta {
                 let text = match (m.display_name.is_empty(), m.description.is_empty()) {
                     (false, false) => format!("{}. {}", m.display_name.trim_end_matches('.'), m.description),
                     (false, true) => m.display_name.clone(),
@@ -310,11 +379,7 @@ impl App {
             }
         });
         if let Some(value) = new {
-            if same(value, param.value) {
-                self.param_changes.remove(name);
-            } else {
-                self.param_changes.insert(name.to_string(), value);
-            }
+            self.stage(name, value, param.value);
         }
     }
 
@@ -325,9 +390,10 @@ impl App {
         ui: &mut egui::Ui,
         name: &str,
         shown: f64,
-        integer: bool,
+        ptype: MavParamType,
         meta: Option<&Meta>,
     ) -> Option<f64> {
+        let integer = is_integer(ptype);
         let mut new = None;
         match meta {
             Some(m) if !m.values.is_empty() => {
@@ -367,22 +433,39 @@ impl App {
                     });
             }
             _ => match &mut self.param_edit {
-                Some((editing, text)) if editing == name => {
-                    let edit = ui.add(egui::TextEdit::singleline(text).desired_width(VALUE_WIDTH));
-                    edit.request_focus();
-                    if ui.input(|i| i.key_pressed(Key::Escape)) {
-                        self.param_edit = None;
-                    } else if edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-                        match text.trim().parse::<f64>() {
-                            Ok(value) => {
-                                new = Some(if integer { value.round() } else { value });
-                                self.param_edit = None;
-                            }
-                            Err(_) => {
-                                let e = format!("'{}' is not a number", text.trim());
-                                self.notify(e);
-                            }
+                Some((editing, text, before)) if editing == name => {
+                    // A value that fits the type is a change at once; Enter or a click outside ends the edit.
+                    let color = if parse_value(text, ptype).is_ok() {
+                        theme::text()
+                    } else {
+                        theme::warning()
+                    };
+                    let edit = egui::TextEdit::singleline(text)
+                        .id(egui::Id::unique(("param_edit", name)))
+                        .text_color(color)
+                        .desired_width(VALUE_WIDTH);
+                    let edit = ui.add(edit);
+                    if edit.changed() {
+                        new = parse_value(text, ptype).ok();
+                        if new.is_none() {
+                            match *before {
+                                Some(v) => self.param_changes.insert(name.to_string(), v),
+                                None => self.param_changes.remove(name),
+                            };
                         }
+                    }
+                    if ui.input(|i| i.key_pressed(Key::Escape)) {
+                        match *before {
+                            Some(v) => self.param_changes.insert(name.to_string(), v),
+                            None => self.param_changes.remove(name),
+                        };
+                        new = None;
+                        self.param_edit = None;
+                    } else if edit.lost_focus() {
+                        if let Err(why) = parse_value(text, ptype) {
+                            self.notify(format!("{why}. {name} keeps its value."));
+                        }
+                        self.param_edit = None;
                     }
                 }
                 _ => {
@@ -400,7 +483,9 @@ impl App {
                         button = button.on_hover_text("Outside the documented range");
                     }
                     if button.on_hover_text("Click to edit").clicked() {
-                        self.param_edit = Some((name.to_string(), text));
+                        let before = self.param_changes.get(name).copied();
+                        self.param_edit = Some((name.to_string(), text, before));
+                        ui.memory_mut(|m| m.request_focus(egui::Id::unique(("param_edit", name))));
                     }
                 }
             },
@@ -411,15 +496,26 @@ impl App {
     fn save_params(&mut self, s: &VehicleCtx) {
         let qgc = s.vehicle.firmware == Firmware::Px4;
         let ext = if qgc { "params" } else { "param" };
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as u32);
+        let saved = utc_date(secs);
+        // No colon: Windows does not accept it in a file name.
+        let stamp = saved.replace(' ', "_").replace(':', "");
         let Some(path) = rfd::FileDialog::new()
             .add_filter("Parameter file", &[ext])
-            .set_file_name(format!("vehicle-{}.{ext}", self.active.unwrap_or(1)))
+            .set_file_name(format!("vehicle-{}_{stamp}.{ext}", self.active.unwrap_or(1)))
             .set_title("Save parameters")
             .save_file()
         else {
             return;
         };
-        let text = write_file(&s.params.params, qgc, s.vehicle.target.unwrap_or_default());
+        let text = write_file(
+            &s.params.params,
+            qgc,
+            s.vehicle.target.unwrap_or_default(),
+            &format!("{saved} UTC"),
+        );
         match std::fs::write(&path, text) {
             Ok(()) => self.notify(format!("Saved {} parameters", s.params.params.len())),
             Err(e) => self.notify(format!("Could not save the parameters: {e}")),
@@ -438,10 +534,11 @@ impl App {
             Ok(text) => text,
             Err(e) => return self.notify(format!("Could not open the file: {e}")),
         };
-        let (mut changes, mut unknown) = (0, 0);
+        let (mut changes, mut unknown, mut invalid) = (0, 0, Vec::new());
         for (name, value) in read_file(&text) {
             match params.get(&name) {
                 None => unknown += 1,
+                Some(p) if check_value(value, p.ptype).is_err() => invalid.push(name),
                 Some(p) if same(value, p.value) => {
                     self.param_changes.remove(&name);
                 }
@@ -455,9 +552,35 @@ impl App {
             0 => String::new(),
             n => format!(" {n} parameters of the file are not on the vehicle."),
         };
+        let invalid = match invalid.as_slice() {
+            [] => String::new(),
+            names => format!(" These values do not fit their type: {}.", names.join(", ")),
+        };
         self.notify(format!(
-            "{changes} changes from the file. Write them to send them to the vehicle.{unknown}"
+            "{changes} changes from the file. Write them to send them to the vehicle.{unknown}{invalid}"
         ));
+    }
+}
+
+/// The outcome of the last write of a parameter, beside its value.
+pub(super) fn write_status(ui: &mut egui::Ui, state: Option<WriteState>) {
+    let warning = |text: String| RichText::new(text).size(theme::TYPE_CAPTION).color(theme::warning());
+    match state {
+        None => {}
+        Some(WriteState::Pending) => {
+            ui.spinner();
+        }
+        Some(WriteState::Written) => {
+            ui.label(theme::caption("Written").color(theme::engaged()));
+        }
+        Some(WriteState::Rejected(v)) => {
+            ui.label(warning(format!("⚠ Rejected, value is {}", format_value(v, false))))
+                .on_hover_text("The vehicle did not accept the value. Check the range of the parameter.");
+        }
+        Some(WriteState::NoResponse) => {
+            ui.label(warning("⚠ No response".into()))
+                .on_hover_text("The vehicle did not confirm the write. Refresh to read the value again.");
+        }
     }
 }
 

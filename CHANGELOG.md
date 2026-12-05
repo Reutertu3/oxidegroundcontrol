@@ -10,7 +10,8 @@ All important changes to OxideGroundControl are in this file. The format follows
 
 - **ESC (experimental):** Setup, ESC reads and writes the settings of AM32 ESCs through the ArduPilot BLHeli
   pass-through (SERVO_BLH_AUTO), by USB only. The layout follows the AM32 configurator: a card for each ESC
-  (select, reversed, 3D mode) and setting groups whose edits apply to all selected ESCs. Writes need AM32 2.19 or
+  (select, reversed, 3D mode) and setting groups whose edits apply to all selected ESCs. Settings that the
+  firmware ignores because of other settings are disabled, as in the configurator. Writes need AM32 2.19 or
   later. Before a write, Oxide saves the old settings of each ESC to a backup file. Each card can restore a backup.
   Oxide writes one ESC at a time, reads the settings back and stops at the first difference. The startup tune
   does not change. During a session, the motors stop and the telemetry pauses. A check box must confirm this.

@@ -131,7 +131,7 @@ pub fn four_way_reply(buf: &[u8]) -> Option<(Reply, usize)> {
 /// The address of the AM32 settings for a bootloader signature, or None for an unknown chip.
 pub fn settings_address(signature: u16) -> Option<u16> {
     match signature {
-        // The two signatures that the AM32 bootloaders report, as in esc-configurator: 32 KB and 64 KB of flash.
+        // The settings offsets of the 64 KB chips in the AM32 configurator (src/mcu.ts). Both have 1 KB pages.
         0x1f06 => Some(0x7c00),
         0x3506 => Some(0xf800),
         _ => None,
@@ -555,7 +555,11 @@ impl Field {
         match self.kind {
             Kind::Switch => on_off(v),
             Kind::Choice(options) => options.get(usize::from(v)).map_or(v.to_string(), |o| o.to_string()),
-            Kind::Number { off: Some(o), .. } if v == o => "Off".into(),
+            // The firmware also turns the function off for values out of range, as the AM32 configurator shows.
+            Kind::Number {
+                off: Some(o), min, max, ..
+            } if v == o || !(min..=max).contains(&v) => "Off".into(),
+            Kind::Number { min, max, .. } if !(min..=max).contains(&v) => format!("{v} (not valid)"),
             Kind::Number {
                 scale,
                 add,
@@ -694,6 +698,25 @@ pub fn fields(settings: &[u8]) -> impl Iterator<Item = &'static Field> + '_ {
         .flat_map(|(_, f)| f.iter())
         .chain(&PER_ESC)
         .filter(|f| f.applies(settings))
+}
+
+/// True when the firmware ignores the setting at `offset` because of other settings in the block. The AM32
+/// configurator disables these controls.
+pub fn ignored(offset: usize, b: &[u8]) -> bool {
+    let car_reverse = b[0x26] != 0;
+    match offset {
+        0x17 => b[0x2f] == 1,
+        0x18 => b[0x15] > 1,
+        0x25 => b[0x24] != 1,
+        0x08 => b[0x24] != 2,
+        0x28 | 0x2d => b[0x13] == 0 || car_reverse,
+        0x29 => b[0x1c] == 0 || car_reverse,
+        0x2a => car_reverse,
+        0x0c => b[0x1c] != 2,
+        // The firmware uses the current controller only with a current limit of 1 to 100 (2 to 200 A).
+        0x09..=0x0b => !(1..=100).contains(&b[0x2c]),
+        _ => false,
+    }
 }
 
 /// Ok when Oxide can change the settings of this block.
@@ -1068,6 +1091,21 @@ mod tests {
     }
 
     #[test]
+    fn settings_that_the_firmware_ignores() {
+        let mut b = esc_flash().1;
+        b[0x2f] = 1;
+        assert!(ignored(0x17, &b), "timing advance with auto timing");
+        b[0x2f] = 0;
+        assert!(!ignored(0x17, &b));
+        b[0x2c] = 101;
+        assert!(ignored(0x0a, &b), "current I without a current limit");
+        b[0x2c] = 20;
+        assert!(!ignored(0x0a, &b));
+        b[0x24] = 2;
+        assert!(ignored(0x25, &b) && !ignored(0x08, &b), "absolute cutoff");
+    }
+
+    #[test]
     fn fields_show_their_units() {
         let find = |label: &str| GROUPS.iter().flat_map(|(_, f)| *f).find(|f| f.label == label).unwrap();
         assert_eq!(find("Timing advance").text(26), "15.0°");
@@ -1075,6 +1113,9 @@ mod tests {
         assert_eq!(find("Cutoff voltage per cell").text(80), "3.30 V");
         assert_eq!(find("Current limit").text(101), "Off");
         assert_eq!(find("Current limit").text(20), "40 A");
+        assert_eq!(find("Current limit").text(0), "Off");
+        assert_eq!(find("Temperature limit").text(255), "Off");
+        assert_eq!(find("Motor poles").text(0), "0 (not valid)");
         assert_eq!(find("Low threshold").text(0), "750 µs");
         assert_eq!(find("Ramp rate").text(250), "25.0 % duty cycle per ms");
         let offsets: Vec<usize> = fields(&esc_flash().1).map(|f| f.offset).collect();

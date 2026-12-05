@@ -40,7 +40,7 @@ impl App {
         let jobs: Vec<_> = escs
             .iter()
             .zip(&self.esc_edit)
-            .filter(|(_, e)| e.selected && e.block != e.base)
+            .filter(|(_, e)| e.block != e.base)
             .filter_map(|(esc, e)| esc.as_ref().ok().map(|esc| Job::edit(esc, e.block.clone())))
             .collect();
         ui.horizontal(|ui| {
@@ -263,7 +263,15 @@ impl App {
             return;
         };
         let shown = self.esc_edit[first].block.clone();
-        let applies: Vec<usize> = esc::fields(&shown).map(|f| f.offset).collect();
+        // Only the settings that all selected ESCs have, so that an edit cannot fail at the write.
+        let applies: Vec<usize> = esc::fields(&shown)
+            .map(|f| f.offset)
+            .filter(|o| {
+                selected
+                    .iter()
+                    .all(|i| esc::fields(&self.esc_edit[*i].block).any(|f| f.offset == *o))
+            })
+            .collect();
         ui.spacing_mut().slider_width = theme::SETTING_SLIDER;
         for (title, fields) in esc::GROUPS {
             let fields: Vec<&Field> = fields.iter().filter(|f| applies.contains(&f.offset)).collect();
@@ -283,7 +291,9 @@ impl App {
                         });
                         let label = RichText::new(f.label);
                         ui.label(if changed { label.color(theme::command()) } else { label });
-                        let edited = control(ui, f, &mut v);
+                        let edited = ui
+                            .add_enabled_ui(!esc::ignored(f.offset, &shown), |ui| control(ui, f, &mut v))
+                            .inner;
                         let differs: Vec<String> = selected
                             .iter()
                             .filter(|i| self.esc_edit[**i].block[f.offset] != shown[f.offset])

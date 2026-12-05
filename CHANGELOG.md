@@ -6,6 +6,26 @@ All important changes to OxideGroundControl are in this file. The format follows
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-06
+
+### Added
+
+- **NTRIP:** Saved casters. Save keeps the caster, the mountpoint, the user name, the password and the options under
+  a name. A selection in the Saved casters list fills in the form. The passwords are in the settings file as plain
+  text, as the password of the last caster was before.
+- **NTRIP:** Fallback position. Oxide sends it as GGA while no vehicle has a GPS position, for example indoors.
+  Mountpoints of virtual reference stations send corrections only for a position. "Map centre" copies the centre
+  of the map.
+- **NTRIP:** "Choose…" next to Message types: a checkbox for each RTCM type, with what it carries and if the GPS
+  of the vehicle uses it for RTK. "Recommended" selects only the types for RTK, which gives less data on the
+  telemetry link. The list also shows the types that the caster sent. A hover on a message count tells what the
+  type carries.
+
+### Changed
+
+- **NTRIP:** When no data comes, the NTRIP tab tells why: no position for a mountpoint that needs GGA, or GGA
+  is off.
+
 ## [0.1.12] - 2026-12-05
 
 ### Added
@@ -387,6 +407,7 @@ The first release. The functions are not yet tested on real hardware. Refer to [
 - Under Wine, the Windows exe starts only with `WGPU_BACKEND=vulkan`.
 - More limits are in [TODO.md](https://github.com/Reutertu3/oxidegroundcontrol/blob/master/TODO.md), section 2.2.
 
+[0.2.0]: https://github.com/Reutertu3/oxidegroundcontrol/releases/tag/v0.2.0
 [0.1.12]: https://github.com/Reutertu3/oxidegroundcontrol/releases/tag/v0.1.12
 [0.1.11]: https://github.com/Reutertu3/oxidegroundcontrol/releases/tag/v0.1.11
 [0.1.10]: https://github.com/Reutertu3/oxidegroundcontrol/releases/tag/v0.1.10

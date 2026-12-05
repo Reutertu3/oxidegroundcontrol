@@ -93,6 +93,8 @@ pub struct Settings {
     pub video_collapsed: bool,
     pub messages_collapsed: bool,
     pub ntrip: ntrip::Config,
+    /// Saved casters with their credentials. The passwords are plain text, as for `ntrip`.
+    pub ntrip_profiles: Vec<ntrip::Profile>,
     /// The NTRIP client ran when the software stopped, so it starts again.
     pub ntrip_on: bool,
     pub rtk_base: rtk_base::Config,
@@ -121,6 +123,7 @@ impl Default for Settings {
             video_collapsed: false,
             messages_collapsed: false,
             ntrip: ntrip::Config::default(),
+            ntrip_profiles: Vec::new(),
             ntrip_on: false,
             rtk_base: rtk_base::Config::default(),
             rtk_base_on: false,
@@ -246,6 +249,11 @@ pub struct App {
     show_inspector: bool,
     inspect_sel: Option<(u8, u8, &'static str)>,
     ntrip_config: ntrip::Config,
+    ntrip_profiles: Vec<ntrip::Profile>,
+    /// The name for the next save of a caster.
+    ntrip_profile_name: String,
+    /// The RTCM types that the caster sent since the start, to select from when the client is stopped.
+    ntrip_seen: std::collections::BTreeSet<u16>,
     ntrip: Option<Ntrip>,
     base_config: rtk_base::Config,
     base: Option<Base>,
@@ -366,6 +374,9 @@ impl App {
             show_inspector: false,
             inspect_sel: None,
             ntrip_config: settings.ntrip.clone(),
+            ntrip_profiles: settings.ntrip_profiles.clone(),
+            ntrip_profile_name: String::new(),
+            ntrip_seen: Default::default(),
             ntrip: None,
             base_config: settings.rtk_base.clone(),
             base: None,
@@ -760,7 +771,9 @@ impl eframe::App for App {
         let vc = self.active.and_then(|id| s.vehicles.get(&id)).unwrap_or(&empty);
         if let Some(n) = &self.ntrip {
             let v = &vc.vehicle;
-            n.set_position(v.position.map(|(lat, lon)| (lat, lon, v.alt_amsl_m)));
+            // The altitude of the fallback position does not change the corrections of a virtual reference station.
+            let fallback = self.ntrip_config.fallback.map(|(lat, lon)| (lat, lon, 0.0));
+            n.set_position(v.position.map(|(lat, lon)| (lat, lon, v.alt_amsl_m)).or(fallback));
         }
 
         let formation_mission = matches!(&self.formation_plan, Some(Ok(f)) if f.missions.contains(&vc.vehicle_mission));
@@ -950,6 +963,7 @@ impl eframe::App for App {
             video_collapsed: self.video_collapsed,
             messages_collapsed: self.messages_collapsed,
             ntrip: self.ntrip_config.clone(),
+            ntrip_profiles: self.ntrip_profiles.clone(),
             ntrip_on: self.ntrip.is_some(),
             rtk_base: self.base_config.clone(),
             rtk_base_on: self.base.is_some(),

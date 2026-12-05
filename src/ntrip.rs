@@ -12,6 +12,25 @@ use eframe::egui;
 use mavlink::dialects::ardupilotmega::{GPS_RTCM_DATA_DATA, MavMessage};
 use serde::{Deserialize, Serialize};
 
+/// A caster with its credentials, saved under a name.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct Profile {
+    pub name: String,
+    pub config: Config,
+}
+
+/// Saves `config` as `name`, in place of a profile with the same name.
+pub fn save_profile(profiles: &mut Vec<Profile>, name: &str, config: &Config) {
+    let profile = Profile {
+        name: name.trim().to_string(),
+        config: config.clone(),
+    };
+    match profiles.iter_mut().find(|p| p.name == profile.name) {
+        Some(p) => *p = profile,
+        None => profiles.push(profile),
+    }
+}
+
 const GGA_INTERVAL: Duration = Duration::from_secs(5);
 const DATA_TIMEOUT: Duration = Duration::from_secs(30);
 const RETRY_DELAY: Duration = Duration::from_secs(3);
@@ -31,6 +50,9 @@ pub struct Config {
     pub send_gga: bool,
     /// The caster wants TLS (NTRIP over HTTPS, often port 443).
     pub tls: bool,
+    /// Latitude and longitude for GGA while no vehicle has a position. Corrections of a virtual reference station
+    /// are good for some kilometres around it.
+    pub fallback: Option<(f64, f64)>,
 }
 
 impl Default for Config {
@@ -44,17 +66,89 @@ impl Default for Config {
             whitelist: String::new(),
             send_gga: true,
             tls: false,
+            fallback: None,
         }
     }
 }
 
 impl Config {
-    fn allowed(&self) -> Vec<u16> {
+    pub fn allowed(&self) -> Vec<u16> {
         self.whitelist
             .split(',')
             .filter_map(|t| t.trim().parse().ok())
             .collect()
     }
+
+    /// Forwards only `types`, or all types when `types` is empty.
+    pub fn set_allowed(&mut self, types: &std::collections::BTreeSet<u16>) {
+        self.whitelist = types.iter().map(u16::to_string).collect::<Vec<_>>().join(", ");
+    }
+}
+
+/// The RTCM types that most casters send and that the GPS of a vehicle uses for RTK.
+pub const COMMON_TYPES: [u16; 17] = [
+    1004, 1005, 1006, 1012, 1074, 1077, 1084, 1087, 1094, 1097, 1124, 1127, 1230, 1008, 1033, 1019, 1020,
+];
+
+/// What an RTCM 3 message carries, and true when the GPS of a vehicle uses it for RTK.
+pub fn describe(kind: u16) -> (String, bool) {
+    let system = |t: u16| match t / 10 {
+        107 => "GPS",
+        108 => "GLONASS",
+        109 => "Galileo",
+        110 => "SBAS",
+        111 => "QZSS",
+        112 => "BeiDou",
+        _ => "",
+    };
+    let (text, used) = match kind {
+        1001..=1004 => (
+            "GPS observations, older format. The GPS can use them when the caster sends no MSM",
+            true,
+        ),
+        1005 => ("Position of the reference station", true),
+        1006 => ("Position of the reference station, with the antenna height", true),
+        1007 | 1008 => ("Antenna type of the reference station", false),
+        1009..=1012 => ("GLONASS observations, older format", true),
+        1013 => ("System parameters of the caster", false),
+        1014..=1017 => (
+            "Network RTK (MAC) corrections. Most GPS modules of vehicles do not use them",
+            false,
+        ),
+        1019 => ("GPS orbit data. The GPS gets it from the satellites", false),
+        1020 => ("GLONASS orbit data. The GPS gets it from the satellites", false),
+        1021..=1027 => ("Coordinate transformation, for surveying software", false),
+        1029 => ("Text message", false),
+        1030 | 1031 => ("Network residuals, for network RTK", false),
+        1032 => ("Position of the physical reference station near a virtual one", false),
+        1033 => ("Receiver and antenna type of the reference station", false),
+        1034 | 1035 => (
+            "Area correction parameters (FKP). Most GPS modules of vehicles do not use them",
+            false,
+        ),
+        1037..=1039 => ("GLONASS network RTK corrections", false),
+        1042 => ("BeiDou orbit data. The GPS gets it from the satellites", false),
+        1044 => ("QZSS orbit data. The GPS gets it from the satellites", false),
+        1045 | 1046 => ("Galileo orbit data. The GPS gets it from the satellites", false),
+        1230 => ("GLONASS code-phase biases. RTK with GLONASS needs them", true),
+        4072 => ("u-blox moving base data, not for a caster", false),
+        t @ 1071..=1127 if !system(t).is_empty() => {
+            let level = match t % 10 {
+                1 => "MSM1: code only",
+                2 => "MSM2: carrier phase only",
+                3 => "MSM3: code and carrier phase",
+                4 => "MSM4: code, carrier phase and signal strength",
+                5 => "MSM5: as MSM4, with Doppler",
+                6 => "MSM6: as MSM4, with high resolution",
+                7 => "MSM7: as MSM5, with high resolution",
+                _ => "unknown MSM",
+            };
+            let used = (4..=7).contains(&(t % 10)) && t / 10 != 110;
+            return (format!("{} observations, {level}", system(t)), used);
+        }
+        _ => ("Not known to Oxide", false),
+    };
+    (text.to_string(), used)
 }
 
 #[derive(Clone, PartialEq, Default)]
@@ -140,6 +234,10 @@ impl Ntrip {
     /// The position for GGA: latitude and longitude in degrees, altitude above mean sea level in metres.
     pub fn set_position(&self, position: Option<(f64, f64, f32)>) {
         *self.position.lock().unwrap() = position;
+    }
+
+    pub fn has_position(&self) -> bool {
+        self.position.lock().unwrap().is_some()
     }
 }
 
@@ -596,6 +694,57 @@ fn nmea_checksum(body: &str) -> u8 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn message_types_are_explained() {
+        assert_eq!(
+            describe(1074),
+            (
+                "GPS observations, MSM4: code, carrier phase and signal strength".into(),
+                true
+            )
+        );
+        assert!(describe(1127).0.starts_with("BeiDou") && describe(1127).1);
+        assert!(!describe(1104).1, "SBAS");
+        assert!(!describe(1073).1, "MSM3");
+        assert!(!describe(1025).1 && !describe(1033).1 && !describe(1015).1);
+        assert!(describe(1006).1 && describe(1230).1 && describe(1004).1);
+        assert_eq!(describe(999).0, "Not known to Oxide");
+        let mut c = Config::default();
+        c.set_allowed(&[1074, 1006].into());
+        assert_eq!((c.whitelist.as_str(), c.allowed()), ("1006, 1074", vec![1006, 1074]));
+        c.set_allowed(&Default::default());
+        assert!(c.allowed().is_empty(), "none selected: all types");
+    }
+
+    #[test]
+    fn settings_without_a_fallback_position_still_load() {
+        let old = r#"{"host":"caster.example","port":2101,"mountpoint":"VRS","send_gga":true}"#;
+        let c: Config = serde_json::from_str(old).unwrap_or_default();
+        assert!(c.host == "caster.example" && c.fallback.is_none());
+        let with = Config {
+            fallback: Some((51.5, 7.47)),
+            ..c
+        };
+        let json = serde_json::to_string(&with).unwrap_or_default();
+        assert!(serde_json::from_str::<Config>(&json).is_ok_and(|c| c == with));
+    }
+
+    #[test]
+    fn a_saved_profile_replaces_one_with_the_same_name() {
+        let mut profiles = Vec::new();
+        let mut c = Config {
+            host: "caster.example".into(),
+            password: "secret".into(),
+            ..Config::default()
+        };
+        save_profile(&mut profiles, " Home ", &c);
+        c.mountpoint = "NEAR".into();
+        save_profile(&mut profiles, "Home", &c);
+        save_profile(&mut profiles, "Field", &Config::default());
+        assert_eq!(profiles.len(), 2);
+        assert!(profiles[0].name == "Home" && profiles[0].config == c);
+    }
+
     use super::*;
 
     fn frame(kind: u16, payload_len: usize) -> Vec<u8> {

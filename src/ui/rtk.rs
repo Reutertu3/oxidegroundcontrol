@@ -204,14 +204,7 @@ impl App {
                     .color(theme::warning()),
             );
         }
-        if !s.rtcm.messages.is_empty() {
-            let types: Vec<String> = s.rtcm.messages.iter().map(|(t, n)| format!("{t} ×{n}")).collect();
-            ui.label(
-                theme::data(types.join("   "))
-                    .size(theme::TYPE_CAPTION)
-                    .color(theme::muted()),
-            );
-        }
+        message_counts(ui, &s.rtcm.messages);
         let survey = s.survey.filter(|v| v.valid);
         drop(s);
         if let Some(v) = survey {
@@ -227,6 +220,51 @@ impl App {
         ui.ctx().request_repaint_after(Duration::from_secs(1));
     }
 
+    /// Saved casters: a selection fills in the form, and Save keeps the form under a name.
+    fn ntrip_profiles_row(&mut self, ui: &mut egui::Ui) {
+        let current = self.ntrip_profiles.iter().position(|p| p.config == self.ntrip_config);
+        ui.horizontal(|ui| {
+            ui.label("Saved casters");
+            let shown = match current {
+                Some(i) => self.ntrip_profiles[i].name.as_str(),
+                None if self.ntrip_profiles.is_empty() => "None saved",
+                None => "Not saved",
+            };
+            egui::ComboBox::from_id_salt("ntrip_profiles")
+                .selected_text(shown)
+                .width(180.0)
+                .show_ui(ui, |ui| {
+                    for p in &self.ntrip_profiles {
+                        if ui.selectable_label(p.config == self.ntrip_config, &p.name).clicked() {
+                            self.ntrip_config = p.config.clone();
+                            self.ntrip_profile_name = p.name.clone();
+                            self.mounts = None;
+                        }
+                    }
+                });
+            ui.add(
+                egui::TextEdit::singleline(&mut self.ntrip_profile_name)
+                    .hint_text("name")
+                    .desired_width(140.0),
+            );
+            let name = self.ntrip_profile_name.trim();
+            let exists = self.ntrip_profiles.iter().any(|p| p.name == name);
+            let save = ui
+                .add_enabled(
+                    !name.is_empty() && !self.ntrip_config.host.trim().is_empty(),
+                    egui::Button::new(if exists { "Replace" } else { "Save" }),
+                )
+                .on_hover_text("Saves the caster, the mountpoint and the user name and password under this name");
+            if save.clicked() {
+                ntrip::save_profile(&mut self.ntrip_profiles, name, &self.ntrip_config);
+            }
+            if ui.add_enabled(exists, egui::Button::new("Delete")).clicked() {
+                let name = name.to_string();
+                self.ntrip_profiles.retain(|p| p.name != name);
+            }
+        });
+    }
+
     pub(super) fn ntrip_section(&mut self, ui: &mut egui::Ui) {
         ui.label(theme::caption(
             "RTCM3 from an NTRIP caster goes to the GPS of every connected vehicle.",
@@ -234,6 +272,8 @@ impl App {
         ui.add_space(theme::SPACE_1);
 
         let running = self.ntrip.is_some();
+        ui.add_enabled_ui(!running, |ui| self.ntrip_profiles_row(ui));
+        ui.add_space(theme::SPACE_2);
         let c = &mut self.ntrip_config;
         ui.add_enabled_ui(!running, |ui| {
             egui::Grid::new("ntrip")
@@ -285,6 +325,9 @@ impl App {
                             .hint_text("all, or for example 1005, 1077, 1087")
                             .desired_width(220.0),
                     );
+                    ui.menu_button("Choose…", |ui| rtcm_type_menu(ui, c, &self.ntrip_seen))
+                        .response
+                        .on_hover_text("Select the RTCM message types that go to the GPS of the vehicle");
                     ui.end_row();
 
                     ui.label("");
@@ -295,6 +338,42 @@ impl App {
                     ui.label("");
                     ui.checkbox(&mut c.tls, "Use TLS")
                         .on_hover_text("For casters that need an encrypted connection");
+                    ui.end_row();
+
+                    ui.label("Fallback position");
+                    ui.horizontal(|ui| {
+                        let mut on = c.fallback.is_some();
+                        if ui
+                            .checkbox(&mut on, "")
+                            .on_hover_text(
+                                "Sent as GGA while no vehicle has a GPS position, for example indoors. The corrections \
+                                 are good for some kilometres around it.",
+                            )
+                            .changed()
+                        {
+                            // 0,0 would be a position outside of every caster.
+                            c.fallback = on.then(|| self.map.centre()).flatten();
+                        }
+                        if let Some((lat, lon)) = &mut c.fallback {
+                            ui.add(
+                                egui::DragValue::new(lat)
+                                    .range(-90.0..=90.0)
+                                    .speed(0.001)
+                                    .fixed_decimals(5),
+                            );
+                            ui.add(
+                                egui::DragValue::new(lon)
+                                    .range(-180.0..=180.0)
+                                    .speed(0.001)
+                                    .fixed_decimals(5),
+                            );
+                            if let Some(centre) = self.map.centre()
+                                && ui.button("Map centre").clicked()
+                            {
+                                c.fallback = Some(centre);
+                            }
+                        }
+                    });
                     ui.end_row();
                 });
         });
@@ -377,6 +456,24 @@ impl App {
 
         let Some(n) = &self.ntrip else { return };
         let s = n.status.lock().unwrap();
+        self.ntrip_seen.extend(s.messages.keys());
+        let fresh = s.last_rx.is_some_and(|t| t.elapsed() < STALE);
+        if !fresh && matches!(s.state, State::Connected | State::Retrying(_)) {
+            let hint = match (self.ntrip_config.send_gga, n.has_position()) {
+                (true, false) => Some(
+                    "Waiting for a position. Mountpoints of virtual reference stations send corrections only for a \
+                     position (GGA): connect a vehicle with a GPS fix, or set a fallback position.",
+                ),
+                (false, _) => Some(
+                    "No data. Mountpoints of virtual reference stations need the position: turn on \"Send the \
+                     vehicle position (GGA)\".",
+                ),
+                (true, true) => None,
+            };
+            if let Some(hint) = hint {
+                ui.label(RichText::new(hint).size(theme::TYPE_CAPTION).color(theme::caution()));
+            }
+        }
         if let State::Retrying(why) | State::Stopped(why) = &s.state {
             ui.label(
                 RichText::new(format!("⚠ {why}"))
@@ -384,14 +481,7 @@ impl App {
                     .color(theme::warning()),
             );
         }
-        if !s.messages.is_empty() {
-            let types: Vec<String> = s.messages.iter().map(|(t, n)| format!("{t} ×{n}")).collect();
-            ui.label(
-                theme::data(types.join("   "))
-                    .size(theme::TYPE_CAPTION)
-                    .color(theme::muted()),
-            );
-        }
+        message_counts(ui, &s.messages);
         if s.dropped > 0 {
             ui.label(theme::caption(format!(
                 "{} messages over 720 bytes were not sent. GPS_RTCM_DATA cannot carry them.",
@@ -508,4 +598,70 @@ fn sky_bars(ui: &mut egui::Ui, sky: &[Satellite]) {
     ui.label(theme::caption(format!(
         "Signal in dB-Hz. Filled bars: used for the position. Outlined bars: in view, not used. Good for RTK: {SNR_GOOD} and more."
     )));
+}
+
+/// The count of each RTCM type. A hover tells what the type carries.
+fn message_counts(ui: &mut egui::Ui, messages: &std::collections::BTreeMap<u16, u32>) {
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = theme::SPACE_3;
+        for (kind, n) in messages {
+            let (text, used) = ntrip::describe(*kind);
+            let used = if used {
+                "The GPS uses it for RTK."
+            } else {
+                "The GPS does not use it for RTK."
+            };
+            ui.label(
+                theme::data(format!("{kind} ×{n}"))
+                    .size(theme::TYPE_CAPTION)
+                    .color(theme::muted()),
+            )
+            .on_hover_text(format!("{text}. {used}"));
+        }
+    });
+}
+
+/// A checkbox for each RTCM type, with what it carries. No type selected forwards all types.
+fn rtcm_type_menu(ui: &mut egui::Ui, config: &mut ntrip::Config, seen: &std::collections::BTreeSet<u16>) {
+    let mut selected: std::collections::BTreeSet<u16> = config.allowed().into_iter().collect();
+    let before = selected.clone();
+    let mut list: std::collections::BTreeSet<u16> = ntrip::COMMON_TYPES.into_iter().collect();
+    list.extend(seen);
+    list.extend(&selected);
+    ui.set_min_width(460.0);
+    ui.label(theme::caption(
+        "The selected types go to the GPS of the vehicle. With no type selected, all types go. Grey: the GPS does \
+         not use the type for RTK.",
+    ));
+    ui.horizontal(|ui| {
+        if ui.button("All").clicked() {
+            selected.clear();
+        }
+        if ui
+            .button("Recommended")
+            .on_hover_text("Only the types that the GPS uses for RTK. Less data on the telemetry link.")
+            .clicked()
+        {
+            selected = list.iter().copied().filter(|t| ntrip::describe(*t).1).collect();
+        }
+    });
+    ui.separator();
+    egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+        for kind in &list {
+            let (text, used) = ntrip::describe(*kind);
+            let received = if seen.contains(kind) { "  · received" } else { "" };
+            let label = RichText::new(format!("{kind}  {text}{received}"));
+            let mut on = selected.contains(kind);
+            let label = if used { label } else { label.color(theme::muted()) };
+            if ui.checkbox(&mut on, label).changed() {
+                match on {
+                    true => selected.insert(*kind),
+                    false => selected.remove(kind),
+                };
+            }
+        }
+    });
+    if selected != before {
+        config.set_allowed(&selected);
+    }
 }

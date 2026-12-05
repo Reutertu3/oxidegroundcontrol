@@ -115,6 +115,26 @@ WARNING: Remove all propellers before the motor test.
 12. Setup, Outputs, with the propellers removed: on PX4 and on ArduPilot, change the function of one output,
     reboot, and make sure that the Motors tab then drives that output.
 
+### 1.6.1 ESC (experimental, AM32)
+
+The read operates on a MicoAir743 v2 with a Sequre Blueson A2 (AT32F421, SEQURE_4IN1_F421, AM32 2.20, settings
+version 3): four ESCs in about 10 s, and the telemetry comes back. Two ArduPilot behaviours that `src/esc.rs`
+must keep:
+
+- ArduPilot gives the port to the ESC protocols only after 4 s without MAVLink from the ground station.
+- On USB, ArduPilot sends an answer only when the next frame arrives. The session sends a keep-alive frame
+  100 ms after each request.
+
+Still to do:
+
+1. Compare the values with the AM32 configurator.
+2. Pull the USB cable during a read.
+3. Write: change the timing advance of one ESC, power-cycle the ESCs, read again, and compare with the AM32
+   configurator. ArduPilot does not reset the ESCs when the session ends, so the firmware loads the new settings
+   only when it starts again.
+4. Write: edit two ESCs that are selected together, and make sure that the other ESCs do not change.
+5. Restore a backup file from `~/.local/share/oxide-gcs/esc-backups` (Windows: `%APPDATA%\oxide-gcs\esc-backups`).
+
 ### 1.7 Video and maps
 
 1. Send H.264 RTP video to UDP port 5600. Make sure that the video shows in the AppImage. The plugins in the
@@ -173,6 +193,10 @@ against a simulated u-blox receiver on a pseudo-terminal only.
 
 ### 2.1 Missing functions
 
+- ESC (AM32): the startup tune editor (RTTTL to the Bluejay melody format). Settings write and restore are
+  done; the write keeps the tune bytes as they were read.
+- ESC (AM32): chips with more than 64 KB of flash (STM32G431). They need the v3 device information of the
+  bootloader for the settings address. Oxide refuses their signature.
 - SiK radio firmware. At this time, only flight controllers with the PX4 bootloader can be flashed.
 - Corridor and structure scans in the Plan view. A `.plan` file keeps a survey or a corridor scan of
   QGroundControl only as its waypoints, and a survey made here is not kept as an editable area. Concave survey

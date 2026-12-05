@@ -1,3 +1,4 @@
+mod esc;
 mod fly;
 mod hardware;
 mod inspector;
@@ -223,6 +224,11 @@ pub struct App {
     measured_volts: f32,
     measured_amps: f32,
     props_off: bool,
+    /// Setup, ESC: the user accepts that the motors stop and the telemetry pauses.
+    esc_confirmed: bool,
+    esc_edit: Vec<esc::EscEdit>,
+    /// A write that Oxide refused before the session.
+    esc_error: Option<String>,
     log_selected: BTreeSet<u16>,
     /// The vehicle whose log list the Logs tab asked for by itself.
     logs_listed_for: Option<u8>,
@@ -341,6 +347,9 @@ impl App {
             measured_volts: 0.0,
             measured_amps: 0.0,
             props_off: false,
+            esc_confirmed: false,
+            esc_edit: Vec::new(),
+            esc_error: None,
             log_selected: BTreeSet::new(),
             logs_listed_for: None,
             erase_logs_dialog: false,

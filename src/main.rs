@@ -9,6 +9,7 @@ mod calibration;
 mod comms;
 #[cfg(target_os = "linux")]
 mod desktop;
+mod esc;
 mod firmware;
 mod formation;
 mod ftp;

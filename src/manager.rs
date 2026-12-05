@@ -73,6 +73,10 @@ pub enum VehicleCmd {
 pub enum Command {
     Vehicle(u8, VehicleCmd),
     AddLink(LinkKind),
+    /// Experimental: read the AM32 ESC settings of this vehicle through its serial link.
+    ReadEscs(u8),
+    /// Experimental: write AM32 ESC settings, then show them as read back.
+    WriteEscs(u8, Vec<crate::esc::Job>),
     RemoveLink(u32),
     SetAutoconnect {
         usb: bool,
@@ -99,7 +103,7 @@ pub struct VehicleCtx {
     /// Different for each vehicle that had this system ID: a new vehicle with the ID of a lost one gets a new entry.
     pub generation: u64,
     /// The link that the vehicle's heartbeats came on.
-    link: u32,
+    pub link: u32,
     pub params: ParamStore,
     pub mission_busy: Option<&'static str>,
     /// The mission the vehicle holds, as last uploaded or downloaded.
@@ -198,6 +202,7 @@ pub struct Shared {
     /// The connected gamepad and its sticks.
     pub gamepad: Option<(String, Sticks)>,
     pub joystick_target: Option<u8>,
+    pub esc: crate::esc::State,
 }
 
 pub struct Inspected {
@@ -380,6 +385,73 @@ impl Worker {
         }
     }
 
+    /// Runs an ESC session on the serial link of the vehicle: a read when `jobs` is empty, else a write.
+    fn esc_session(&mut self, system: u8, jobs: Vec<crate::esc::Job>) {
+        use crate::esc;
+        let update = {
+            let (shared, ctx) = (self.shared.clone(), self.ctx.clone());
+            move |f: &mut dyn FnMut(&mut esc::State)| {
+                f(&mut shared.lock().unwrap().esc);
+                ctx.request_repaint();
+            }
+        };
+        let fail = |e: &str| {
+            let e = e.to_string();
+            update.clone()(&mut |s| s.outcome = Some(Err(e.clone())));
+        };
+        if self.shared.lock().unwrap().esc.running.is_some() {
+            return fail("An ESC session runs already.");
+        }
+        let link = self.shared.lock().unwrap().vehicles.get(&system).map(|v| v.link);
+        let Some(link) = self.links.iter().find(|l| Some(l.id) == link) else {
+            return fail("The vehicle has no link.");
+        };
+        if !matches!(link.kind, LinkKind::Serial { .. }) {
+            return fail("Connect the vehicle by USB.");
+        }
+        let Some(port) = link.raw() else {
+            return fail("An ESC session already uses the link.");
+        };
+        let write = !jobs.is_empty();
+        let jobs: Vec<_> = jobs.into_iter().filter(|j| j.changes()).collect();
+        if write && jobs.is_empty() {
+            return fail("No setting changed.");
+        }
+        let backup = match jobs.is_empty() {
+            true => None,
+            false => match esc::save_backups(&jobs) {
+                Ok(dir) => Some(dir),
+                Err(e) => return fail(&e),
+            },
+        };
+        update.clone()(&mut |s| {
+            s.running = Some("Starting".into());
+            s.outcome = None;
+        });
+        std::thread::spawn(move || {
+            let progress = |step: String| update.clone()(&mut |s| s.running = Some(step.clone()));
+            let Some(dir) = backup else {
+                let mut result = Some(esc::read_all(port, progress));
+                return update(&mut |s| {
+                    s.running = None;
+                    match result.take() {
+                        Some(Ok(escs)) => s.escs = escs,
+                        Some(Err(e)) => {
+                            s.escs.clear();
+                            s.outcome = Some(Err(e));
+                        }
+                        None => {}
+                    }
+                });
+            };
+            let mut result = Some(esc::write_all(port, &jobs, progress));
+            update(&mut |s| {
+                s.running = None;
+                s.outcome = result.take().map(|r| write_outcome(&mut s.escs, r, jobs.len(), &dir));
+            });
+        });
+    }
+
     fn add_link(&mut self, kind: LinkKind, auto: bool) {
         let tx = self.tx.clone();
         let link = self.next_link_id;
@@ -541,6 +613,8 @@ impl Worker {
                 self.links.retain(|l| !(l.auto && same_serial_port(&l.kind, &kind)));
                 self.add_link(kind, false);
             }
+            Command::ReadEscs(system) => self.esc_session(system, Vec::new()),
+            Command::WriteEscs(system, jobs) => self.esc_session(system, jobs),
             Command::Forget(id) => forget(&mut self.shared.lock().unwrap(), &[id]),
             // `run` handles it before this.
             Command::Shutdown(_) => {}
@@ -807,6 +881,47 @@ fn is_expired(v: &Vehicle, now: Instant) -> bool {
     !v.armed
         && v.last_heartbeat
             .is_some_and(|t| now.saturating_duration_since(t) >= LOST_REMOVE_AFTER)
+}
+
+/// Puts the read-back blocks into `escs` and tells which ESCs got the new settings.
+fn write_outcome(
+    escs: &mut [Result<crate::esc::EscInfo, String>],
+    result: Result<Vec<crate::esc::Written>, String>,
+    jobs: usize,
+    backup: &std::path::Path,
+) -> Result<String, String> {
+    let results = result.map_err(|e| format!("{e} No ESC was changed."))?;
+    let mut written = Vec::new();
+    for (index, r) in results {
+        match r {
+            Ok(block) => {
+                if let Some(Ok(esc)) = escs.get_mut(usize::from(index)) {
+                    esc.settings = block;
+                }
+                written.push(format!("ESC {}", index + 1));
+            }
+            Err(e) => {
+                let done = match written.is_empty() {
+                    true => String::new(),
+                    false => format!(" Written: {}.", written.join(", ")),
+                };
+                let left = match jobs - written.len() - 1 {
+                    0 => String::new(),
+                    n => format!(" Oxide stopped: {n} more ESCs not written."),
+                };
+                return Err(format!(
+                    "ESC {}: {e}{done}{left} Backup: {}",
+                    index + 1,
+                    backup.display()
+                ));
+            }
+        }
+    }
+    Ok(format!(
+        "Settings written to {}. Backup: {}",
+        written.join(", "),
+        backup.display()
+    ))
 }
 
 fn forget(s: &mut Shared, ids: &[u8]) {

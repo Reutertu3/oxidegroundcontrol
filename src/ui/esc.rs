@@ -1,0 +1,392 @@
+//! Setup, ESC: experimental AM32 settings through the ArduPilot pass-through, laid out as the AM32 configurator.
+
+use eframe::egui::{self, RichText};
+
+use super::{App, theme};
+use crate::comms::LinkKind;
+use crate::esc::{self, EscInfo, Field, Job, Kind};
+use crate::manager::{Command, Shared, VehicleCtx};
+use crate::vehicle::Firmware;
+
+/// The edit of one ESC.
+#[derive(Default)]
+pub(super) struct EscEdit {
+    /// The block as read. A new read or a write replaces it and the edit.
+    base: Vec<u8>,
+    block: Vec<u8>,
+    selected: bool,
+}
+
+impl App {
+    pub(super) fn esc_tab(&mut self, ui: &mut egui::Ui, sh: &Shared, s: &VehicleCtx) {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("AM32 ESC settings").strong());
+            theme::chip(ui, "EXPERIMENTAL", theme::caution());
+        });
+        ui.label(theme::caption(
+            "Reads and writes the settings of AM32 ESCs through the flight controller. ArduPilot only, by USB.",
+        ));
+        let running = sh.esc.running.is_some();
+        let mut ready = false;
+        if !running {
+            match self.esc_checks(ui, sh, s) {
+                Some(r) => ready = r,
+                None => return,
+            }
+        }
+        let system = s.vehicle.target.map(|t| t.system);
+        let escs = &sh.esc.escs;
+        self.sync_esc_edits(escs);
+        let jobs: Vec<_> = escs
+            .iter()
+            .zip(&self.esc_edit)
+            .filter(|(_, e)| e.selected && e.block != e.base)
+            .filter_map(|(esc, e)| esc.as_ref().ok().map(|esc| Job::edit(esc, e.block.clone())))
+            .collect();
+        ui.horizontal(|ui| {
+            if ui.add_enabled(ready, theme::primary("Read ESC settings")).clicked()
+                && let Some(system) = system
+            {
+                self.esc_error = None;
+                self.manager.send(Command::ReadEscs(system));
+            }
+            if ui
+                .add_enabled(ready && !jobs.is_empty(), egui::Button::new("Write"))
+                .clicked()
+                && let Some(system) = system
+            {
+                match jobs.into_iter().collect::<Result<Vec<_>, _>>() {
+                    Ok(jobs) => {
+                        self.esc_error = None;
+                        self.manager.send(Command::WriteEscs(system, jobs));
+                    }
+                    Err(e) => self.esc_error = Some(e),
+                }
+            }
+            let changed = self.esc_edit.iter().any(|e| e.block != e.base);
+            if ui
+                .add_enabled(!running && changed, egui::Button::new("Discard changes"))
+                .clicked()
+            {
+                self.esc_edit.iter_mut().for_each(|e| e.block.clone_from(&e.base));
+            }
+        });
+        if let Some(step) = &sh.esc.running {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(step);
+            });
+            ui.label(theme::caption(
+                "The vehicle shows as lost until the session is complete.",
+            ));
+        }
+        match (&self.esc_error, &sh.esc.outcome) {
+            (Some(e), _) | (None, Some(Err(e))) => {
+                ui.label(RichText::new(format!("⚠ {e}")).color(theme::warning()));
+            }
+            (None, Some(Ok(text))) => {
+                ui.label(RichText::new(text).color(theme::engaged()));
+            }
+            (None, None) => {}
+        }
+        if escs.is_empty() {
+            return;
+        }
+        ui.add_space(theme::SPACE_4);
+        let restore = ui.add_enabled_ui(!running, |ui| self.esc_cards(ui, escs, ready)).inner;
+        if let (Some(job), Some(system)) = (restore, system) {
+            self.manager.send(Command::WriteEscs(system, vec![job]));
+        }
+        if self.esc_edit.iter().any(|e| e.selected) {
+            ui.add_enabled_ui(!running, |ui| self.esc_groups(ui));
+        } else if !escs
+            .iter()
+            .any(|e| e.as_ref().is_ok_and(|e| esc::editable(&e.settings).is_ok()))
+        {
+            esc_table(ui, escs);
+        }
+    }
+
+    /// The conditions for a session. Returns if a session can start, or None when this vehicle has no pass-through.
+    fn esc_checks(&mut self, ui: &mut egui::Ui, sh: &Shared, s: &VehicleCtx) -> Option<bool> {
+        if s.vehicle.firmware != Firmware::ArduPilot {
+            ui.label(theme::caption("PX4 has no ESC pass-through."));
+            return None;
+        }
+        let usb = sh
+            .links
+            .iter()
+            .any(|l| l.id == s.link && matches!(l.kind, LinkKind::Serial { .. }));
+        let param = |n: &str| s.params.params.get(n).map(|p| p.value);
+        let enabled =
+            param("SERVO_BLH_AUTO").is_some_and(|v| v != 0.0) || param("SERVO_BLH_MASK").is_some_and(|v| v != 0.0);
+        theme::section(ui, "Before you start");
+        let docs = self.param_docs(ui.ctx(), s).0;
+        egui::Grid::new("esc_setup")
+            .num_columns(2)
+            .spacing(super::setup::GRID)
+            .show(ui, |ui| {
+                for (name, label) in [
+                    ("SERVO_BLH_AUTO", "Pass-through to the motors"),
+                    ("SERVO_BLH_PORT", "Port"),
+                ] {
+                    if s.params.params.contains_key(name) {
+                        ui.label(label).on_hover_text(name);
+                        self.doc_value(ui, s, docs.as_deref(), name);
+                        ui.end_row();
+                    }
+                }
+            });
+        if !s.params.params.contains_key("SERVO_BLH_AUTO") && !s.params.params.contains_key("SERVO_BLH_MASK") {
+            ui.label(theme::caption(
+                "This firmware has no ESC pass-through: it has no SERVO_BLH parameters.",
+            ));
+            return None;
+        }
+        let problems = [
+            (!usb, "Connect the vehicle by USB."),
+            (
+                !enabled,
+                "Set the pass-through to the motors, write it and reboot the vehicle.",
+            ),
+            (s.vehicle.armed, "Disarm the vehicle."),
+        ];
+        for (_, text) in problems.iter().filter(|(p, _)| *p) {
+            ui.label(RichText::new(format!("⚠ {text}")).color(theme::caution()));
+        }
+        ui.add_space(theme::SPACE_2);
+        ui.checkbox(
+            &mut self.esc_confirmed,
+            "The propellers are removed and the battery stays connected. I accept that the motors stop and the \
+             telemetry pauses during the session.",
+        );
+        Some(self.esc_confirmed && problems.iter().all(|(p, _)| !p))
+    }
+
+    /// Starts a new edit for each ESC whose block is new.
+    fn sync_esc_edits(&mut self, escs: &[Result<EscInfo, String>]) {
+        self.esc_edit.resize_with(escs.len(), EscEdit::default);
+        for (edit, esc) in self.esc_edit.iter_mut().zip(escs) {
+            let settings = esc.as_ref().map_or(&[][..], |e| &e.settings[..]);
+            if edit.base != settings {
+                *edit = EscEdit {
+                    base: settings.to_vec(),
+                    block: settings.to_vec(),
+                    selected: esc::editable(settings).is_ok(),
+                };
+            }
+        }
+    }
+
+    /// One card for each ESC, as in the AM32 configurator. Returns a restore that the user started.
+    fn esc_cards(&mut self, ui: &mut egui::Ui, escs: &[Result<EscInfo, String>], ready: bool) -> Option<Job> {
+        let mut restore = None;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(theme::SPACE_2, theme::SPACE_2);
+            for (i, (esc, edit)) in escs.iter().zip(&mut self.esc_edit).enumerate() {
+                let stroke = match edit.selected {
+                    true => theme::command(),
+                    false => theme::hairline(),
+                };
+                egui::Frame::new()
+                    .stroke(egui::Stroke::new(1.0, stroke))
+                    .corner_radius(theme::RADIUS_CONTROL)
+                    .inner_margin(theme::SPACE_2)
+                    .show(ui, |ui| {
+                        ui.set_width(theme::ESC_CARD);
+                        ui.vertical(|ui| {
+                            let title = RichText::new(format!("ESC {}", i + 1)).strong();
+                            let info = match esc {
+                                Ok(info) => info,
+                                Err(e) => {
+                                    ui.label(title);
+                                    ui.label(RichText::new(format!("⚠ {e}")).color(theme::warning()));
+                                    return;
+                                }
+                            };
+                            let editable = esc::editable(&info.settings);
+                            ui.add_enabled(editable.is_ok(), egui::Checkbox::new(&mut edit.selected, title));
+                            ui.add(
+                                egui::Label::new(theme::caption(info.file_name.clone().unwrap_or_default())).extend(),
+                            );
+                            if let [_, layout, _, main, sub, ..] = info.settings[..] {
+                                ui.label(theme::data(format!("AM32 {main}.{sub:02}")));
+                                ui.label(theme::caption(format!("Settings version {layout}")));
+                            }
+                            match editable {
+                                Ok(()) => {
+                                    for f in &esc::PER_ESC {
+                                        let mut on = edit.block[f.offset] == 1;
+                                        if ui.checkbox(&mut on, f.label).changed() {
+                                            edit.block[f.offset] = u8::from(on);
+                                        }
+                                    }
+                                }
+                                Err(e) => {
+                                    ui.label(theme::caption(e).color(theme::caution()));
+                                }
+                            }
+                            if esc::has_tune(&info.settings) {
+                                ui.label(theme::caption("Startup tune set"));
+                            }
+                            ui.horizontal(|ui| {
+                                if ui.add_enabled(ready, egui::Button::new("Restore…")).clicked() {
+                                    restore = Some(pick_backup(i).and_then(|file| Job::restore(info, file)));
+                                }
+                                if edit.block != edit.base {
+                                    theme::chip(ui, "Changed", theme::caution());
+                                }
+                            });
+                        });
+                    });
+            }
+        });
+        match restore? {
+            Ok(job) => {
+                self.esc_error = None;
+                Some(job)
+            }
+            Err(e) => {
+                self.esc_error = (!e.is_empty()).then_some(e);
+                None
+            }
+        }
+    }
+
+    /// The settings groups of the AM32 configurator. The controls show the first selected ESC, and an edit goes to
+    /// all selected ESCs.
+    fn esc_groups(&mut self, ui: &mut egui::Ui) {
+        let selected: Vec<usize> = (0..self.esc_edit.len())
+            .filter(|i| self.esc_edit[*i].selected)
+            .collect();
+        let Some(&first) = selected.first() else {
+            return;
+        };
+        let shown = self.esc_edit[first].block.clone();
+        let applies: Vec<usize> = esc::fields(&shown).map(|f| f.offset).collect();
+        ui.spacing_mut().slider_width = theme::SETTING_SLIDER;
+        for (title, fields) in esc::GROUPS {
+            let fields: Vec<&Field> = fields.iter().filter(|f| applies.contains(&f.offset)).collect();
+            if fields.is_empty() {
+                continue;
+            }
+            theme::section(ui, title);
+            egui::Grid::new(title)
+                .num_columns(3)
+                .spacing(super::setup::GRID)
+                .show(ui, |ui| {
+                    for f in fields {
+                        let mut v = shown[f.offset];
+                        let changed = selected.iter().any(|i| {
+                            let e = &self.esc_edit[*i];
+                            e.block[f.offset] != e.base[f.offset]
+                        });
+                        let label = RichText::new(f.label);
+                        ui.label(if changed { label.color(theme::command()) } else { label });
+                        let edited = control(ui, f, &mut v);
+                        let differs: Vec<String> = selected
+                            .iter()
+                            .filter(|i| self.esc_edit[**i].block[f.offset] != shown[f.offset])
+                            .map(|i| (i + 1).to_string())
+                            .collect();
+                        match differs.is_empty() {
+                            true => ui.label(""),
+                            false => ui.label(
+                                theme::caption(format!("Different on ESC {}", differs.join(", ")))
+                                    .color(theme::caution()),
+                            ),
+                        };
+                        if edited {
+                            selected.iter().for_each(|i| self.esc_edit[*i].block[f.offset] = v);
+                        }
+                        ui.end_row();
+                    }
+                });
+        }
+    }
+}
+
+/// The control of a setting. True when the user changed the value.
+fn control(ui: &mut egui::Ui, f: &Field, v: &mut u8) -> bool {
+    match f.kind {
+        Kind::Switch => {
+            let mut on = *v == 1;
+            let changed = ui.checkbox(&mut on, "").changed();
+            if changed {
+                *v = u8::from(on);
+            }
+            changed
+        }
+        Kind::Choice(options) => {
+            let before = *v;
+            egui::ComboBox::from_id_salt(("esc_field", f.offset))
+                .selected_text(f.text(*v))
+                .show_ui(ui, |ui| {
+                    for (i, o) in options.iter().enumerate() {
+                        ui.selectable_value(v, i as u8, *o);
+                    }
+                });
+            *v != before
+        }
+        Kind::Number { min, max, step, .. } => {
+            ui.horizontal(|ui| {
+                // A value out of range stays as read until the user moves the slider.
+                let slider = egui::Slider::new(v, min..=max)
+                    .step_by(f64::from(step))
+                    .clamping(egui::SliderClamping::Edits)
+                    .show_value(false);
+                let changed = ui.add(slider).changed();
+                ui.label(theme::data(f.text(*v)));
+                changed
+            })
+            .inner
+        }
+    }
+}
+
+/// Asks for a backup file for ESC `index`. An empty error means that the user cancelled.
+fn pick_backup(index: usize) -> Result<Vec<u8>, String> {
+    let mut dialog = rfd::FileDialog::new()
+        .set_title(format!("Restore ESC {}", index + 1))
+        .add_filter("AM32 settings", &["bin"]);
+    if let Some(dir) = esc::backup_dir() {
+        dialog = dialog.set_directory(dir);
+    }
+    let path = dialog.pick_file().ok_or_else(String::new)?;
+    std::fs::read(&path).map_err(|e| format!("Cannot read {}: {e}", path.display()))
+}
+
+/// The read-only view, for ESCs that Oxide does not change.
+fn esc_table(ui: &mut egui::Ui, escs: &[Result<EscInfo, String>]) {
+    theme::section(ui, "Settings");
+    let decoded: Vec<_> = escs
+        .iter()
+        .map(|e| e.as_ref().map(|e| esc::am32_settings(&e.settings)))
+        .collect();
+    let labels: Vec<&str> = decoded
+        .iter()
+        .find_map(|d| d.as_ref().ok())
+        .map(|rows| rows.iter().map(|r| r.label).collect())
+        .unwrap_or_default();
+    egui::Grid::new("esc_settings")
+        .num_columns(escs.len() + 1)
+        .spacing(super::setup::GRID)
+        .striped(true)
+        .show(ui, |ui| {
+            ui.label("");
+            for i in 0..escs.len() {
+                ui.label(RichText::new(format!("ESC {}", i + 1)).strong());
+            }
+            ui.end_row();
+            for (row, label) in labels.iter().enumerate() {
+                ui.label(*label);
+                for d in &decoded {
+                    match d {
+                        Ok(rows) => ui.label(theme::data(rows.get(row).map(|r| r.value.clone()).unwrap_or_default())),
+                        Err(_) => ui.label(""),
+                    };
+                }
+                ui.end_row();
+            }
+        });
+}

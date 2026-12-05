@@ -5,7 +5,7 @@ token name in `src/ui/theme.rs`. When a value is missing, add it here and in `th
 
 The text follows ASD-STE100 (Simplified Technical English).
 
-Updated: 2026-12-04
+Updated: 2026-12-05
 
 ## Direction
 
@@ -158,6 +158,8 @@ No pill shapes. Inner radius is never larger than the outer radius.
 | Section heading (`theme::section`) | — | 16 above, 4 below | Strong body text. Splits a Setup tab into sections. |
 | Motor diagram (`MOTOR_DIAGRAM`) | 240 × 240 | — | Front at the top. Each motor circle holds its test name and, below it, its motor number with CW or CCW in `spin_cw` or `spin_ccw`. A spin arrow in the same colour goes around the circle. No text is outside the circle. The motor that turns has a `command` outline. |
 | Motor slider (`MOTOR_SLIDER`) | 180 wide | — | The sliders and the motor diagram fit in the Setup content column. |
+| ESC card (`ESC_CARD`) | 150 wide | 8 | Setup, ESC: one card for each ESC, in a row that wraps. 1 pt hairline frame, `command` frame when the ESC is selected. `RADIUS_CONTROL`. |
+| Setting slider (`SETTING_SLIDER`) | 180 wide | — | Setup, ESC: a number setting. The value with its unit is at the right of the slider. |
 
 ## Layout
 

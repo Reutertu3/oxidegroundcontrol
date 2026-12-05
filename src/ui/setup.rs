@@ -23,6 +23,7 @@ pub enum Tab {
     Power,
     Motors,
     Outputs,
+    Esc,
     Safety,
     Tuning,
     Joystick,
@@ -30,7 +31,7 @@ pub enum Tab {
     Firmware,
 }
 
-const TABS: [(Tab, &str); 13] = [
+const TABS: [(Tab, &str); 14] = [
     (Tab::Summary, "Summary"),
     (Tab::Sensors, "Sensors"),
     (Tab::Radio, "Radio"),
@@ -39,6 +40,7 @@ const TABS: [(Tab, &str); 13] = [
     (Tab::Power, "Power"),
     (Tab::Motors, "Motors"),
     (Tab::Outputs, "Outputs"),
+    (Tab::Esc, "ESC"),
     (Tab::Safety, "Safety"),
     (Tab::Tuning, "Tuning"),
     (Tab::Joystick, "Joystick"),
@@ -49,7 +51,7 @@ const TABS: [(Tab, &str); 13] = [
 const PANEL_WIDTH: f32 = 900.0;
 const NAV_WIDTH: f32 = 160.0;
 /// Settings grids: labels on one keyline, controls on the next.
-const GRID: [f32; 2] = [theme::SPACE_6, theme::SPACE_2];
+pub(super) const GRID: [f32; 2] = [theme::SPACE_6, theme::SPACE_2];
 const GRAPH_WIDTH: f32 = 560.0;
 const GRAPH_HEIGHT: f32 = 160.0;
 /// deg/s. The graph never zooms in further, so that sensor noise on the ground stays small.
@@ -635,7 +637,10 @@ impl App {
                     ui.set_width(ui.available_width());
                     egui::ScrollArea::both().auto_shrink(false).show(ui, |ui| {
                         let connected = s.vehicle.connected();
-                        if !connected && self.setup_tab != Tab::Firmware {
+                        // An ESC session pauses the telemetry, so the vehicle shows as lost.
+                        let esc_session = sh.esc.running.is_some();
+                        if !connected && self.setup_tab != Tab::Firmware && !(esc_session && self.setup_tab == Tab::Esc)
+                        {
                             ui.label(theme::caption("Connect a vehicle to set it up."));
                             return;
                         }
@@ -659,6 +664,7 @@ impl App {
                             Tab::Power => self.power_tab(ui, s),
                             Tab::Motors => self.motors_tab(ui, s),
                             Tab::Outputs => self.outputs_tab(ui, s),
+                            Tab::Esc => self.esc_tab(ui, sh, s),
                             Tab::Joystick => self.joystick_tab(ui, sh, s),
                             Tab::Logs => self.logs_tab(ui, s),
                             Tab::Firmware => self.firmware_tab(ui, sh, s),
@@ -1203,7 +1209,7 @@ impl App {
     }
 
     /// A control for one parameter, filled from its documentation: a list, check boxes or a number.
-    fn doc_value(&mut self, ui: &mut egui::Ui, s: &VehicleCtx, docs: Option<&MetaMap>, name: &str) {
+    pub(super) fn doc_value(&mut self, ui: &mut egui::Ui, s: &VehicleCtx, docs: Option<&MetaMap>, name: &str) {
         let Some(param) = s.params.params.get(name) else {
             ui.label("—");
             return;

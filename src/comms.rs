@@ -92,6 +92,8 @@ impl LinkInfo {
 
 type Deliver = Box<dyn Fn(MavHeader, MavMessage) -> bool + Send>;
 type Writer = Box<dyn Write + Send>;
+/// Receives a copy of all bytes from the port while a raw session holds the link.
+type Tap = Arc<Mutex<Option<std::sync::mpsc::Sender<Vec<u8>>>>>;
 
 pub struct LinkHandle {
     pub id: u32,
@@ -100,6 +102,7 @@ pub struct LinkHandle {
     pub auto: bool,
     pub info: Arc<Mutex<LinkInfo>>,
     writer: Arc<Mutex<Option<Writer>>>,
+    tap: Tap,
     stop: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
@@ -112,13 +115,36 @@ impl LinkHandle {
             auto,
             info: Arc::default(),
             writer: Arc::default(),
+            tap: Arc::default(),
             stop: Arc::default(),
             thread: None,
         };
         let mut handle = handle;
-        let (info, writer, stop) = (handle.info.clone(), handle.writer.clone(), handle.stop.clone());
-        handle.thread = Some(std::thread::spawn(move || run(kind, info, writer, stop, deliver)));
+        let (info, writer, tap, stop) = (
+            handle.info.clone(),
+            handle.writer.clone(),
+            handle.tap.clone(),
+            handle.stop.clone(),
+        );
+        handle.thread = Some(std::thread::spawn(move || run(kind, info, writer, tap, stop, deliver)));
         handle
+    }
+
+    /// Takes the port for a raw byte session. The link sends no MAVLink until the session is dropped.
+    /// None when another session holds the link.
+    pub fn raw(&self) -> Option<RawPort> {
+        let mut tap = self.tap.lock().unwrap();
+        if tap.is_some() {
+            return None;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        *tap = Some(tx);
+        Some(RawPort {
+            writer: self.writer.clone(),
+            tap: self.tap.clone(),
+            rx,
+            pending: Vec::new(),
+        })
     }
 
     /// Closes the link and waits until its thread has closed the port or socket.
@@ -131,6 +157,9 @@ impl LinkHandle {
     }
 
     pub fn send(&self, frame: &[u8]) {
+        if self.tap.lock().unwrap().is_some() {
+            return;
+        }
         let mut slot = self.writer.lock().unwrap();
         let Some(w) = slot.as_mut() else {
             return;
@@ -149,10 +178,53 @@ impl Drop for LinkHandle {
     }
 }
 
+/// The bytes of a link for a protocol other than MAVLink. Dropping it gives the link back to MAVLink.
+pub struct RawPort {
+    writer: Arc<Mutex<Option<Writer>>>,
+    tap: Tap,
+    rx: std::sync::mpsc::Receiver<Vec<u8>>,
+    pending: Vec<u8>,
+}
+
+impl RawPort {
+    pub fn write(&mut self, data: &[u8]) -> io::Result<()> {
+        match self.writer.lock().unwrap().as_mut() {
+            Some(w) => w.write_all(data).and_then(|_| w.flush()),
+            None => Err(io::Error::new(io::ErrorKind::NotConnected, "the link is closed")),
+        }
+    }
+
+    /// Drops the bytes received so far.
+    pub fn clear(&mut self) {
+        self.pending.clear();
+        while self.rx.try_recv().is_ok() {}
+    }
+
+    /// Waits until `parse` finds a reply in the received bytes. `parse` returns the reply and the bytes it used.
+    pub fn read<T>(&mut self, timeout: Duration, parse: impl Fn(&[u8]) -> Option<(T, usize)>) -> Option<T> {
+        let until = Instant::now() + timeout;
+        loop {
+            if let Some((reply, used)) = parse(&self.pending) {
+                self.pending.drain(..used);
+                return Some(reply);
+            }
+            let left = until.checked_duration_since(Instant::now())?;
+            self.pending.extend(self.rx.recv_timeout(left).ok()?);
+        }
+    }
+}
+
+impl Drop for RawPort {
+    fn drop(&mut self) {
+        self.tap.lock().unwrap().take();
+    }
+}
+
 fn run(
     kind: LinkKind,
     info: Arc<Mutex<LinkInfo>>,
     writer: Arc<Mutex<Option<Writer>>>,
+    tap: Tap,
     stop: Arc<AtomicBool>,
     deliver: Deliver,
 ) {
@@ -178,6 +250,7 @@ fn run(
         let mut reader = MavlinkReader::new(Counting {
             inner: reader,
             info: info.clone(),
+            tap: tap.clone(),
         });
         let mut last_seq: HashMap<(u32, u8), u8> = HashMap::new();
         while !stop.load(Ordering::Relaxed) {
@@ -217,11 +290,17 @@ fn is_transient(e: &io::Error) -> bool {
 struct Counting<R> {
     inner: R,
     info: Arc<Mutex<LinkInfo>>,
+    tap: Tap,
 }
 
 impl<R: Read> Read for Counting<R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let n = self.inner.read(buf)?;
+        if n > 0
+            && let Some(tx) = self.tap.lock().unwrap().as_ref()
+        {
+            let _ = tx.send(buf[..n].to_vec());
+        }
         self.info.lock().unwrap().rx_bytes += n as u64;
         Ok(n)
     }

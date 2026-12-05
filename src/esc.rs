@@ -1,0 +1,1108 @@
+//! Experimental: AM32 ESC settings through the ArduPilot BLHeli pass-through (SERVO_BLH_*), on a USB link.
+//!
+//! The flight controller switches its MAVLink port to the ESC protocols when it gets an MSP command. MSP
+//! SET_PASSTHROUGH starts the 4-way interface, which reaches the bootloader of each ESC on its motor signal wire.
+//! The port carries no MAVLink until the session sends InterfaceExit.
+//!
+//! A write goes only to the settings block at the settings address of the chip. The AM32 bootloader erases the
+//! page before it programs the block, and it refuses addresses below the application, so the bootloader stays and
+//! a bad block can be written again. ArduPilot acknowledges every write, so only the read-back tells the result.
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use crate::comms::RawPort;
+
+const MSP_SET_PASSTHROUGH: u8 = 245;
+
+const FOUR_WAY_REQUEST: u8 = 0x2f;
+const FOUR_WAY_REPLY: u8 = 0x2e;
+const CMD_INTERFACE_TEST_ALIVE: u8 = 0x30;
+const CMD_INTERFACE_EXIT: u8 = 0x34;
+const CMD_DEVICE_INIT_FLASH: u8 = 0x37;
+const CMD_DEVICE_READ: u8 = 0x3a;
+const CMD_DEVICE_WRITE: u8 = 0x3b;
+const ACK_OK: u8 = 0;
+/// Interface mode of an ARM bootloader, which AM32 uses.
+const MODE_ARM_BLB: u8 = 4;
+
+/// The AM32 EEprom_t: 48 setting bytes, the 128-byte startup tune and a 16-byte CAN block. A write erases the
+/// page, so it must carry all of them.
+pub const SETTINGS_SIZE: usize = 192;
+const TUNE: std::ops::Range<usize> = 48..176;
+/// The bootloader puts its own version into this byte of a settings write.
+const BOOTLOADER_VERSION_BYTE: usize = 2;
+/// The firmware file name is 32 bytes before the settings.
+const FILE_NAME_OFFSET: u16 = 32;
+
+const REPLY_TIMEOUT: Duration = Duration::from_secs(3);
+const RETRIES: usize = 3;
+/// Four requests per second for 10 s: more than the 4 s that ArduPilot waits after the last MAVLink message.
+const PASSTHROUGH_TRIES: usize = 40;
+/// The wait before a keep-alive frame makes ArduPilot send its answer.
+const NUDGE: Duration = Duration::from_millis(100);
+
+pub fn msp_request(cmd: u8, data: &[u8]) -> Vec<u8> {
+    let mut frame = vec![b'$', b'M', b'<', data.len() as u8, cmd];
+    frame.extend_from_slice(data);
+    frame.push(frame[3..].iter().fold(0, |c, b| c ^ b));
+    frame
+}
+
+/// Finds an MSP v1 reply (`$M>`) and returns its command and data, and the bytes used.
+pub fn msp_reply(buf: &[u8]) -> Option<((u8, Vec<u8>), usize)> {
+    let start = buf.windows(3).position(|w| w == b"$M>" || w == b"$M!")?;
+    let frame = &buf[start..];
+    let len = *frame.get(3)? as usize;
+    let end = 6 + len;
+    let body = frame.get(3..end)?;
+    let (data, check) = body.split_at(body.len() - 1);
+    if data.iter().fold(0, |c, b| c ^ b) != check[0] || frame[2] == b'!' {
+        return Some(((0, Vec::new()), start + end));
+    }
+    Some(((data[1], data[2..].to_vec()), start + end))
+}
+
+fn crc16_xmodem(data: &[u8]) -> u16 {
+    data.iter().fold(0u16, |mut crc, b| {
+        crc ^= u16::from(*b) << 8;
+        for _ in 0..8 {
+            crc = if crc & 0x8000 != 0 {
+                (crc << 1) ^ 0x1021
+            } else {
+                crc << 1
+            };
+        }
+        crc
+    })
+}
+
+/// A 4-way request. At least one parameter byte; a length of 0 means 256.
+pub fn four_way(cmd: u8, address: u16, params: &[u8]) -> Vec<u8> {
+    let params = if params.is_empty() { &[0][..] } else { params };
+    let mut frame = vec![
+        FOUR_WAY_REQUEST,
+        cmd,
+        (address >> 8) as u8,
+        address as u8,
+        params.len() as u8,
+    ];
+    frame.extend_from_slice(params);
+    frame.extend_from_slice(&crc16_xmodem(&frame).to_be_bytes());
+    frame
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Reply {
+    pub cmd: u8,
+    pub address: u16,
+    pub params: Vec<u8>,
+    pub ack: u8,
+}
+
+/// Finds a 4-way reply with a correct checksum, and returns it and the bytes used.
+pub fn four_way_reply(buf: &[u8]) -> Option<(Reply, usize)> {
+    let mut from = 0;
+    while let Some(i) = buf[from..].iter().position(|b| *b == FOUR_WAY_REPLY) {
+        let start = from + i;
+        let frame = &buf[start..];
+        let count = match *frame.get(4)? {
+            0 => 256,
+            n => n as usize,
+        };
+        let end = 8 + count;
+        // A stray start byte can claim more bytes than arrived; a later reply can still be complete.
+        if let Some(frame) = frame.get(..end)
+            && crc16_xmodem(&frame[..end - 2]) == u16::from_be_bytes([frame[end - 2], frame[end - 1]])
+        {
+            let reply = Reply {
+                cmd: frame[1],
+                address: u16::from_be_bytes([frame[2], frame[3]]),
+                params: frame[5..5 + count].to_vec(),
+                ack: frame[5 + count],
+            };
+            return Some((reply, start + end));
+        }
+        from = start + 1;
+    }
+    None
+}
+
+/// The address of the AM32 settings for a bootloader signature, or None for an unknown chip.
+pub fn settings_address(signature: u16) -> Option<u16> {
+    match signature {
+        // The two signatures that the AM32 bootloaders report, as in esc-configurator: 32 KB and 64 KB of flash.
+        0x1f06 => Some(0x7c00),
+        0x3506 => Some(0xf800),
+        _ => None,
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct EscInfo {
+    pub index: u8,
+    pub signature: u16,
+    /// AM32 target, for example SEQURE_4IN1_F421.
+    pub file_name: Option<String>,
+    pub settings: Vec<u8>,
+}
+
+/// The ESC page of the ground station: the ESCs of the last read and the session that runs.
+#[derive(Clone, Debug, Default)]
+pub struct State {
+    pub escs: Vec<Result<EscInfo, String>>,
+    /// The step of the running session.
+    pub running: Option<String>,
+    /// The result of the last session.
+    pub outcome: Option<Result<String, String>>,
+}
+
+struct Session {
+    port: RawPort,
+}
+
+impl Session {
+    /// Asks the flight controller for the 4-way interface and returns the number of ESCs.
+    fn open(port: RawPort, progress: &impl Fn(String)) -> Result<(Session, u8), String> {
+        let mut session = Session { port };
+        progress("Waiting for the flight controller to leave MAVLink".into());
+        session.port.clear();
+        // ArduPilot gives the port to the ESC protocols only after 4 s without MAVLink from the ground station.
+        let mut answer = None;
+        for _ in 0..PASSTHROUGH_TRIES {
+            session
+                .port
+                .write(&msp_request(MSP_SET_PASSTHROUGH, &[]))
+                .map_err(|e| e.to_string())?;
+            // ArduPilot sends the answer when the next request arrives.
+            answer = session.port.read(Duration::from_millis(250), msp_reply);
+            if answer.is_some() {
+                break;
+            }
+        }
+        let (cmd, data) = answer
+            .ok_or("The flight controller did not answer. Set SERVO_BLH_AUTO to 1, reboot, and disarm the vehicle.")?;
+        progress("Starting the pass-through".into());
+        match (cmd, data.first()) {
+            (MSP_SET_PASSTHROUGH, Some(n)) if *n > 0 => Ok((session, *n)),
+            _ => Err("The flight controller refused the pass-through. Disarm the vehicle.".into()),
+        }
+    }
+
+    fn request(&mut self, cmd: u8, address: u16, params: &[u8]) -> Result<Reply, String> {
+        let frame = four_way(cmd, address, params);
+        let mut last = "no answer".to_string();
+        for _ in 0..RETRIES {
+            self.port.clear();
+            self.port.write(&frame).map_err(|e| e.to_string())?;
+            let until = std::time::Instant::now() + REPLY_TIMEOUT;
+            last = "no answer".into();
+            while std::time::Instant::now() < until {
+                // ArduPilot sends an answer only when the next frame arrives, so ask with a harmless frame.
+                let Some(r) = self.port.read(NUDGE, four_way_reply) else {
+                    self.port
+                        .write(&four_way(CMD_INTERFACE_TEST_ALIVE, 0, &[0]))
+                        .map_err(|e| e.to_string())?;
+                    continue;
+                };
+                // Answers to the keep-alive frames and late answers to earlier requests do not count.
+                if r.cmd != cmd || r.address != address {
+                    continue;
+                }
+                if r.ack == ACK_OK {
+                    return Ok(r);
+                }
+                last = format!("refused (code {})", r.ack);
+                break;
+            }
+        }
+        Err(last)
+    }
+
+    fn read(&mut self, address: u16, len: usize) -> Result<Vec<u8>, String> {
+        let r = self.request(CMD_DEVICE_READ, address, &[len as u8])?;
+        if r.params.len() != len {
+            return Err(format!("read {} of {len} bytes", r.params.len()));
+        }
+        Ok(r.params)
+    }
+
+    /// Connects to the bootloader of an ESC. Returns the chip signature and the settings address.
+    fn init(&mut self, index: u8) -> Result<(u16, u16), String> {
+        let init = self.request(CMD_DEVICE_INIT_FLASH, 0, &[index])?;
+        let [lo, hi, _, mode, ..] = init.params[..] else {
+            return Err("short answer from the bootloader".into());
+        };
+        let signature = u16::from_le_bytes([lo, hi]);
+        if mode != MODE_ARM_BLB {
+            return Err("not an ARM bootloader, so not AM32".into());
+        }
+        let address = settings_address(signature).ok_or(format!("unknown chip (signature {signature:#06x})"))?;
+        Ok((signature, address))
+    }
+
+    fn read_esc(&mut self, index: u8) -> Result<EscInfo, String> {
+        let (signature, address) = self.init(index)?;
+        let name = self.read(address - FILE_NAME_OFFSET, 16)?;
+        let file_name = String::from_utf8(name.into_iter().take_while(|b| *b != 0).collect())
+            .ok()
+            .filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'));
+        Ok(EscInfo {
+            index,
+            signature,
+            file_name,
+            settings: self.read(address, SETTINGS_SIZE)?,
+        })
+    }
+
+    /// Writes the settings block of a job and returns the block that the ESC then holds. This is the only write.
+    fn write_esc(&mut self, job: &Job) -> Result<Vec<u8>, String> {
+        let (signature, address) = self.init(job.index)?;
+        if signature != job.signature {
+            return Err("a different chip answered. Read the ESCs again.".into());
+        }
+        if self.read(address, SETTINGS_SIZE)? != job.read {
+            return Err("the settings changed after the read. Read the ESCs again.".into());
+        }
+        self.request(CMD_DEVICE_WRITE, address, &job.new)?;
+        let back = self.read(address, SETTINGS_SIZE)?;
+        if !same_block(&back, &job.new) {
+            return Err("the read-back is different from the written settings. Restore the backup.".into());
+        }
+        Ok(back)
+    }
+}
+
+/// True when the ESC holds `written`. The bootloader replaces the bootloader version byte.
+fn same_block(back: &[u8], written: &[u8]) -> bool {
+    back.len() == written.len()
+        && back
+            .iter()
+            .zip(written)
+            .enumerate()
+            .all(|(i, (a, b))| a == b || i == BOOTLOADER_VERSION_BYTE)
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        // Gives the port back to MAVLink. ArduPilot answers, but the answer is not needed.
+        let _ = self.port.write(&four_way(CMD_INTERFACE_EXIT, 0, &[0]));
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Reads the settings of all ESCs. `progress` gets a text for each step.
+pub fn read_all(port: RawPort, progress: impl Fn(String)) -> Result<Vec<Result<EscInfo, String>>, String> {
+    let (mut session, count) = Session::open(port, &progress)?;
+    Ok((0..count)
+        .map(|i| {
+            progress(format!("Reading ESC {} of {count}", i + 1));
+            session.read_esc(i)
+        })
+        .collect())
+}
+
+/// The index of an ESC, and the block it holds after the write or the reason the write failed.
+pub type Written = (u8, Result<Vec<u8>, String>);
+
+/// Writes the jobs one ESC at a time, and stops at the first failure. Returns the result of each ESC it tried,
+/// with the block that the ESC then holds.
+pub fn write_all(port: RawPort, jobs: &[Job], progress: impl Fn(String)) -> Result<Vec<Written>, String> {
+    let (mut session, count) = Session::open(port, &progress)?;
+    let mut results = Vec::new();
+    for job in jobs {
+        if job.index >= count {
+            results.push((job.index, Err("the flight controller does not have this ESC".into())));
+            break;
+        }
+        progress(format!("Writing ESC {}", job.index + 1));
+        let result = session.write_esc(job);
+        let failed = result.is_err();
+        results.push((job.index, result));
+        if failed {
+            break;
+        }
+    }
+    Ok(results)
+}
+
+/// A setting of the AM32 settings block, decoded for display.
+pub struct Setting {
+    pub label: &'static str,
+    pub value: String,
+}
+
+fn on_off(v: u8) -> String {
+    (if v == 0 { "Off" } else { "On" }).into()
+}
+
+/// The settings of an AM32 settings block that the firmware reads, with their units.
+pub fn am32_settings(b: &[u8]) -> Vec<Setting> {
+    let Some(b) = b.get(..48) else {
+        return Vec::new();
+    };
+    let version = b[1];
+    let mut rows = vec![
+        ("Firmware", format!("{}.{:02}", b[3], b[4])),
+        ("Settings version", version.to_string()),
+        ("Bootloader version", b[2].to_string()),
+        ("Direction reversed", on_off(b[17])),
+        ("Bidirectional (3D)", on_off(b[18])),
+        ("Sinusoidal startup", on_off(b[19])),
+        ("Complementary PWM", on_off(b[20])),
+        (
+            "Variable PWM frequency",
+            match b[21] {
+                0 => "Off".into(),
+                1 => "On".into(),
+                2 => "By RPM".into(),
+                v => v.to_string(),
+            },
+        ),
+        ("Stuck rotor protection", on_off(b[22])),
+        (
+            "Timing advance",
+            match b[23] {
+                v @ 0..=3 => format!("{:.1}°", f32::from(v) * 7.5),
+                v @ 10..=42 => format!("{:.1}°", f32::from(v - 10) * 30.0 / 32.0),
+                v => format!("{v} (not valid)"),
+            },
+        ),
+        ("Auto timing advance", on_off(b[47])),
+        ("PWM frequency", format!("{} kHz", b[24])),
+        ("Startup power", b[25].to_string()),
+        ("Motor KV", (u32::from(b[26]) * 40 + 20).to_string()),
+        ("Motor poles", b[27].to_string()),
+        ("Brake on stop", on_off(b[28])),
+        ("Stall protection", on_off(b[29])),
+    ];
+    if version >= 1 {
+        rows.extend([
+            ("Beep volume", b[30].to_string()),
+            ("Interval telemetry", on_off(b[31])),
+            ("Servo low", format!("{} µs", u32::from(b[32]) * 2 + 750)),
+            ("Servo high", format!("{} µs", u32::from(b[33]) * 2 + 1750)),
+            ("Servo neutral", format!("{} µs", u32::from(b[34]) + 1374)),
+            ("Servo dead band", b[35].to_string()),
+            ("Low voltage cutoff", on_off(b[36])),
+            (
+                "Cutoff voltage",
+                format!("{:.2} V per cell", (f32::from(b[37]) + 250.0) / 100.0),
+            ),
+            ("RC car reversing", on_off(b[38])),
+        ]);
+    }
+    if version >= 2 {
+        rows.extend([
+            ("Hall sensors", on_off(b[39])),
+            ("Sine mode range", format!("{} %", b[40])),
+            ("Brake strength", b[41].to_string()),
+            ("Running brake level", b[42].to_string()),
+            (
+                "Temperature limit",
+                match b[43] {
+                    v @ 70..=140 => format!("{v} °C"),
+                    _ => "Off".into(),
+                },
+            ),
+            (
+                "Current limit",
+                match b[44] {
+                    v @ 1..=100 => format!("{} A", u32::from(v) * 2),
+                    _ => "Off".into(),
+                },
+            ),
+            ("Sine mode power", b[45].to_string()),
+            (
+                "Input",
+                match b[46] {
+                    0 => "Auto".into(),
+                    1 => "DShot".into(),
+                    2 => "Servo".into(),
+                    3 => "Serial".into(),
+                    4 => "EDT arm".into(),
+                    v => v.to_string(),
+                },
+            ),
+        ]);
+    }
+    // Settings version 3 uses the bytes of the old name string.
+    if version >= 3 {
+        rows.extend([
+            ("Maximum ramp", format!("{:.1} % per ms", f32::from(b[5]) / 10.0)),
+            ("Minimum duty cycle", format!("{:.1} %", f32::from(b[6]) / 2.0)),
+            ("Stick calibration disabled", on_off(b[7])),
+            ("Absolute voltage cutoff", format!("{:.1} V", f32::from(b[8]) / 2.0)),
+            ("Active brake power", format!("{} %", b[12])),
+        ]);
+    }
+    rows.into_iter()
+        .map(|(label, value)| Setting { label, value })
+        .collect()
+}
+
+/// True when the startup tune has notes.
+pub fn has_tune(settings: &[u8]) -> bool {
+    settings.get(TUNE).is_some_and(|t| t.iter().any(|b| *b != 0))
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum Kind {
+    /// 0 or 1.
+    Switch,
+    /// The value is the index of the option.
+    Choice(&'static [&'static str]),
+    /// Shown as raw * scale + add.
+    Number {
+        min: u8,
+        max: u8,
+        step: u8,
+        scale: f32,
+        add: f32,
+        decimals: usize,
+        unit: &'static str,
+        /// The value at which the firmware turns the function off.
+        off: Option<u8>,
+    },
+}
+
+/// A setting that Oxide changes, with the raw values that the AM32 configurator writes.
+#[derive(Clone, Copy, Debug)]
+pub struct Field {
+    pub offset: usize,
+    pub label: &'static str,
+    pub kind: Kind,
+    min_layout: u8,
+    /// Major * 100 + minor.
+    min_firmware: u16,
+}
+
+const fn field(offset: usize, label: &'static str, kind: Kind) -> Field {
+    Field {
+        offset,
+        label,
+        kind,
+        min_layout: 0,
+        min_firmware: 0,
+    }
+}
+
+const fn switch(offset: usize, label: &'static str) -> Field {
+    field(offset, label, Kind::Switch)
+}
+
+const fn choice(offset: usize, label: &'static str, options: &'static [&'static str]) -> Field {
+    field(offset, label, Kind::Choice(options))
+}
+
+const fn num(offset: usize, label: &'static str, min: u8, max: u8, unit: &'static str) -> Field {
+    let kind = Kind::Number {
+        min,
+        max,
+        step: 1,
+        scale: 1.0,
+        add: 0.0,
+        decimals: 0,
+        unit,
+        off: None,
+    };
+    field(offset, label, kind)
+}
+
+impl Field {
+    const fn scaled(mut self, by: f32, plus: f32, places: usize) -> Self {
+        if let Kind::Number {
+            scale, add, decimals, ..
+        } = &mut self.kind
+        {
+            (*scale, *add, *decimals) = (by, plus, places);
+        }
+        self
+    }
+
+    const fn step(mut self, n: u8) -> Self {
+        if let Kind::Number { step, .. } = &mut self.kind {
+            *step = n;
+        }
+        self
+    }
+
+    const fn off_at(mut self, v: u8) -> Self {
+        if let Kind::Number { off, .. } = &mut self.kind {
+            *off = Some(v);
+        }
+        self
+    }
+
+    const fn since(mut self, layout: u8, firmware: u16) -> Self {
+        (self.min_layout, self.min_firmware) = (layout, firmware);
+        self
+    }
+
+    fn applies(&self, settings: &[u8]) -> bool {
+        settings[1] >= self.min_layout && firmware(settings) >= self.min_firmware
+    }
+
+    pub fn valid(&self, v: u8) -> bool {
+        match self.kind {
+            Kind::Switch => v <= 1,
+            Kind::Choice(options) => usize::from(v) < options.len(),
+            Kind::Number { min, max, step, .. } => (min..=max).contains(&v) && (v - min).is_multiple_of(step),
+        }
+    }
+
+    pub fn text(&self, v: u8) -> String {
+        match self.kind {
+            Kind::Switch => on_off(v),
+            Kind::Choice(options) => options.get(usize::from(v)).map_or(v.to_string(), |o| o.to_string()),
+            Kind::Number { off: Some(o), .. } if v == o => "Off".into(),
+            Kind::Number {
+                scale,
+                add,
+                decimals,
+                unit,
+                ..
+            } => {
+                let value = format!("{:.decimals$}", f32::from(v) * scale + add);
+                match unit {
+                    "" => value,
+                    "°" => format!("{value}°"),
+                    u => format!("{value} {u}"),
+                }
+            }
+        }
+    }
+}
+
+/// The settings of each ESC on its own.
+pub const PER_ESC: [Field; 2] = [switch(0x11, "Reversed"), switch(0x12, "3D mode")];
+
+/// The settings in the groups of the AM32 configurator. An edit applies to all selected ESCs.
+pub const GROUPS: &[(&str, &[Field])] = &[
+    (
+        "Essentials",
+        &[
+            choice(0x2e, "Protocol", &["Auto", "DShot", "Servo", "Serial", "EDT arm"]),
+            switch(0x07, "Disable stick calibration"),
+        ],
+    ),
+    (
+        "Motor",
+        &[
+            switch(0x16, "Stuck rotor protection"),
+            switch(0x1d, "Stall protection"),
+            switch(0x27, "Hall sensors"),
+            switch(0x1f, "30 ms interval telemetry"),
+            switch(0x14, "Complementary PWM"),
+            choice(0x15, "PWM type", &["Fixed", "Variable", "By RPM"]),
+            switch(0x2f, "Auto timing advance"),
+            num(0x17, "Timing advance", 10, 42, "°").scaled(0.9375, -9.375, 1),
+            num(0x19, "Startup power", 50, 150, "%"),
+            num(0x1a, "Motor KV", 0, 255, "").scaled(40.0, 20.0, 0),
+            num(0x1b, "Motor poles", 2, 36, "").step(2),
+            num(0x1e, "Beep volume", 0, 11, ""),
+            num(0x18, "PWM frequency", 8, 144, "kHz"),
+            choice(
+                0x0e,
+                "Demag compensation",
+                &["Off", "Coast only", "1/32 power cut", "1/16 power cut", "1/8 power cut"],
+            )
+            .since(4, 222),
+        ],
+    ),
+    (
+        "Extended",
+        &[
+            num(0x05, "Ramp rate", 1, 250, "% duty cycle per ms").scaled(0.1, 0.0, 1),
+            num(0x06, "Minimum duty cycle", 0, 50, "%").scaled(0.5, 0.0, 1),
+        ],
+    ),
+    (
+        "Limits",
+        &[
+            choice(0x24, "Low voltage cutoff", &["Off", "Cell based", "Absolute"]),
+            num(0x25, "Cutoff voltage per cell", 0, 100, "V").scaled(0.01, 2.5, 2),
+            num(0x08, "Absolute cutoff voltage", 2, 200, "V").scaled(0.5, 0.0, 1),
+            num(0x2b, "Temperature limit", 70, 141, "°C").off_at(141),
+            num(0x2c, "Current limit", 1, 101, "A").scaled(2.0, 0.0, 0).off_at(101),
+        ],
+    ),
+    (
+        "Current control",
+        &[
+            num(0x09, "Current P", 0, 255, "").scaled(2.0, 0.0, 0),
+            num(0x0a, "Current I", 0, 255, ""),
+            num(0x0b, "Current D", 0, 255, "").scaled(2.0, 0.0, 0),
+        ],
+    ),
+    (
+        "Sinusoidal startup",
+        &[
+            switch(0x13, "Sinusoidal startup"),
+            num(0x28, "Sine mode range", 5, 25, "%"),
+            num(0x2d, "Sine mode power", 1, 10, ""),
+        ],
+    ),
+    (
+        "Brake",
+        &[
+            choice(0x1c, "Brake on stop", &["Off", "Brake on stop", "Active brake"]),
+            switch(0x26, "Car type reverse braking"),
+            choice(
+                0x0d,
+                "Brake on zero throttle",
+                &[
+                    "Default",
+                    "Coast",
+                    "Brake",
+                    "Brake on stop after 1 s",
+                    "Brake on stop after 2 s",
+                    "Brake on stop after 3 s",
+                    "Brake on stop after 4 s",
+                    "Brake on stop after 5 s",
+                    "Brake on stop after 6 s",
+                    "Brake on stop after 7 s",
+                ],
+            )
+            .since(4, 0),
+            num(0x29, "Brake strength", 1, 10, ""),
+            num(0x2a, "Running brake level", 1, 10, ""),
+            num(0x0c, "Active brake power", 0, 10, "%")
+                .scaled(0.5, 0.0, 1)
+                .off_at(0),
+        ],
+    ),
+    (
+        "Servo",
+        &[
+            num(0x20, "Low threshold", 0, 255, "µs").scaled(2.0, 750.0, 0),
+            num(0x21, "High threshold", 0, 255, "µs").scaled(2.0, 1750.0, 0),
+            num(0x22, "Neutral", 0, 255, "µs").scaled(1.0, 1374.0, 0),
+            num(0x23, "Dead band", 0, 100, ""),
+        ],
+    ),
+];
+
+fn firmware(settings: &[u8]) -> u16 {
+    u16::from(settings[3]) * 100 + u16::from(settings[4])
+}
+
+/// The settings that Oxide can change on this ESC.
+pub fn fields(settings: &[u8]) -> impl Iterator<Item = &'static Field> + '_ {
+    GROUPS
+        .iter()
+        .flat_map(|(_, f)| f.iter())
+        .chain(&PER_ESC)
+        .filter(|f| f.applies(settings))
+}
+
+/// Ok when Oxide can change the settings of this block.
+pub fn editable(settings: &[u8]) -> Result<(), String> {
+    let [boot, layout, _, main, sub, ..] = *settings else {
+        return Err("The settings block is short.".into());
+    };
+    if settings.len() != SETTINGS_SIZE {
+        return Err("The settings block is short.".into());
+    }
+    if boot != 1 {
+        return Err("The last firmware flash is not complete. Flash the AM32 firmware again.".into());
+    }
+    if main <= 1 {
+        return Err("The ESC has new, empty settings. Power the ESC off and on, then read again.".into());
+    }
+    if !(3..=4).contains(&layout) || u16::from(main) * 100 + u16::from(sub) < 219 {
+        return Err("Oxide changes only AM32 2.19 or later, with settings version 3 or 4.".into());
+    }
+    Ok(())
+}
+
+/// A settings write to one ESC. Only `edit` and `restore` make one, after their checks.
+#[derive(Clone, Debug)]
+pub struct Job {
+    index: u8,
+    signature: u16,
+    name: Option<String>,
+    /// The block that the ESC held at the read. The ESC must still hold it before the write.
+    read: Vec<u8>,
+    new: Vec<u8>,
+}
+
+impl Job {
+    /// A write of `new` that changes only settings that Oxide knows, each to a value that the firmware accepts.
+    pub fn edit(esc: &EscInfo, new: Vec<u8>) -> Result<Job, String> {
+        editable(&esc.settings)?;
+        if new.len() != SETTINGS_SIZE {
+            return Err("The settings block is short.".into());
+        }
+        for (i, (_, v)) in esc.settings.iter().zip(&new).enumerate().filter(|(_, (a, b))| a != b) {
+            let f = fields(&esc.settings)
+                .find(|f| f.offset == i)
+                .ok_or(format!("Byte {i} is not a setting that Oxide changes."))?;
+            if !f.valid(*v) {
+                return Err(format!("{}: the value {v} is not valid.", f.label));
+            }
+        }
+        Ok(Job::new(esc, new))
+    }
+
+    /// A write of a backup file of this ESC. The firmware version and the settings version must agree.
+    pub fn restore(esc: &EscInfo, file: Vec<u8>) -> Result<Job, String> {
+        if file.len() != SETTINGS_SIZE || esc.settings.len() != SETTINGS_SIZE {
+            return Err(format!(
+                "The file is not an AM32 settings backup of {SETTINGS_SIZE} bytes."
+            ));
+        }
+        if (0..5).any(|i| i != BOOTLOADER_VERSION_BYTE && file[i] != esc.settings[i]) {
+            return Err(
+                "The backup is from a different AM32 version or a failed flash. Oxide restores only to the \
+                        same AM32 version."
+                    .into(),
+            );
+        }
+        Ok(Job::new(esc, file))
+    }
+
+    fn new(esc: &EscInfo, new: Vec<u8>) -> Job {
+        Job {
+            index: esc.index,
+            signature: esc.signature,
+            name: esc.file_name.clone(),
+            read: esc.settings.clone(),
+            new,
+        }
+    }
+
+    pub fn changes(&self) -> bool {
+        self.new != self.read
+    }
+}
+
+pub fn backup_dir() -> Option<PathBuf> {
+    let base = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("APPDATA").map(PathBuf::from))
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))?;
+    Some(base.join("oxide-gcs").join("esc-backups"))
+}
+
+/// Saves the block that each job replaces, and returns the folder.
+pub fn save_backups(jobs: &[Job]) -> Result<PathBuf, String> {
+    let dir = backup_dir().ok_or("Oxide found no folder for the backup.")?;
+    std::fs::create_dir_all(&dir).map_err(|e| format!("Cannot make {}: {e}", dir.display()))?;
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    for job in jobs {
+        let name = format!(
+            "esc{}_{}_{secs}.bin",
+            job.index + 1,
+            job.name.as_deref().unwrap_or("AM32")
+        );
+        let path = dir.join(name);
+        std::fs::write(&path, &job.read).map_err(|e| format!("Cannot save {}: {e}", path.display()))?;
+    }
+    Ok(dir)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn msp_passthrough_frame_and_reply() {
+        assert_eq!(msp_request(245, &[]), vec![b'$', b'M', b'<', 0, 245, 245]);
+        // Noise before the reply, then 4 motors.
+        let reply = [0xfd, 1, b'$', b'M', b'>', 1, 245, 4, 1 ^ 245 ^ 4];
+        assert_eq!(msp_reply(&reply), Some(((245, vec![4]), reply.len())));
+        assert_eq!(msp_reply(&reply[..6]), None);
+    }
+
+    #[test]
+    fn four_way_frames_have_an_xmodem_checksum() {
+        assert_eq!(crc16_xmodem(b"123456789"), 0x31c3);
+        let frame = four_way(CMD_DEVICE_READ, 0x7c00, &[176]);
+        assert_eq!(&frame[..6], &[0x2f, 0x3a, 0x7c, 0x00, 1, 176]);
+
+        let mut reply = vec![0x2e, 0x3a, 0x7c, 0x00, 2, 0xaa, 0xbb, ACK_OK];
+        reply.extend_from_slice(&crc16_xmodem(&reply).to_be_bytes());
+        let mut buf = vec![0x2e, 0x00]; // A false start.
+        buf.extend_from_slice(&reply);
+        let expected = Reply {
+            cmd: 0x3a,
+            address: 0x7c00,
+            params: vec![0xaa, 0xbb],
+            ack: ACK_OK,
+        };
+        assert_eq!(four_way_reply(&buf), Some((expected, buf.len())));
+        *buf.last_mut().unwrap() ^= 1;
+        assert_eq!(four_way_reply(&buf), None);
+    }
+
+    /// A flight controller with one AM32 ESC on an AT32F421, as ArduPilot answers on its USB port. The session
+    /// runs on the link; the result is the flash at the end, or None when the session did not exit.
+    #[cfg(unix)]
+    fn with_fake_fc<T>(
+        mut flash: Vec<u8>,
+        writes_fail: bool,
+        session: impl FnOnce(RawPort) -> T,
+    ) -> (T, Option<Vec<u8>>) {
+        use std::io::{Read, Write};
+
+        use serialport::SerialPort;
+
+        use crate::comms::{LinkHandle, LinkKind, LinkState};
+
+        let (mut fc, host) = serialport::TTYPort::pair().unwrap();
+        fc.set_timeout(Duration::from_millis(50)).unwrap();
+        let link = LinkHandle::spawn(
+            1,
+            LinkKind::Serial {
+                port: host.name().unwrap(),
+                baud: 115200,
+            },
+            false,
+            Box::new(|_, _| true),
+        );
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        while link.info.lock().unwrap().state != LinkState::Open {
+            assert!(std::time::Instant::now() < deadline, "link did not open");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        let fake = std::thread::spawn(move || {
+            let reply = |cmd: u8, address: u16, params: &[u8]| {
+                let mut frame = vec![
+                    FOUR_WAY_REPLY,
+                    cmd,
+                    (address >> 8) as u8,
+                    address as u8,
+                    params.len() as u8,
+                ];
+                frame.extend_from_slice(params);
+                frame.push(ACK_OK);
+                frame.extend_from_slice(&crc16_xmodem(&frame).to_be_bytes());
+                frame
+            };
+            let mut buf = Vec::new();
+            let mut held: Option<Vec<u8>> = None;
+            let until = std::time::Instant::now() + Duration::from_secs(30);
+            while std::time::Instant::now() < until {
+                let mut chunk = [0u8; 256];
+                if let Ok(n) = fc.read(&mut chunk) {
+                    buf.extend_from_slice(&chunk[..n]);
+                }
+                // Like ArduPilot on USB: an answer goes out only when the next frame arrives.
+                if buf.starts_with(b"$M<") && buf.len() >= 6 {
+                    buf.drain(..6);
+                    if let Some(h) = held.replace(vec![b'$', b'M', b'>', 1, 245, 1, 1 ^ 245 ^ 1]) {
+                        fc.write_all(&h).unwrap();
+                    }
+                }
+                let Some(start) = buf.iter().position(|b| *b == FOUR_WAY_REQUEST) else {
+                    continue;
+                };
+                let frame = &buf[start..];
+                let Some(&len) = frame.get(4) else { continue };
+                let len = if len == 0 { 256 } else { len as usize };
+                if frame.len() < 7 + len {
+                    continue;
+                }
+                let (cmd, address, params) = (frame[1], u16::from_be_bytes([frame[2], frame[3]]), &frame[5..5 + len]);
+                let at = address as usize;
+                let answer = match cmd {
+                    CMD_INTERFACE_TEST_ALIVE => reply(cmd, 0, &[0]),
+                    CMD_DEVICE_INIT_FLASH => reply(cmd, 0, &[0x06, 0x1f, 0x02, MODE_ARM_BLB]),
+                    CMD_DEVICE_READ => {
+                        let n = if params[0] == 0 { 256 } else { params[0] as usize };
+                        reply(cmd, address, &flash[at..at + n])
+                    }
+                    // The AM32 bootloader: it erases the page, programs the data and puts its version in byte 2.
+                    // ArduPilot acknowledges also a write that failed.
+                    CMD_DEVICE_WRITE => {
+                        assert_eq!(at % 1024, 0, "a write must start a page");
+                        if !writes_fail {
+                            flash[at..at + 1024].fill(0xff);
+                            flash[at..at + len].copy_from_slice(params);
+                            flash[at + BOOTLOADER_VERSION_BYTE] = 9;
+                        }
+                        reply(cmd, address, &[0])
+                    }
+                    CMD_INTERFACE_EXIT => {
+                        fc.write_all(&reply(cmd, 0, &[0])).unwrap();
+                        return Some(flash);
+                    }
+                    _ => panic!("unexpected command {cmd:#x}"),
+                };
+                buf.drain(..start + 7 + len);
+                if let Some(h) = held.replace(answer) {
+                    fc.write_all(&h).unwrap();
+                }
+            }
+            None
+        });
+
+        let port = link.raw().unwrap();
+        assert!(link.raw().is_none(), "one session at a time");
+        let result = session(port);
+        let flash = fake.join().unwrap();
+        assert!(link.raw().is_some(), "the link is free again");
+        (result, flash)
+    }
+
+    /// The flash of an ESC with AM32 2.20 and settings version 3.
+    fn esc_flash() -> (Vec<u8>, Vec<u8>) {
+        let mut flash = vec![0xffu8; 0x8000];
+        flash[0x7c00 - 32..0x7c00 - 32 + 16].copy_from_slice(b"SEQURE_4IN1_F421");
+        let mut settings: Vec<u8> = (0..SETTINGS_SIZE as u8).collect();
+        settings[..5].copy_from_slice(&[1, 3, 2, 2, 20]);
+        settings[0x17] = 26;
+        flash[0x7c00..0x7c00 + SETTINGS_SIZE].copy_from_slice(&settings);
+        (flash, settings)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reads_an_am32_esc_through_a_fake_flight_controller() {
+        let (flash, settings) = esc_flash();
+        let (escs, flash) = with_fake_fc(flash, false, |port| read_all(port, |_| {}).unwrap());
+        assert!(flash.is_some(), "the session must exit the pass-through");
+        let esc = escs[0].as_ref().unwrap();
+        assert_eq!(esc.signature, 0x1f06);
+        assert_eq!(esc.file_name.as_deref(), Some("SEQURE_4IN1_F421"));
+        assert_eq!(esc.settings, settings);
+    }
+
+    fn esc_info(settings: Vec<u8>) -> EscInfo {
+        EscInfo {
+            index: 0,
+            signature: 0x1f06,
+            file_name: Some("SEQURE_4IN1_F421".into()),
+            settings,
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn writes_only_the_settings_block_and_reads_it_back() {
+        let (flash, settings) = esc_flash();
+        let mut new = settings.clone();
+        new[0x17] = 42; // timing advance 30 degrees
+        new[0x11] = 1; // reversed
+        let job = Job::edit(&esc_info(settings.clone()), new.clone()).unwrap();
+        let (results, after) = with_fake_fc(flash.clone(), false, |port| write_all(port, &[job], |_| {}).unwrap());
+        let after = after.expect("the session must exit the pass-through");
+        let back = results[0].1.as_ref().unwrap();
+        assert_eq!(back[BOOTLOADER_VERSION_BYTE], 9);
+        assert!(same_block(back, &new));
+        assert_eq!(&after[0x7c00..0x7c00 + SETTINGS_SIZE], &back[..]);
+        // The firmware name before the block and all other flash stay.
+        assert_eq!(after[..0x7c00], flash[..0x7c00]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_lost_write_is_an_error() {
+        let (flash, settings) = esc_flash();
+        let mut new = settings.clone();
+        new[0x19] = 100;
+        let job = Job::edit(&esc_info(settings), new).unwrap();
+        let (results, after) = with_fake_fc(flash.clone(), true, |port| write_all(port, &[job], |_| {}).unwrap());
+        assert!(results[0].1.as_ref().unwrap_err().contains("read-back"));
+        assert_eq!(after.unwrap(), flash);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn no_write_when_the_esc_changed_after_the_read() {
+        let (mut flash, settings) = esc_flash();
+        flash[0x7c00 + 0x19] = 60;
+        let mut new = settings.clone();
+        new[0x19] = 100;
+        let job = Job::edit(&esc_info(settings), new).unwrap();
+        let (results, after) = with_fake_fc(flash.clone(), false, |port| write_all(port, &[job], |_| {}).unwrap());
+        assert!(results[0].1.as_ref().unwrap_err().contains("changed after the read"));
+        assert_eq!(after.unwrap(), flash);
+    }
+
+    #[test]
+    fn an_edit_changes_only_known_settings_in_range() {
+        let (_, settings) = esc_flash();
+        let esc = esc_info(settings.clone());
+        let edit = |offset: usize, v: u8| {
+            let mut new = settings.clone();
+            new[offset] = v;
+            Job::edit(&esc, new)
+        };
+        assert!(edit(0x1b, 14).is_ok(), "14 motor poles");
+        assert!(edit(0x1b, 13).is_err(), "odd motor poles");
+        assert!(edit(0x17, 43).is_err(), "timing advance above 42");
+        assert!(edit(0x2e, 5).is_err(), "DroneCAN input on a PWM ESC");
+        assert!(edit(0x03, 21).is_err(), "firmware version byte");
+        assert!(edit(0x30, 0).is_err(), "startup tune");
+        assert!(edit(0xb0, 0).is_err(), "CAN block");
+        assert!(edit(0x0d, 1).is_err(), "settings version 4 only");
+        assert!(Job::edit(&esc, settings[..176].to_vec()).is_err());
+
+        let mut old = settings.clone();
+        old[4] = 18; // AM32 2.18
+        assert!(Job::edit(&esc_info(old.clone()), old).is_err());
+        let mut fresh = settings.clone();
+        fresh[0] = 0; // flash not complete
+        assert!(editable(&fresh).is_err());
+    }
+
+    #[test]
+    fn a_restore_needs_the_same_firmware() {
+        let (_, settings) = esc_flash();
+        let esc = esc_info(settings.clone());
+        let mut file = settings.clone();
+        file[0xb0] = 7;
+        file[BOOTLOADER_VERSION_BYTE] = 1;
+        assert!(
+            Job::restore(&esc, file.clone()).is_ok(),
+            "all bytes, also the CAN block"
+        );
+        file[4] = 21;
+        assert!(Job::restore(&esc, file).is_err());
+        assert!(Job::restore(&esc, settings[..176].to_vec()).is_err());
+    }
+
+    #[test]
+    fn fields_show_their_units() {
+        let find = |label: &str| GROUPS.iter().flat_map(|(_, f)| *f).find(|f| f.label == label).unwrap();
+        assert_eq!(find("Timing advance").text(26), "15.0°");
+        assert_eq!(find("Motor KV").text(55), "2220");
+        assert_eq!(find("Cutoff voltage per cell").text(80), "3.30 V");
+        assert_eq!(find("Current limit").text(101), "Off");
+        assert_eq!(find("Current limit").text(20), "40 A");
+        assert_eq!(find("Low threshold").text(0), "750 µs");
+        assert_eq!(find("Ramp rate").text(250), "25.0 % duty cycle per ms");
+        let offsets: Vec<usize> = fields(&esc_flash().1).map(|f| f.offset).collect();
+        let mut unique = offsets.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(offsets.len(), unique.len(), "one field for each byte");
+        assert!(offsets.iter().all(|o| *o < 48 && *o > 4));
+    }
+
+    #[test]
+    fn am32_settings_have_units() {
+        let mut b = vec![0u8; SETTINGS_SIZE];
+        b[1] = 2; // settings version
+        b[3] = 2;
+        b[4] = 18;
+        b[23] = 26; // 16 * 30 / 32 = 15 degrees
+        b[26] = 55; // 2220 KV
+        b[37] = 80; // 3.30 V
+        b[44] = 101;
+        let rows = am32_settings(&b);
+        let value = |label: &str| rows.iter().find(|r| r.label == label).map(|r| r.value.clone());
+        assert_eq!(value("Firmware").as_deref(), Some("2.18"));
+        assert_eq!(value("Timing advance").as_deref(), Some("15.0°"));
+        assert_eq!(value("Motor KV").as_deref(), Some("2220"));
+        assert_eq!(value("Cutoff voltage").as_deref(), Some("3.30 V per cell"));
+        assert_eq!(value("Current limit").as_deref(), Some("Off"));
+        assert_eq!(value("Maximum ramp"), None, "version 2 has a name string there");
+        assert!(!has_tune(&b));
+    }
+}

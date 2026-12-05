@@ -28,6 +28,7 @@ mod rtp;
 mod sensors;
 mod speech;
 mod tiles;
+mod tune;
 mod ui;
 mod vehicle;
 mod video;

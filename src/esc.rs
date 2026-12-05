@@ -147,24 +147,31 @@ pub struct EscInfo {
     pub settings: Vec<u8>,
 }
 
-/// The ESC page of the ground station: the ESCs of the last read and the session that runs.
+/// The ESC page of the ground station: the ESCs of the last read and the session.
 #[derive(Clone, Debug, Default)]
 pub struct State {
     pub escs: Vec<Result<EscInfo, String>>,
-    /// The step of the running session.
+    /// The vehicle whose ESCs are connected. Its MAVLink pauses until the disconnect.
+    pub connected: Option<u8>,
+    /// The step that runs: the connect, a read or a write.
     pub running: Option<String>,
-    /// The result of the last session.
+    /// The result of the last step.
     pub outcome: Option<Result<String, String>>,
 }
 
-struct Session {
+/// The time between two keep-alive frames while the session is idle.
+pub const KEEP_ALIVE: Duration = Duration::from_secs(1);
+
+/// The 4-way interface of the flight controller. Dropping it gives the port back to MAVLink.
+pub struct Session {
     port: RawPort,
+    count: u8,
 }
 
 impl Session {
-    /// Asks the flight controller for the 4-way interface and returns the number of ESCs.
-    fn open(port: RawPort, progress: &impl Fn(String)) -> Result<(Session, u8), String> {
-        let mut session = Session { port };
+    /// Asks the flight controller for the 4-way interface.
+    pub fn open(port: RawPort, progress: &impl Fn(String)) -> Result<Session, String> {
+        let mut session = Session { port, count: 0 };
         progress("Waiting for the flight controller to leave MAVLink".into());
         session.port.clear();
         // ArduPilot gives the port to the ESC protocols only after 4 s without MAVLink from the ground station.
@@ -184,7 +191,10 @@ impl Session {
             .ok_or("The flight controller did not answer. Set SERVO_BLH_AUTO to 1, reboot, and disarm the vehicle.")?;
         progress("Starting the pass-through".into());
         match (cmd, data.first()) {
-            (MSP_SET_PASSTHROUGH, Some(n)) if *n > 0 => Ok((session, *n)),
+            (MSP_SET_PASSTHROUGH, Some(n)) if *n > 0 => {
+                session.count = *n;
+                Ok(session)
+            }
             _ => Err("The flight controller refused the pass-through. Disarm the vehicle.".into()),
         }
     }
@@ -291,39 +301,44 @@ impl Drop for Session {
     }
 }
 
-/// Reads the settings of all ESCs. `progress` gets a text for each step.
-pub fn read_all(port: RawPort, progress: impl Fn(String)) -> Result<Vec<Result<EscInfo, String>>, String> {
-    let (mut session, count) = Session::open(port, &progress)?;
-    Ok((0..count)
-        .map(|i| {
-            progress(format!("Reading ESC {} of {count}", i + 1));
-            session.read_esc(i)
-        })
-        .collect())
-}
-
 /// The index of an ESC, and the block it holds after the write or the reason the write failed.
 pub type Written = (u8, Result<Vec<u8>, String>);
 
-/// Writes the jobs one ESC at a time, and stops at the first failure. Returns the result of each ESC it tried,
-/// with the block that the ESC then holds.
-pub fn write_all(port: RawPort, jobs: &[Job], progress: impl Fn(String)) -> Result<Vec<Written>, String> {
-    let (mut session, count) = Session::open(port, &progress)?;
-    let mut results = Vec::new();
-    for job in jobs {
-        if job.index >= count {
-            results.push((job.index, Err("the flight controller does not have this ESC".into())));
-            break;
-        }
-        progress(format!("Writing ESC {}", job.index + 1));
-        let result = session.write_esc(job);
-        let failed = result.is_err();
-        results.push((job.index, result));
-        if failed {
-            break;
-        }
+impl Session {
+    /// Reads the settings of all ESCs. `progress` gets a text for each step.
+    pub fn read_all(&mut self, progress: impl Fn(String)) -> Vec<Result<EscInfo, String>> {
+        (0..self.count)
+            .map(|i| {
+                progress(format!("Reading ESC {} of {}", i + 1, self.count));
+                self.read_esc(i)
+            })
+            .collect()
     }
-    Ok(results)
+
+    /// Writes the jobs one ESC at a time, and stops at the first failure. Returns the result of each ESC it
+    /// tried, with the block that the ESC then holds.
+    pub fn write_all(&mut self, jobs: &[Job], progress: impl Fn(String)) -> Vec<Written> {
+        let mut results = Vec::new();
+        for job in jobs {
+            if job.index >= self.count {
+                results.push((job.index, Err("the flight controller does not have this ESC".into())));
+                break;
+            }
+            progress(format!("Writing ESC {}", job.index + 1));
+            let result = self.write_esc(job);
+            let failed = result.is_err();
+            results.push((job.index, result));
+            if failed {
+                break;
+            }
+        }
+        results
+    }
+
+    /// Keeps the 4-way interface open. Fails when the flight controller no longer answers.
+    pub fn keep_alive(&mut self) -> Result<(), String> {
+        self.request(CMD_INTERFACE_TEST_ALIVE, 0, &[0]).map(|_| ())
+    }
 }
 
 /// A setting of the AM32 settings block, decoded for display.
@@ -442,8 +457,22 @@ pub fn am32_settings(b: &[u8]) -> Vec<Setting> {
 }
 
 /// True when the startup tune has notes.
+/// True when the firmware plays the tune of the settings, not its default beeps.
 pub fn has_tune(settings: &[u8]) -> bool {
-    settings.get(TUNE).is_some_and(|t| t.iter().any(|b| *b != 0))
+    settings.get(TUNE.start).is_some_and(|b| *b != 0xff)
+}
+
+pub fn tune(settings: &[u8]) -> &[u8] {
+    settings.get(TUNE).unwrap_or_default()
+}
+
+/// `settings` with the startup tune `bytes`.
+pub fn with_tune(settings: &[u8], bytes: &[u8; crate::tune::LEN]) -> Vec<u8> {
+    let mut new = settings.to_vec();
+    if let Some(t) = new.get_mut(TUNE) {
+        t.copy_from_slice(bytes);
+    }
+    new
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -751,13 +780,15 @@ pub struct Job {
 }
 
 impl Job {
-    /// A write of `new` that changes only settings that Oxide knows, each to a value that the firmware accepts.
+    /// A write of `new` that changes only settings that Oxide knows, each to a value that the firmware accepts, and
+    /// the startup tune. The firmware reads any tune bytes safely.
     pub fn edit(esc: &EscInfo, new: Vec<u8>) -> Result<Job, String> {
         editable(&esc.settings)?;
         if new.len() != SETTINGS_SIZE {
             return Err("The settings block is short.".into());
         }
-        for (i, (_, v)) in esc.settings.iter().zip(&new).enumerate().filter(|(_, (a, b))| a != b) {
+        let changed = esc.settings.iter().zip(&new).enumerate().filter(|(_, (a, b))| a != b);
+        for (i, (_, v)) in changed.filter(|(i, _)| !TUNE.contains(i)) {
             let f = fields(&esc.settings)
                 .find(|f| f.offset == i)
                 .ok_or(format!("Byte {i} is not a setting that Oxide changes."))?;
@@ -768,8 +799,17 @@ impl Job {
         Ok(Job::new(esc, new))
     }
 
-    /// A write of a backup file of this ESC. The firmware version and the settings version must agree.
+    /// A write of a backup file of this ESC, or of its block in a configuration file of all ESCs. The firmware
+    /// version and the settings version must agree.
     pub fn restore(esc: &EscInfo, file: Vec<u8>) -> Result<Job, String> {
+        let file = match file.len() > SETTINGS_SIZE && file.len().is_multiple_of(SETTINGS_SIZE) {
+            true => file
+                .chunks(SETTINGS_SIZE)
+                .nth(esc.index as usize)
+                .ok_or(format!("The configuration file has no ESC {}.", esc.index + 1))?
+                .to_vec(),
+            false => file,
+        };
         if file.len() != SETTINGS_SIZE || esc.settings.len() != SETTINGS_SIZE {
             return Err(format!(
                 "The file is not an AM32 settings backup of {SETTINGS_SIZE} bytes."
@@ -800,6 +840,36 @@ impl Job {
     }
 }
 
+/// The blocks of all ESCs in ESC order: the configuration file. Fails when an ESC was not read.
+pub fn configuration(escs: &[Result<EscInfo, String>]) -> Result<Vec<u8>, String> {
+    let mut file = Vec::with_capacity(escs.len() * SETTINGS_SIZE);
+    for (i, esc) in escs.iter().enumerate() {
+        match esc {
+            Ok(e) if e.settings.len() == SETTINGS_SIZE => file.extend_from_slice(&e.settings),
+            _ => {
+                return Err(format!(
+                    "Oxide did not read ESC {}. Read the ESC settings again.",
+                    i + 1
+                ));
+            }
+        }
+    }
+    Ok(file)
+}
+
+/// The writes that restore a configuration file to all ESCs.
+pub fn restore_all(escs: &[Result<EscInfo, String>], file: &[u8]) -> Result<Vec<Job>, String> {
+    if file.len() != escs.len() * SETTINGS_SIZE {
+        return Err(format!("The file is not a configuration of {} ESCs.", escs.len()));
+    }
+    escs.iter()
+        .map(|esc| {
+            let esc = esc.as_ref().map_err(|_| "Read the ESC settings again.".to_string())?;
+            Job::restore(esc, file.to_vec()).map_err(|e| format!("ESC {}: {e}", esc.index + 1))
+        })
+        .collect()
+}
+
 pub fn backup_dir() -> Option<PathBuf> {
     let base = std::env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
@@ -821,10 +891,30 @@ pub fn save_backups(jobs: &[Job]) -> Result<PathBuf, String> {
             job.index + 1,
             job.name.as_deref().unwrap_or("AM32")
         );
-        let path = dir.join(name);
-        std::fs::write(&path, &job.read).map_err(|e| format!("Cannot save {}: {e}", path.display()))?;
+        save_new(&dir.join(name), &job.read)?;
     }
     Ok(dir)
+}
+
+/// Writes a file that does not replace one: a second backup in the same second gets a number.
+fn save_new(path: &std::path::Path, data: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    for n in 1..100 {
+        let try_path = match n {
+            1 => path.to_path_buf(),
+            n => path.with_extension(format!("{n}.bin")),
+        };
+        match std::fs::File::create_new(&try_path) {
+            Ok(mut f) => {
+                return f
+                    .write_all(data)
+                    .map_err(|e| format!("Cannot save {}: {e}", try_path.display()));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("Cannot save {}: {e}", try_path.display())),
+        }
+    }
+    Err(format!("Cannot save {}: too many backups", path.display()))
 }
 
 #[cfg(test)]
@@ -987,7 +1077,12 @@ mod tests {
     #[test]
     fn reads_an_am32_esc_through_a_fake_flight_controller() {
         let (flash, settings) = esc_flash();
-        let (escs, flash) = with_fake_fc(flash, false, |port| read_all(port, |_| {}).unwrap());
+        let (escs, flash) = with_fake_fc(flash, false, |port| {
+            Session::open(port, &|_| {})
+                .map(|mut s| s.keep_alive().map(|_| s.read_all(|_| {})))
+                .unwrap()
+                .unwrap()
+        });
         assert!(flash.is_some(), "the session must exit the pass-through");
         let esc = escs[0].as_ref().unwrap();
         assert_eq!(esc.signature, 0x1f06);
@@ -1012,7 +1107,11 @@ mod tests {
         new[0x17] = 42; // timing advance 30 degrees
         new[0x11] = 1; // reversed
         let job = Job::edit(&esc_info(settings.clone()), new.clone()).unwrap();
-        let (results, after) = with_fake_fc(flash.clone(), false, |port| write_all(port, &[job], |_| {}).unwrap());
+        let (results, after) = with_fake_fc(flash.clone(), false, |port| {
+            Session::open(port, &|_| {})
+                .map(|mut s| s.write_all(&[job], |_| {}))
+                .unwrap()
+        });
         let after = after.expect("the session must exit the pass-through");
         let back = results[0].1.as_ref().unwrap();
         assert_eq!(back[BOOTLOADER_VERSION_BYTE], 9);
@@ -1029,7 +1128,11 @@ mod tests {
         let mut new = settings.clone();
         new[0x19] = 100;
         let job = Job::edit(&esc_info(settings), new).unwrap();
-        let (results, after) = with_fake_fc(flash.clone(), true, |port| write_all(port, &[job], |_| {}).unwrap());
+        let (results, after) = with_fake_fc(flash.clone(), true, |port| {
+            Session::open(port, &|_| {})
+                .map(|mut s| s.write_all(&[job], |_| {}))
+                .unwrap()
+        });
         assert!(results[0].1.as_ref().unwrap_err().contains("read-back"));
         assert_eq!(after.unwrap(), flash);
     }
@@ -1042,7 +1145,11 @@ mod tests {
         let mut new = settings.clone();
         new[0x19] = 100;
         let job = Job::edit(&esc_info(settings), new).unwrap();
-        let (results, after) = with_fake_fc(flash.clone(), false, |port| write_all(port, &[job], |_| {}).unwrap());
+        let (results, after) = with_fake_fc(flash.clone(), false, |port| {
+            Session::open(port, &|_| {})
+                .map(|mut s| s.write_all(&[job], |_| {}))
+                .unwrap()
+        });
         assert!(results[0].1.as_ref().unwrap_err().contains("changed after the read"));
         assert_eq!(after.unwrap(), flash);
     }
@@ -1061,7 +1168,7 @@ mod tests {
         assert!(edit(0x17, 43).is_err(), "timing advance above 42");
         assert!(edit(0x2e, 5).is_err(), "DroneCAN input on a PWM ESC");
         assert!(edit(0x03, 21).is_err(), "firmware version byte");
-        assert!(edit(0x30, 0).is_err(), "startup tune");
+        assert!(edit(0x30, 0).is_ok(), "startup tune");
         assert!(edit(0xb0, 0).is_err(), "CAN block");
         assert!(edit(0x0d, 1).is_err(), "settings version 4 only");
         assert!(Job::edit(&esc, settings[..176].to_vec()).is_err());
@@ -1072,6 +1179,66 @@ mod tests {
         let mut fresh = settings.clone();
         fresh[0] = 0; // flash not complete
         assert!(editable(&fresh).is_err());
+    }
+
+    /// ESC 1 of a Sequre 4-in-1 (AT32F421, AM32 2.20, settings version 3), as read through ArduPilot.
+    const REAL_ESC: [u8; 48] = [
+        0x01, 0x03, 0x13, 0x02, 0x14, 0xa0, 0x04, 0x00, 0x0a, 0x64, 0x00, 0x32, 0x02, 0xff, 0xff, 0xff, 0xff, 0x01,
+        0x00, 0x00, 0x01, 0x01, 0x01, 0x1a, 0x18, 0x64, 0x2b, 0x0e, 0x00, 0x00, 0x03, 0x00, 0x80, 0x80, 0x80, 0x32,
+        0x00, 0x32, 0x00, 0x00, 0x0f, 0x0a, 0x0a, 0x8d, 0x66, 0x06, 0x01, 0x00,
+    ];
+
+    #[test]
+    fn edits_of_a_real_esc_change_one_byte_each() {
+        let mut settings = REAL_ESC.to_vec();
+        settings.resize(SETTINGS_SIZE, 0);
+        let esc = esc_info(settings.clone());
+        assert!(editable(&settings).is_ok());
+        for f in fields(&settings) {
+            let v = settings[f.offset];
+            assert!(f.valid(v) || f.text(v) == "Off", "{} = {v}", f.label);
+            let Kind::Number { min, max, .. } = f.kind else {
+                continue;
+            };
+            for v in [min, max] {
+                let mut new = settings.clone();
+                new[f.offset] = v;
+                let job = Job::edit(&esc, new);
+                assert!(job.is_ok(), "{} = {v}: {:?}", f.label, job.err());
+            }
+        }
+        let mut new = settings.clone();
+        new[0x17] = 27;
+        let job = Job::edit(&esc, new).unwrap_or_else(|e| panic!("{e}"));
+        let changed: Vec<usize> = (0..SETTINGS_SIZE).filter(|i| job.new[*i] != job.read[*i]).collect();
+        assert_eq!(changed, [0x17]);
+        let tune = crate::tune::encode("x:d=8,o=5,b=120:c,e,g").unwrap_or([0; crate::tune::LEN]);
+        let job = Job::edit(&esc, with_tune(&settings, &tune));
+        // esc-configurator issue 551: a melody write must not rewrite the settings. Ramp 160 is 0xA0, the byte that
+        // its name field trimmed as a space.
+        assert_eq!(settings[0x05], 0xa0);
+        assert!(job.is_ok_and(|j| j.new[TUNE] == tune
+            && j.new[..TUNE.start] == settings[..TUNE.start]
+            && j.new[TUNE.end..] == settings[TUNE.end..]));
+        for byte in [0, 1, 2, 3, 4, 0x0d, 0x0f, 0xb0, 0xbf] {
+            let mut new = settings.clone();
+            new[byte] ^= 1;
+            assert!(Job::edit(&esc, new).is_err(), "byte {byte:#04x}");
+        }
+    }
+
+    #[test]
+    fn a_backup_never_replaces_a_backup() {
+        let dir = std::env::temp_dir().join(format!("oxide-esc-backup-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("esc1_AM32_1.bin");
+        assert!(save_new(&path, b"first").is_ok() && save_new(&path, b"second").is_ok());
+        assert_eq!(std::fs::read(&path).ok().as_deref(), Some(&b"first"[..]));
+        assert_eq!(
+            std::fs::read(dir.join("esc1_AM32_1.2.bin")).ok().as_deref(),
+            Some(&b"second"[..])
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1088,6 +1255,31 @@ mod tests {
         file[4] = 21;
         assert!(Job::restore(&esc, file).is_err());
         assert!(Job::restore(&esc, settings[..176].to_vec()).is_err());
+    }
+
+    #[test]
+    fn a_configuration_restores_each_esc_from_its_block() {
+        let (_, settings) = esc_flash();
+        let escs: Vec<_> = (0..2)
+            .map(|i| {
+                let mut b = settings.clone();
+                b[0x11] = i;
+                Ok(EscInfo {
+                    index: i,
+                    ..esc_info(b)
+                })
+            })
+            .collect();
+        let mut file = configuration(&escs).unwrap_or_default();
+        assert_eq!(file.len(), 2 * SETTINGS_SIZE);
+        file[SETTINGS_SIZE + 0x11] = 0; // ESC 2 not reversed
+        let jobs = restore_all(&escs, &file).unwrap_or_default();
+        assert_eq!(jobs.iter().map(Job::changes).collect::<Vec<_>>(), [false, true]);
+        let Ok(esc2) = &escs[1] else { unreachable!() };
+        assert!(Job::restore(esc2, file.clone()).is_ok_and(|j| j.new[0x11] == 0));
+        assert!(restore_all(&escs[..1], &file).is_err(), "ESC count must agree");
+        let failed = vec![escs[0].clone(), Err("no answer".into())];
+        assert!(configuration(&failed).is_err());
     }
 
     #[test]
@@ -1144,6 +1336,9 @@ mod tests {
         assert_eq!(value("Cutoff voltage").as_deref(), Some("3.30 V per cell"));
         assert_eq!(value("Current limit").as_deref(), Some("Off"));
         assert_eq!(value("Maximum ramp"), None, "version 2 has a name string there");
-        assert!(!has_tune(&b));
+        b[0x30] = 0xff;
+        assert!(!has_tune(&b), "0xFF: the default beeps");
+        b[0x30] = 0;
+        assert!(has_tune(&b));
     }
 }

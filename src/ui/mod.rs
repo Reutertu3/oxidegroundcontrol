@@ -229,6 +229,9 @@ pub struct App {
     esc_edit: Vec<esc::EscEdit>,
     /// A write that Oxide refused before the session.
     esc_error: Option<String>,
+    /// Setup, ESC: the startup tune page, not the settings page.
+    esc_tunes: bool,
+    esc_same_tune: bool,
     log_selected: BTreeSet<u16>,
     /// The vehicle whose log list the Logs tab asked for by itself.
     logs_listed_for: Option<u8>,
@@ -350,6 +353,8 @@ impl App {
             esc_confirmed: false,
             esc_edit: Vec::new(),
             esc_error: None,
+            esc_tunes: false,
+            esc_same_tune: false,
             log_selected: BTreeSet::new(),
             logs_listed_for: None,
             erase_logs_dialog: false,

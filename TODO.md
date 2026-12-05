@@ -118,7 +118,7 @@ WARNING: Remove all propellers before the motor test.
 ### 1.6.1 ESC (experimental, AM32)
 
 The read operates on a MicoAir743 v2 with a Sequre Blueson A2 (AT32F421, SEQURE_4IN1_F421, AM32 2.20, settings
-version 3): four ESCs in about 10 s, and the telemetry comes back. Two ArduPilot behaviours that `src/esc.rs`
+version 3): four ESCs in about 2 s, and the telemetry comes back. Two ArduPilot behaviours that `src/esc.rs`
 must keep:
 
 - ArduPilot gives the port to the ESC protocols only after 4 s without MAVLink from the ground station.
@@ -129,11 +129,22 @@ Still to do:
 
 1. Compare the values with the AM32 configurator.
 2. Pull the USB cable during a read.
-3. Write: change the timing advance of one ESC, power-cycle the ESCs, read again, and compare with the AM32
-   configurator. ArduPilot does not reset the ESCs when the session ends, so the firmware loads the new settings
-   only when it starts again.
+3. Write: power-cycle the ESCs after a write and make sure that the firmware uses the new setting. ArduPilot does
+   not reset the ESCs when the session ends, so the firmware loads the new settings only when it starts again.
+   On 2026-12-05 the beep volume of ESC 1 changed from 3 to 8: the read-back and a new read showed 8, and the other
+   ESCs did not change. A backup of all ESCs before the test is `4x_SEQURE_4IN1_F421_before_beep_test.bin`.
+   Then all four ESCs to 0 and to 4 in one write each: after a power cycle the ESCs were silent, so the firmware
+   uses the written settings. Done for the protocol layer; still to do in the user interface.
+   One read after the connect gave an error for ESC 1, and the next read was correct. Find the cause if it occurs
+   again. After the disconnect, MAVLink comes back after about 4 s.
 4. Write: edit two ESCs that are selected together, and make sure that the other ESCs do not change.
 5. Restore a backup file from `~/.local/share/oxide-gcs/esc-backups` (Windows: `%APPDATA%\oxide-gcs\esc-backups`).
+6. Save the configuration, change one ESC, restore the configuration: only that ESC is written. Then restore one
+   ESC from the configuration file with the Restore button of its card.
+7. Connect and wait 2 minutes: the session stays open and the vehicle stays in the list. Pull the USB cable while
+   connected: the page shows that the connection is lost. Disconnect: the telemetry comes back.
+8. Startup tune: write a short tune to one ESC and power-cycle. Then write "Same tune on all ESCs", and an empty
+   text (default beeps). The tunes as read on 2026-12-05 decode correctly.
 
 ### 1.7 Video and maps
 
@@ -193,8 +204,6 @@ against a simulated u-blox receiver on a pseudo-terminal only.
 
 ### 2.1 Missing functions
 
-- ESC (AM32): the startup tune editor (RTTTL to the Bluejay melody format). Settings write and restore are
-  done; the write keeps the tune bytes as they were read.
 - ESC (AM32): chips with more than 64 KB of flash (STM32G431). They need the v3 device information of the
   bootloader for the settings address. Oxide refuses their signature.
 - SiK radio firmware. At this time, only flight controllers with the PX4 bootloader can be flashed.

@@ -638,7 +638,7 @@ impl App {
                     egui::ScrollArea::both().auto_shrink(false).show(ui, |ui| {
                         let connected = s.vehicle.connected();
                         // An ESC session pauses the telemetry, so the vehicle shows as lost.
-                        let esc_session = sh.esc.running.is_some();
+                        let esc_session = sh.esc.running.is_some() || sh.esc.connected.is_some();
                         if !connected && self.setup_tab != Tab::Firmware && !(esc_session && self.setup_tab == Tab::Esc)
                         {
                             ui.label(theme::caption("Connect a vehicle to set it up."));

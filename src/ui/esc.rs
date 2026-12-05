@@ -15,6 +15,49 @@ pub(super) struct EscEdit {
     base: Vec<u8>,
     block: Vec<u8>,
     selected: bool,
+    /// The startup tune as RTTTL text, and why the text is not a tune.
+    tune_text: String,
+    tune_error: Option<String>,
+}
+
+impl EscEdit {
+    fn new(settings: &[u8]) -> EscEdit {
+        EscEdit {
+            base: settings.to_vec(),
+            block: settings.to_vec(),
+            selected: esc::editable(settings).is_ok(),
+            tune_text: crate::tune::decode(esc::tune(settings)),
+            tune_error: None,
+        }
+    }
+
+    fn discard(&mut self) {
+        let selected = self.selected;
+        *self = EscEdit::new(&self.base);
+        self.selected = selected;
+    }
+
+    /// Puts the tune of `text` into the block, or keeps the error. The text as read gives the bytes as read: a new
+    /// conversion of it can differ in its bytes, which would cause a write that changes nothing that you can hear.
+    fn set_tune(&mut self, text: &str) {
+        let read = esc::tune(&self.base);
+        let bytes = match text == crate::tune::decode(read) {
+            true => read.try_into().map_err(|_| "The settings block is short.".to_string()),
+            false => crate::tune::encode(text),
+        };
+        self.put_tune(text, bytes);
+    }
+
+    fn put_tune(&mut self, text: &str, bytes: Result<[u8; crate::tune::LEN], String>) {
+        self.tune_text = text.to_string();
+        match bytes {
+            Ok(bytes) => {
+                self.block = esc::with_tune(&self.block, &bytes);
+                self.tune_error = None;
+            }
+            Err(e) => self.tune_error = Some(e),
+        }
+    }
 }
 
 impl App {
@@ -27,14 +70,17 @@ impl App {
             "Reads and writes the settings of AM32 ESCs through the flight controller. ArduPilot only, by USB.",
         ));
         let running = sh.esc.running.is_some();
-        let mut ready = false;
-        if !running {
+        let system = s.vehicle.target.map(|t| t.system);
+        let connected = sh.esc.connected.is_some() && sh.esc.connected == system;
+        // A write needs an open session that does nothing else.
+        let ready = connected && !running;
+        let mut can_connect = false;
+        if !connected && !running {
             match self.esc_checks(ui, sh, s) {
-                Some(r) => ready = r,
+                Some(r) => can_connect = r && sh.esc.connected.is_none(),
                 None => return,
             }
         }
-        let system = s.vehicle.target.map(|t| t.system);
         let escs = &sh.esc.escs;
         self.sync_esc_edits(escs);
         let jobs: Vec<_> = escs
@@ -44,21 +90,33 @@ impl App {
             .filter_map(|(esc, e)| esc.as_ref().ok().map(|esc| Job::edit(esc, e.block.clone())))
             .collect();
         ui.horizontal(|ui| {
-            if ui.add_enabled(ready, theme::primary("Read ESC settings")).clicked()
+            if connected {
+                if ui.add_enabled(!running, egui::Button::new("Disconnect")).clicked() {
+                    self.manager.send(Command::EscDisconnect);
+                }
+                if ui.add_enabled(ready, egui::Button::new("Read again")).clicked() {
+                    self.esc_error = None;
+                    self.manager.send(Command::ReadEscs);
+                }
+            } else if ui.add_enabled(can_connect, theme::primary("Connect")).clicked()
                 && let Some(system) = system
             {
                 self.esc_error = None;
-                self.manager.send(Command::ReadEscs(system));
+                // The confirmation is for one session.
+                self.esc_confirmed = false;
+                self.manager.send(Command::EscConnect(system));
             }
+        });
+        let tune_error = self.esc_edit.iter().any(|e| e.tune_error.is_some());
+        ui.horizontal(|ui| {
             if ui
-                .add_enabled(ready && !jobs.is_empty(), egui::Button::new("Write"))
+                .add_enabled(ready && !jobs.is_empty() && !tune_error, egui::Button::new("Write"))
                 .clicked()
-                && let Some(system) = system
             {
                 match jobs.into_iter().collect::<Result<Vec<_>, _>>() {
                     Ok(jobs) => {
                         self.esc_error = None;
-                        self.manager.send(Command::WriteEscs(system, jobs));
+                        self.manager.send(Command::WriteEscs(jobs));
                     }
                     Err(e) => self.esc_error = Some(e),
                 }
@@ -68,7 +126,33 @@ impl App {
                 .add_enabled(!running && changed, egui::Button::new("Discard changes"))
                 .clicked()
             {
-                self.esc_edit.iter_mut().for_each(|e| e.block.clone_from(&e.base));
+                self.esc_edit.iter_mut().for_each(EscEdit::discard);
+            }
+            ui.separator();
+            let config = esc::configuration(escs);
+            if ui
+                .add_enabled(
+                    !running && !escs.is_empty() && config.is_ok(),
+                    egui::Button::new("Save configuration…"),
+                )
+                .on_hover_text("Saves the settings of all ESCs as they were read, in one file.")
+                .clicked()
+                && let Ok(file) = config
+            {
+                self.esc_error = save_configuration(escs, &file).err().filter(|e| !e.is_empty());
+            }
+            if ui
+                .add_enabled(ready && !escs.is_empty(), egui::Button::new("Restore configuration…"))
+                .on_hover_text("Writes a saved configuration to all ESCs.")
+                .clicked()
+            {
+                match pick_backup("Restore all ESCs").and_then(|file| esc::restore_all(escs, &file)) {
+                    Ok(jobs) => {
+                        self.esc_error = None;
+                        self.manager.send(Command::WriteEscs(jobs));
+                    }
+                    Err(e) => self.esc_error = (!e.is_empty()).then_some(e),
+                }
             }
         });
         if let Some(step) = &sh.esc.running {
@@ -76,8 +160,11 @@ impl App {
                 ui.spinner();
                 ui.label(step);
             });
+        }
+        if connected || running {
             ui.label(theme::caption(
-                "The vehicle shows as lost until the session is complete.",
+                "MAVLink pauses while the ESCs are connected, so the vehicle shows as lost. The ESCs load written \
+                 settings at the next power cycle.",
             ));
         }
         match (&self.esc_error, &sh.esc.outcome) {
@@ -93,12 +180,21 @@ impl App {
             return;
         }
         ui.add_space(theme::SPACE_4);
-        let restore = ui.add_enabled_ui(!running, |ui| self.esc_cards(ui, escs, ready)).inner;
-        if let (Some(job), Some(system)) = (restore, system) {
-            self.manager.send(Command::WriteEscs(system, vec![job]));
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut self.esc_tunes, false, "Settings");
+            ui.selectable_value(&mut self.esc_tunes, true, "Startup tune");
+        });
+        ui.add_space(theme::SPACE_2);
+        if self.esc_tunes {
+            ui.add_enabled_ui(ready, |ui| self.esc_tune_editor(ui));
+            return;
+        }
+        let restore = ui.add_enabled_ui(ready, |ui| self.esc_cards(ui, escs, ready)).inner;
+        if let Some(job) = restore {
+            self.manager.send(Command::WriteEscs(vec![job]));
         }
         if self.esc_edit.iter().any(|e| e.selected) {
-            ui.add_enabled_ui(!running, |ui| self.esc_groups(ui));
+            ui.add_enabled_ui(ready, |ui| self.esc_groups(ui));
         } else if !escs
             .iter()
             .any(|e| e.as_ref().is_ok_and(|e| esc::editable(&e.settings).is_ok()))
@@ -158,7 +254,7 @@ impl App {
         ui.checkbox(
             &mut self.esc_confirmed,
             "The propellers are removed and the battery stays connected. I accept that the motors stop and the \
-             telemetry pauses during the session.",
+             telemetry pauses until I disconnect.",
         );
         Some(self.esc_confirmed && problems.iter().all(|(p, _)| !p))
     }
@@ -169,11 +265,7 @@ impl App {
         for (edit, esc) in self.esc_edit.iter_mut().zip(escs) {
             let settings = esc.as_ref().map_or(&[][..], |e| &e.settings[..]);
             if edit.base != settings {
-                *edit = EscEdit {
-                    base: settings.to_vec(),
-                    block: settings.to_vec(),
-                    selected: esc::editable(settings).is_ok(),
-                };
+                *edit = EscEdit::new(settings);
             }
         }
     }
@@ -231,7 +323,10 @@ impl App {
                             }
                             ui.horizontal(|ui| {
                                 if ui.add_enabled(ready, egui::Button::new("Restore…")).clicked() {
-                                    restore = Some(pick_backup(i).and_then(|file| Job::restore(info, file)));
+                                    restore = Some(
+                                        pick_backup(&format!("Restore ESC {}", i + 1))
+                                            .and_then(|file| Job::restore(info, file)),
+                                    );
                                 }
                                 if edit.block != edit.base {
                                     theme::chip(ui, "Changed", theme::caution());
@@ -251,6 +346,70 @@ impl App {
                 None
             }
         }
+    }
+
+    /// The startup tune of each ESC as RTTTL text, as in the AM32 configurator. Only the tune bytes of the block change.
+    fn esc_tune_editor(&mut self, ui: &mut egui::Ui) {
+        ui.label(theme::caption(
+            "RTTTL text, for example Tune:d=8,o=5,b=140:c,e,g,2c6. Notes from D3 to D7. Empty text gives the default \
+             beeps. Each ESC plays its tune at the beep volume when it starts.",
+        ));
+        let editable: Vec<usize> = (0..self.esc_edit.len())
+            .filter(|i| esc::editable(&self.esc_edit[*i].base).is_ok())
+            .collect();
+        let Some(&first) = editable.first() else {
+            ui.label(theme::caption("Oxide changes no ESC of this vehicle."));
+            return;
+        };
+        if ui.checkbox(&mut self.esc_same_tune, "Same tune on all ESCs").changed() && self.esc_same_tune {
+            let text = self.esc_edit[first].tune_text.clone();
+            self.same_tune(&editable, &text);
+        }
+        for &i in &editable {
+            let edit = &mut self.esc_edit[i];
+            ui.add_space(theme::SPACE_2);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(format!("ESC {}", i + 1)).strong());
+                if esc::tune(&edit.block) != esc::tune(&edit.base) {
+                    theme::chip(ui, "Changed", theme::caution());
+                }
+            });
+            let mut text = edit.tune_text.clone();
+            let field = egui::TextEdit::multiline(&mut text)
+                .desired_rows(2)
+                .desired_width(f32::INFINITY)
+                .hint_text("Default beeps")
+                // 128 bytes hold about 500 characters of RTTTL. The limit stops a large paste.
+                .char_limit(2000);
+            let changed = ui.add_enabled(!self.esc_same_tune || i == first, field).changed();
+            if let Some(e) = &edit.tune_error {
+                ui.label(RichText::new(format!("⚠ {e}")).color(theme::warning()));
+            }
+            if changed {
+                match self.esc_same_tune {
+                    true => self.same_tune(&editable, &text),
+                    false => self.esc_edit[i].set_tune(&text),
+                }
+            }
+        }
+    }
+
+    /// Gives all `escs` the tune of `text`, with the bytes of the first ESC.
+    fn same_tune(&mut self, escs: &[usize], text: &str) {
+        let Some((&first, others)) = escs.split_first() else {
+            return;
+        };
+        let source = &mut self.esc_edit[first];
+        source.set_tune(text);
+        let bytes = match &source.tune_error {
+            Some(e) => Err(e.clone()),
+            None => esc::tune(&source.block)
+                .try_into()
+                .map_err(|_| "The settings block is short.".to_string()),
+        };
+        others
+            .iter()
+            .for_each(|i| self.esc_edit[*i].put_tune(text, bytes.clone()));
     }
 
     /// The settings groups of the AM32 configurator. The controls show the first selected ESC, and an edit goes to
@@ -354,16 +513,38 @@ fn control(ui: &mut egui::Ui, f: &Field, v: &mut u8) -> bool {
     }
 }
 
-/// Asks for a backup file for ESC `index`. An empty error means that the user cancelled.
-fn pick_backup(index: usize) -> Result<Vec<u8>, String> {
+/// Asks for a backup or configuration file. An empty error means that the user cancelled.
+fn pick_backup(title: &str) -> Result<Vec<u8>, String> {
     let mut dialog = rfd::FileDialog::new()
-        .set_title(format!("Restore ESC {}", index + 1))
+        .set_title(title)
         .add_filter("AM32 settings", &["bin"]);
     if let Some(dir) = esc::backup_dir() {
         dialog = dialog.set_directory(dir);
     }
     let path = dialog.pick_file().ok_or_else(String::new)?;
     std::fs::read(&path).map_err(|e| format!("Cannot read {}: {e}", path.display()))
+}
+
+/// Asks where to save the configuration of all ESCs and saves it. An empty error means that the user cancelled.
+fn save_configuration(escs: &[Result<EscInfo, String>], file: &[u8]) -> Result<(), String> {
+    let target = escs.iter().find_map(|e| e.as_ref().ok()?.file_name.clone());
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let mut dialog = rfd::FileDialog::new()
+        .set_title("Save ESC configuration")
+        .add_filter("AM32 settings", &["bin"])
+        .set_file_name(format!(
+            "{}x_{}_{secs}.bin",
+            escs.len(),
+            target.as_deref().unwrap_or("AM32")
+        ));
+    if let Some(dir) = esc::backup_dir() {
+        let _ = std::fs::create_dir_all(&dir);
+        dialog = dialog.set_directory(dir);
+    }
+    let path = dialog.save_file().ok_or_else(String::new)?;
+    std::fs::write(&path, file).map_err(|e| format!("Cannot save {}: {e}", path.display()))
 }
 
 /// The read-only view, for ESCs that Oxide does not change.
@@ -399,4 +580,41 @@ fn esc_table(ui: &mut egui::Ui, escs: &[Result<EscInfo, String>]) {
                 ui.end_row();
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A settings block with the startup tune of ESC 2 of a Sequre 4-in-1, as read.
+    fn real_block() -> Vec<u8> {
+        let mut b = vec![0u8; 48];
+        b[..5].copy_from_slice(&[1, 3, 19, 2, 20]);
+        b.extend_from_slice(&[
+            0, 122, 7, 8, 136, 130, 144, 122, 153, 114, 162, 107, 255, 0, 237, 0, 129, 61, 136, 57, 144, 53, 255, 49,
+            255, 49, 102, 49, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        ]);
+        b.resize(192, 0);
+        b
+    }
+
+    #[test]
+    fn the_tune_text_as_read_keeps_the_bytes_as_read() {
+        let mut e = EscEdit::new(&real_block());
+        let read = e.tune_text.clone();
+        assert!(read.starts_with("Tune:d=8,o=7,b=122:"), "{read}");
+        e.set_tune(&read);
+        assert_eq!(e.block, e.base, "no change, no write");
+        e.set_tune(&read.replace(",2d#5", ",2e5"));
+        assert_ne!(esc::tune(&e.block), esc::tune(&e.base));
+        assert_eq!(e.block[..48], e.base[..48]);
+        e.set_tune(&read);
+        assert_eq!(e.block, e.base, "back to the tune as read");
+        e.set_tune("not a tune");
+        assert!(e.tune_error.is_some() && e.block == e.base);
+        e.discard();
+        assert!(e.tune_error.is_none() && e.tune_text == read);
+    }
 }

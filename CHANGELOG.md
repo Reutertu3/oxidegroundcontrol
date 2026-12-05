@@ -6,6 +6,22 @@ All important changes to OxideGroundControl are in this file. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **ESC:** Save configuration saves the settings of all ESCs in one file. Restore configuration writes such a
+  file to all ESCs, and the Restore button of an ESC card also takes the block of that ESC from it.
+- **ESC:** Startup tune page. It shows the tune of each ESC as RTTTL text and writes a changed tune in the
+  Bluejay melody format of AM32, with the same conversion as the AM32 configurator. Same tune on all ESCs is an
+  option. A tune write changes only the tune bytes: the other settings stay as read (see esc-configurator issue
+  551). Each note pair plays at most 500 ms, so that the watchdog of the ESC does not reset it during the tune.
+
+### Changed
+
+- **ESC:** Connect and Disconnect replace the single sessions. Connect needs the safety confirmation each time,
+  opens the pass-through and reads the ESCs. The session stays open for reads and writes until Disconnect, with a
+  keep-alive frame each second. The vehicle stays in the list while it is connected.
+- **ESC:** The buttons are in two rows: the session, then the changes.
+
 ## [0.1.11] - 2026-12-05
 
 ### Added

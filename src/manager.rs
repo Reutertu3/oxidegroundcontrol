@@ -73,10 +73,14 @@ pub enum VehicleCmd {
 pub enum Command {
     Vehicle(u8, VehicleCmd),
     AddLink(LinkKind),
-    /// Experimental: read the AM32 ESC settings of this vehicle through its serial link.
-    ReadEscs(u8),
-    /// Experimental: write AM32 ESC settings, then show them as read back.
-    WriteEscs(u8, Vec<crate::esc::Job>),
+    /// Experimental: open the ESC pass-through on the serial link of this vehicle and read the AM32 settings.
+    /// MAVLink on that link pauses until [`Command::EscDisconnect`].
+    EscConnect(u8),
+    /// Read the settings of the connected ESCs again.
+    ReadEscs,
+    /// Write AM32 ESC settings to the connected ESCs, then show them as read back.
+    WriteEscs(Vec<crate::esc::Job>),
+    EscDisconnect,
     RemoveLink(u32),
     SetAutoconnect {
         usb: bool,
@@ -268,6 +272,7 @@ impl Manager {
             button_actions: Vec::new(),
             last_buttons: 0,
             rtcm_sequence: 0,
+            esc: None,
         };
         for kind in settings.manual {
             worker.add_link(kind, false);
@@ -323,6 +328,13 @@ struct Worker {
     button_actions: Vec<ButtonAction>,
     last_buttons: u16,
     rtcm_sequence: u8,
+    /// The steps for the ESC session thread, while it runs.
+    esc: Option<Sender<EscStep>>,
+}
+
+enum EscStep {
+    Read,
+    Write(Vec<crate::esc::Job>, std::path::PathBuf),
 }
 
 pub fn command(target: Target, command: MavCmd, p: [f32; 7]) -> MavMessage {
@@ -385,69 +397,104 @@ impl Worker {
         }
     }
 
-    /// Runs an ESC session on the serial link of the vehicle: a read when `jobs` is empty, else a write.
-    fn esc_session(&mut self, system: u8, jobs: Vec<crate::esc::Job>) {
-        use crate::esc;
-        let update = {
-            let (shared, ctx) = (self.shared.clone(), self.ctx.clone());
-            move |f: &mut dyn FnMut(&mut esc::State)| {
-                f(&mut shared.lock().unwrap().esc);
-                ctx.request_repaint();
+    fn esc_fail(&self, e: &str) {
+        self.shared.lock().unwrap().esc.outcome = Some(Err(e.to_string()));
+        self.ctx.request_repaint();
+    }
+
+    fn esc_step(&mut self, step: EscStep) {
+        let busy = self.shared.lock().unwrap().esc.running.is_some();
+        match &self.esc {
+            _ if busy => self.esc_fail("Wait until the ESC step is complete."),
+            Some(tx) if tx.send(step).is_ok() => {
+                let mut s = self.shared.lock().unwrap();
+                s.esc.running = Some("Starting".into());
+                s.esc.outcome = None;
             }
-        };
-        let fail = |e: &str| {
-            let e = e.to_string();
-            update.clone()(&mut |s| s.outcome = Some(Err(e.clone())));
-        };
-        if self.shared.lock().unwrap().esc.running.is_some() {
-            return fail("An ESC session runs already.");
+            _ => self.esc_fail("The ESCs are not connected."),
+        }
+    }
+
+    /// Opens the ESC pass-through on the serial link of the vehicle in a thread, which keeps it open until the
+    /// disconnect, a failed keep-alive or the end of the link.
+    fn esc_connect(&mut self, system: u8) {
+        use crate::esc;
+        if self.esc.is_some() {
+            return self.esc_fail("The ESCs are connected already.");
         }
         let link = self.shared.lock().unwrap().vehicles.get(&system).map(|v| v.link);
         let Some(link) = self.links.iter().find(|l| Some(l.id) == link) else {
-            return fail("The vehicle has no link.");
+            return self.esc_fail("The vehicle has no link.");
         };
         if !matches!(link.kind, LinkKind::Serial { .. }) {
-            return fail("Connect the vehicle by USB.");
+            return self.esc_fail("Connect the vehicle by USB.");
         }
         let Some(port) = link.raw() else {
-            return fail("An ESC session already uses the link.");
+            return self.esc_fail("An ESC session already uses the link.");
         };
-        let write = !jobs.is_empty();
-        let jobs: Vec<_> = jobs.into_iter().filter(|j| j.changes()).collect();
-        if write && jobs.is_empty() {
-            return fail("No setting changed.");
-        }
-        let backup = match jobs.is_empty() {
-            true => None,
-            false => match esc::save_backups(&jobs) {
-                Ok(dir) => Some(dir),
-                Err(e) => return fail(&e),
-            },
+        let (tx, rx) = mpsc::channel();
+        self.esc = Some(tx);
+        let (shared, ctx) = (self.shared.clone(), self.ctx.clone());
+        let update = move |f: &mut dyn FnMut(&mut Shared)| {
+            f(&mut shared.lock().unwrap());
+            ctx.request_repaint();
         };
-        update.clone()(&mut |s| {
-            s.running = Some("Starting".into());
-            s.outcome = None;
+        update(&mut |s| {
+            s.esc.running = Some("Starting".into());
+            s.esc.outcome = None;
         });
         std::thread::spawn(move || {
-            let progress = |step: String| update.clone()(&mut |s| s.running = Some(step.clone()));
-            let Some(dir) = backup else {
-                let mut result = Some(esc::read_all(port, progress));
-                return update(&mut |s| {
-                    s.running = None;
-                    match result.take() {
-                        Some(Ok(escs)) => s.escs = escs,
-                        Some(Err(e)) => {
-                            s.escs.clear();
-                            s.outcome = Some(Err(e));
+            let progress = |step: String| update.clone()(&mut |s| s.esc.running = Some(step.clone()));
+            let mut lost = None;
+            match esc::Session::open(port, &progress) {
+                Err(e) => lost = Some(e),
+                Ok(mut session) => {
+                    update.clone()(&mut |s| s.esc.connected = Some(system));
+                    let mut step = Some(EscStep::Read);
+                    loop {
+                        match step.take() {
+                            Some(EscStep::Read) => {
+                                let mut escs = Some(session.read_all(progress));
+                                update.clone()(&mut |s| {
+                                    s.esc.escs = escs.take().unwrap_or_default();
+                                    s.esc.running = None;
+                                    s.esc.outcome = None;
+                                });
+                            }
+                            Some(EscStep::Write(jobs, dir)) => {
+                                let mut result = Some(session.write_all(&jobs, progress));
+                                update.clone()(&mut |s| {
+                                    s.esc.running = None;
+                                    s.esc.outcome = result
+                                        .take()
+                                        .map(|r| write_outcome(&mut s.esc.escs, Ok(r), jobs.len(), &dir));
+                                });
+                            }
+                            None => {}
                         }
-                        None => {}
+                        match rx.recv_timeout(esc::KEEP_ALIVE) {
+                            Ok(next) => step = Some(next),
+                            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                            Err(mpsc::RecvTimeoutError::Timeout) => {
+                                if let Err(e) = session.keep_alive() {
+                                    lost = Some(format!("The connection to the ESCs is lost: {e}."));
+                                    break;
+                                }
+                            }
+                        }
                     }
-                });
-            };
-            let mut result = Some(esc::write_all(port, &jobs, progress));
+                }
+            }
             update(&mut |s| {
-                s.running = None;
-                s.outcome = result.take().map(|r| write_outcome(&mut s.escs, r, jobs.len(), &dir));
+                s.esc.connected = None;
+                s.esc.running = None;
+                if let Some(e) = lost.take() {
+                    s.esc.outcome = Some(Err(e));
+                }
+                // MAVLink starts again now: the vehicle gets the full time to send a heartbeat before it expires.
+                if let Some(v) = s.vehicles.get_mut(&system) {
+                    v.vehicle.last_heartbeat = Some(Instant::now());
+                }
             });
         });
     }
@@ -613,8 +660,20 @@ impl Worker {
                 self.links.retain(|l| !(l.auto && same_serial_port(&l.kind, &kind)));
                 self.add_link(kind, false);
             }
-            Command::ReadEscs(system) => self.esc_session(system, Vec::new()),
-            Command::WriteEscs(system, jobs) => self.esc_session(system, jobs),
+            Command::EscConnect(system) => self.esc_connect(system),
+            Command::ReadEscs => self.esc_step(EscStep::Read),
+            Command::WriteEscs(jobs) => {
+                let jobs: Vec<_> = jobs.into_iter().filter(|j| j.changes()).collect();
+                if jobs.is_empty() {
+                    return self.esc_fail("No setting changed.");
+                }
+                match crate::esc::save_backups(&jobs) {
+                    Ok(dir) => self.esc_step(EscStep::Write(jobs, dir)),
+                    Err(e) => self.esc_fail(&e),
+                }
+            }
+            // Closing the channel ends the session.
+            Command::EscDisconnect => self.esc = None,
             Command::Forget(id) => forget(&mut self.shared.lock().unwrap(), &[id]),
             // `run` handles it before this.
             Command::Shutdown(_) => {}
@@ -767,7 +826,7 @@ impl Worker {
             let expired: Vec<u8> = s
                 .vehicles
                 .iter()
-                .filter(|(_, v)| is_expired(&v.vehicle, now))
+                .filter(|(id, v)| is_expired(&v.vehicle, now) && s.esc.connected != Some(**id))
                 .map(|(id, _)| *id)
                 .collect();
             forget(&mut s, &expired);

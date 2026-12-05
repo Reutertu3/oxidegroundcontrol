@@ -21,13 +21,17 @@
 
 <p align="center"><sub>Three Holybro X500 in ArduCopter SITL from <a href="https://github.com/Reutertu3/oxidesim">OxideSim</a>. Vehicle 1 hovers at 20 m.</sub></p>
 
+> [!NOTE]
+> Most functions are tested in SITL. The tests on real hardware that are still open are in [TODO.md](TODO.md).
+
 ## Features
 
 |  |  |
 | --- | --- |
 | **Fly** | Satellite or street map, attitude with roll scale and compass (right-click to change), telemetry, flight modes, video, camera and gimbal. Vehicle messages with coloured warnings and errors. Each vehicle command needs a confirm click. |
 | **Plan** | Click to add mission items, geofence shapes and rally points. Drag them to move them. Smooth paths with spline waypoints. Formation flight of three vehicles (experimental). Survey areas. Opens and saves QGC `.plan` and Mission Planner `.waypoints` files. |
-| **Setup** | Sensor and radio calibration, flight modes, frame, power, motor test, output assignment, safety, tuning with live rate graphs, gamepad sticks and buttons, logs, firmware download and flashing. |
+| **Setup** | Sensor and radio calibration, flight modes, frame, power and safety. Motor test, output assignment and tuning with live rate graphs. Gamepad, logs, and firmware download and flashing. |
+| **ESC** <sup>experimental</sup> | AM32 ESC settings through the ArduPilot pass-through, by USB. Laid out as the AM32 configurator. Oxide saves a backup before each write and reads each ESC back. |
 | **Parameters** | Complete download with retry, groups by function or the full list, and search. Units, descriptions, value lists and bitmasks: for ArduPilot from the ArduPilot documentation, for PX4 from the vehicle. Changes wait until you write them. Load from and save to `.param` files. |
 | **Connections** | USB and SiK/RFD radios connect automatically and reconnect after a fault. Serial, UDP and TCP links. Many vehicles at a time: a vehicle that loses its link stays marked on the map, and the vehicle list shows how long ago. |
 | **RTK** | NTRIP client with a mountpoint list and GGA for VRS casters, a u-blox base station with survey-in or a fixed position, and satellite signal bars. |

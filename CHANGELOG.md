@@ -6,6 +6,21 @@ All important changes to OxideGroundControl are in this file. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Vehicle GPS:** A graph of the fix type and the satellite count over the last 2 h.
+- **Setup, Firmware:** The tab shows the flight controller, the installed firmware and the Stable and Beta versions on the release
+  server, for the board of the connected vehicle, with a mark when a version is newer than the installed one.
+  ArduPilot versions come from the ArduPilot firmware list, PX4 versions from the PX4 releases on GitHub.
+- **RTK:** A note in the NTRIP tab and in the GPS window when the corrections cannot give an RTK fix: at once
+  when the receiver has no RTK (for example the u-blox M10), else after 3 min of correction data without RTK float
+  or RTK fixed.
+
+### Changed
+
+- **Vehicle GPS:** The fix DGPS shows as "DGPS (SBAS or RTCM)": SBAS satellites also give a DGPS fix, and MAVLink
+  does not tell the source. The values are in two pairs of columns, and the graph gets lower on a low screen.
+
 ## [0.2.5] - 2026-12-06
 
 ### Added

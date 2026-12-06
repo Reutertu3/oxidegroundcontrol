@@ -8,7 +8,8 @@ use crate::comms;
 use crate::manager::Command;
 use crate::ntrip::{self, Ntrip, State};
 use crate::rtk_base::Base;
-use crate::vehicle::{Satellite, Vehicle};
+use crate::vehicle::{GpsSample, Satellite, Vehicle};
+use mavlink::dialects::ardupilotmega::GpsFixType;
 
 /// The source table of a caster: `None` while the request runs.
 pub(super) type MountList = Arc<Mutex<Option<Result<Vec<ntrip::Mount>, String>>>>;
@@ -17,6 +18,9 @@ const BAUDS: [u32; 5] = [9600, 38_400, 115_200, 230_400, 460_800];
 
 /// Corrections older than this are stale for an RTK fix.
 const STALE: Duration = Duration::from_secs(5);
+
+/// With correction data for this time and no RTK fix, something keeps the receiver from RTK.
+const RTK_WAIT: Duration = Duration::from_secs(180);
 
 impl App {
     pub(super) fn start_ntrip(&mut self, ctx: &egui::Context) {
@@ -35,6 +39,18 @@ impl App {
             move |frame| sender.send(Command::Rtcm(frame)),
             ctx.clone(),
         ));
+    }
+
+    /// The first correction data of NTRIP or the base station, while fresh data arrives.
+    fn rtcm_since(&self) -> Option<Instant> {
+        let ntrip = self.ntrip.as_ref().map(|n| n.status.lock().unwrap());
+        let base = self.base.as_ref().map(|b| b.status.lock().unwrap());
+        [ntrip.as_deref(), base.as_ref().map(|b| &b.rtcm)]
+            .into_iter()
+            .flatten()
+            .filter(|s| s.last_rx.is_some_and(|t| t.elapsed() < STALE))
+            .filter_map(|s| s.first_rx)
+            .min()
     }
 
     /// Top-bar annunciator while the NTRIP client or the base station runs.
@@ -322,7 +338,7 @@ impl App {
         });
     }
 
-    pub(super) fn ntrip_section(&mut self, ui: &mut egui::Ui) {
+    pub(super) fn ntrip_section(&mut self, ui: &mut egui::Ui, v: &Vehicle) {
         ui.label(theme::caption(
             "RTCM3 from an NTRIP caster goes to the GPS of every connected vehicle.",
         ));
@@ -515,6 +531,9 @@ impl App {
             }
         });
 
+        if let Some(note) = self.rtcm_since().and_then(|since| rtcm_note(v, since, Instant::now())) {
+            ui.label(RichText::new(note).size(theme::TYPE_CAPTION).color(theme::caution()));
+        }
         let Some(n) = &self.ntrip else { return };
         let s = n.status.lock().unwrap();
         self.ntrip_seen.extend(s.messages.keys());
@@ -599,7 +618,7 @@ impl App {
             .frame(theme::panel().fill(theme::surface().to_opaque()))
             .show(ctx, |ui| {
                 ui.set_width(theme::GPS_WIDTH);
-                vehicle_gps(ui, v);
+                vehicle_gps(ui, v, self.rtcm_since(), true);
             });
         self.show_gps = open;
         ctx.request_repaint_after(Duration::from_secs(1));
@@ -607,7 +626,7 @@ impl App {
 
     pub(super) fn gps_section(&mut self, ui: &mut egui::Ui, v: &Vehicle) {
         theme::title(ui, "Vehicle GPS");
-        vehicle_gps(ui, v);
+        vehicle_gps(ui, v, self.rtcm_since(), false);
 
         ui.add_space(theme::SPACE_6);
         theme::title(ui, "RTK base station receiver");
@@ -628,33 +647,45 @@ impl App {
     }
 }
 
-/// All GPS values of GPS_RAW_INT. ArduPilot and PX4 send no signal levels of the satellites.
-fn vehicle_gps(ui: &mut egui::Ui, v: &Vehicle) {
+/// All GPS values of GPS_RAW_INT, the receivers and a graph of the fix. ArduPilot and PX4 send no signal levels of
+/// the satellites. `rtcm`: the start of the correction data that arrives. `fit`: the graph gets lower on a low screen,
+/// so that the window stays below the top bar.
+fn vehicle_gps(ui: &mut egui::Ui, v: &Vehicle, rtcm: Option<Instant>, fit: bool) {
     if !v.connected() {
         ui.label(theme::caption("Connect a vehicle to see its GPS."));
         return;
     }
-    let mut rows: Vec<(String, Option<String>)> = Vec::new();
     for (n, g) in &v.gnss {
-        let suffix = if v.gnss.len() > 1 {
-            format!(" {n}")
+        let caption = if v.gnss.len() > 1 {
+            format!("Receiver {n}")
         } else {
-            String::new()
+            "Receiver".into()
         };
-        let name = [g.driver.as_deref(), g.module.as_deref()]
+        let hardware = g
+            .hardware
+            .as_ref()
+            .map(|hw| g.generation().map_or(hw.clone(), |family| format!("{family} ({hw})")));
+        let text = [g.driver.clone(), g.module.clone(), hardware, g.firmware.clone()]
             .into_iter()
             .flatten()
             .collect::<Vec<_>>()
-            .join(" ");
-        rows.push((format!("Receiver{suffix}"), Some(name)));
-        if let Some(hw) = &g.hardware {
-            let hw = g.generation().map_or(hw.clone(), |family| format!("{family} ({hw})"));
-            rows.push((format!("Hardware{suffix}"), Some(hw)));
-        }
-        rows.push((format!("Firmware{suffix}"), g.firmware.clone()));
+            .join("  ·  ");
+        ui.horizontal_wrapped(|ui| {
+            ui.label(theme::caption(caption));
+            ui.label(theme::data(text));
+        });
     }
+    if !v.gnss.is_empty() {
+        ui.add_space(theme::SPACE_2);
+    }
+    // SBAS corrections give a DGPS fix too, and MAVLink does not tell the source.
+    const DGPS: &str = "DGPS (SBAS or RTCM)";
+    let fix = match v.gps_fix {
+        GpsFixType::GPS_FIX_TYPE_DGPS => DGPS.to_string(),
+        _ => v.gps_name().to_string(),
+    };
     let values = [
-        ("Fix", Some(v.gps_name().to_string())),
+        ("Fix", Some(fix)),
         ("Satellites", Some(v.satellites.to_string())),
         ("HDOP", v.hdop.map(|d| format!("{d:.2}"))),
         ("VDOP", v.vdop.map(|d| format!("{d:.2}"))),
@@ -664,20 +695,41 @@ fn vehicle_gps(ui: &mut egui::Ui, v: &Vehicle) {
         ("Heading accuracy", v.gps_heading_accuracy.map(|a| format!("±{a:.1}°"))),
         ("GPS heading", v.gps_yaw.map(|y| format!("{y:.1}°"))),
     ];
-    rows.extend(values.map(|(label, value)| (label.to_string(), value)));
+    // Two pairs of columns: the window must also fit with the graph on a low screen. The first value column has the
+    // width of the longest fix, so that the second pair does not move when the fix changes.
+    let value_width = egui::WidgetText::from(theme::data(DGPS))
+        .into_galley(
+            ui,
+            Some(egui::TextWrapMode::Extend),
+            f32::INFINITY,
+            egui::TextStyle::Body,
+        )
+        .size()
+        .x;
     egui::Grid::new("vehicle_gps")
-        .num_columns(2)
+        .num_columns(4)
         .spacing([theme::SPACE_4, theme::SPACE_2])
         .show(ui, |ui| {
-            for (label, value) in rows {
-                ui.label(theme::caption(label));
-                match value {
-                    Some(value) => ui.label(theme::data(value)),
-                    None => ui.label(theme::caption("Not sent")),
-                };
+            for row in values.chunks(2) {
+                for (column, (label, value)) in row.iter().enumerate() {
+                    ui.label(theme::caption(*label));
+                    ui.scope(|ui| {
+                        if column == 0 {
+                            ui.set_min_width(value_width);
+                        }
+                        match value {
+                            Some(value) => ui.label(theme::data(value)),
+                            None => ui.label(theme::caption("Not sent")),
+                        }
+                    });
+                }
                 ui.end_row();
             }
         });
+    if let Some(note) = rtcm.and_then(|since| rtcm_note(v, since, Instant::now())) {
+        ui.add_space(theme::SPACE_2);
+        ui.label(RichText::new(note).size(theme::TYPE_CAPTION).color(theme::caution()));
+    }
     if v.gnss.is_empty() && v.firmware == crate::vehicle::Firmware::ArduPilot {
         ui.add_space(theme::SPACE_2);
         ui.label(theme::caption(
@@ -685,6 +737,141 @@ fn vehicle_gps(ui: &mut egui::Ui, v: &Vehicle) {
              connected to see the receiver, its hardware and its firmware.",
         ));
     }
+    ui.add_space(theme::SPACE_2);
+    // Below the graph: its legend and the bottom of the window.
+    let height = if fit {
+        let below = ui.spacing().interact_size.y + theme::SPACE_6 * 2.0;
+        (ui.ctx().content_rect().bottom() - ui.cursor().top() - below)
+            .clamp(theme::GPS_GRAPH_MIN, theme::GPS_GRAPH_HEIGHT)
+    } else {
+        theme::GPS_GRAPH_HEIGHT
+    };
+    gps_graph(ui, &v.gps_log, height);
+}
+
+/// Why the vehicle has no RTK fix although correction data arrives since `since`. None: no reason to tell.
+fn rtcm_note(v: &Vehicle, since: Instant, now: Instant) -> Option<String> {
+    if v.rtk_receiver() == Some(false) {
+        let name = v.gnss.values().find_map(|g| g.name());
+        return Some(format!(
+            "The receiver{} cannot use RTCM corrections for RTK. A DGPS fix comes from SBAS satellites.",
+            name.map_or(String::new(), |n| format!(" ({n})"))
+        ));
+    }
+    let rtk = |fix| {
+        matches!(
+            fix,
+            GpsFixType::GPS_FIX_TYPE_RTK_FLOAT | GpsFixType::GPS_FIX_TYPE_RTK_FIXED
+        )
+    };
+    // The wait starts when there are corrections and GPS data.
+    let since = v.gps_log.front().map_or(now, |s| s.at.max(since));
+    if rtk(v.gps_fix) || v.gps_log.iter().any(|s| s.at >= since && rtk(s.fix)) || now.duration_since(since) < RTK_WAIT {
+        return None;
+    }
+    Some(format!(
+        "No RTK fix after {} min of correction data. Possible causes: a receiver without RTK, RTCM types that the \
+         receiver does not use, a reference station too far away, or GPS_INJECT_TO.",
+        now.duration_since(since).as_secs() / 60
+    ))
+}
+
+/// The fix types on the graph, from the bottom. Static and PPP show as DGPS.
+const FIX_LEVELS: [&str; 6] = ["No fix", "2D", "3D", "DGPS", "RTK float", "RTK fixed"];
+
+fn fix_level(fix: GpsFixType) -> usize {
+    use GpsFixType::*;
+    match fix {
+        GPS_FIX_TYPE_NO_GPS | GPS_FIX_TYPE_NO_FIX => 0,
+        GPS_FIX_TYPE_2D_FIX => 1,
+        GPS_FIX_TYPE_3D_FIX => 2,
+        GPS_FIX_TYPE_DGPS | GPS_FIX_TYPE_STATIC | GPS_FIX_TYPE_PPP => 3,
+        GPS_FIX_TYPE_RTK_FLOAT => 4,
+        GPS_FIX_TYPE_RTK_FIXED => 5,
+    }
+}
+
+/// The fix type (steps) and the satellite count since the first sample, up to 2 h.
+fn gps_graph(ui: &mut egui::Ui, log: &std::collections::VecDeque<GpsSample>, height: f32) {
+    let size = egui::vec2(ui.available_width(), height);
+    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, theme::RADIUS_CONTROL, ui.visuals().extreme_bg_color);
+    let font = egui::FontId::monospace(theme::TYPE_CAPTION);
+    let (Some(first), Some(last)) = (log.front(), log.back()) else {
+        painter.text(
+            rect.center(),
+            Align2::CENTER_CENTER,
+            "No GPS data yet.",
+            egui::FontId::proportional(theme::TYPE_CAPTION),
+            theme::muted(),
+        );
+        return;
+    };
+    let width = |text: &str| {
+        painter
+            .layout_no_wrap(text.into(), font.clone(), theme::muted())
+            .size()
+            .x
+    };
+    let plot = egui::Rect::from_min_max(
+        rect.min + egui::vec2(width("RTK fixed") + theme::SPACE_2, theme::SPACE_4),
+        rect.max - egui::vec2(width("50") + theme::SPACE_2, theme::SPACE_6),
+    );
+    let span = last.at.duration_since(first.at).as_secs_f32().max(60.0);
+    let x = |at: Instant| plot.right() - last.at.duration_since(at).as_secs_f32() / span * plot.width();
+    let top = (FIX_LEVELS.len() - 1) as f32;
+    let y_fix = |level: usize| plot.bottom() - level as f32 / top * plot.height();
+    // The satellites have their own scale on the right: 5 (or 10 over 25 satellites) for each level.
+    let peak = log.iter().map(|s| s.satellites).max().unwrap_or(0);
+    let step: u8 = if usize::from(peak) > 5 * (FIX_LEVELS.len() - 1) {
+        10
+    } else {
+        5
+    };
+    let full = f32::from(step) * top;
+    for (level, name) in FIX_LEVELS.iter().enumerate() {
+        let y = y_fix(level);
+        painter.hline(plot.x_range(), y, egui::Stroke::new(1.0, theme::hairline()));
+        painter.text(
+            egui::pos2(rect.left() + theme::SPACE_1, y),
+            Align2::LEFT_CENTER,
+            *name,
+            font.clone(),
+            theme::muted(),
+        );
+        painter.text(
+            egui::pos2(rect.right() - theme::SPACE_1, y),
+            Align2::RIGHT_CENTER,
+            (level * usize::from(step)).to_string(),
+            font.clone(),
+            theme::command(),
+        );
+    }
+    let y_sats = |n: u8| plot.bottom() - (f32::from(n) / full).min(1.0) * plot.height();
+    let sats: Vec<egui::Pos2> = log.iter().map(|s| egui::pos2(x(s.at), y_sats(s.satellites))).collect();
+    painter.add(egui::Shape::line(sats, egui::Stroke::new(1.5, theme::command())));
+    let mut steps: Vec<egui::Pos2> = Vec::with_capacity(log.len() * 2);
+    for s in log {
+        let (px, py) = (x(s.at), y_fix(fix_level(s.fix)));
+        if let Some(prev) = steps.last().copied() {
+            steps.push(egui::pos2(px, prev.y));
+        }
+        steps.push(egui::pos2(px, py));
+    }
+    painter.add(egui::Shape::line(steps, egui::Stroke::new(2.0, theme::text())));
+
+    painter.text(
+        rect.center_bottom() - egui::vec2(0.0, theme::SPACE_1),
+        Align2::CENTER_BOTTOM,
+        format!("last {:.0} min", span / 60.0),
+        font,
+        theme::muted(),
+    );
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new("━ Fix").color(theme::text()));
+        ui.label(egui::RichText::new("━ Satellites").color(theme::command()));
+    });
 }
 
 /// Signal levels above this are good for RTK, below the lower one they are weak.
@@ -821,5 +1008,82 @@ fn rtcm_type_menu(ui: &mut egui::Ui, config: &mut ntrip::Config, seen: &std::col
     });
     if selected != before {
         config.set_allowed(&selected);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::vehicle::Gnss;
+    use GpsFixType::*;
+
+    fn vehicle(fixes: &[GpsFixType], t0: Instant) -> Vehicle {
+        let mut v = Vehicle::default();
+        for (i, fix) in fixes.iter().enumerate() {
+            v.gps_log.push_back(GpsSample {
+                at: t0 + Duration::from_secs(60 * i as u64),
+                fix: *fix,
+                satellites: 14,
+            });
+            v.gps_fix = *fix;
+        }
+        v
+    }
+
+    #[test]
+    fn a_note_when_the_corrections_give_no_rtk_fix() {
+        let t0 = Instant::now();
+        let at = |min: u64| t0 + Duration::from_secs(60 * min);
+        let dgps = [GPS_FIX_TYPE_DGPS; 5];
+        let v = vehicle(&dgps, t0);
+        assert_eq!(rtcm_note(&v, t0, at(2)), None, "too early");
+        let note = rtcm_note(&v, t0, at(4)).unwrap_or_default();
+        assert!(note.starts_with("No RTK fix after 4 min"), "{note}");
+        assert_eq!(
+            rtcm_note(&v, at(2), at(4)),
+            None,
+            "the wait starts with the corrections"
+        );
+
+        let fixed = vehicle(
+            &[
+                GPS_FIX_TYPE_DGPS,
+                GPS_FIX_TYPE_RTK_FLOAT,
+                GPS_FIX_TYPE_DGPS,
+                GPS_FIX_TYPE_DGPS,
+            ],
+            t0,
+        );
+        assert_eq!(
+            rtcm_note(&fixed, t0, at(4)),
+            None,
+            "RTK float after the start of the corrections"
+        );
+
+        let mut m10 = vehicle(&dgps, t0);
+        m10.gnss.insert(
+            1,
+            Gnss {
+                hardware: Some("000A0000".into()),
+                ..Default::default()
+            },
+        );
+        let note = rtcm_note(&m10, t0, t0).unwrap_or_default();
+        assert!(note.starts_with("The receiver (u-blox M10) cannot use RTCM"), "{note}");
+    }
+
+    #[test]
+    fn fix_levels_go_up_with_the_quality() {
+        let levels: Vec<usize> = [
+            GPS_FIX_TYPE_NO_FIX,
+            GPS_FIX_TYPE_2D_FIX,
+            GPS_FIX_TYPE_3D_FIX,
+            GPS_FIX_TYPE_DGPS,
+            GPS_FIX_TYPE_RTK_FLOAT,
+            GPS_FIX_TYPE_RTK_FIXED,
+        ]
+        .map(fix_level)
+        .into();
+        assert_eq!(levels, (0..FIX_LEVELS.len()).collect::<Vec<_>>());
     }
 }

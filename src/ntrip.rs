@@ -172,6 +172,8 @@ pub struct Status {
     pub messages: BTreeMap<u16, u32>,
     /// Frames over 720 bytes, which GPS_RTCM_DATA cannot carry.
     pub dropped: u32,
+    /// The first data of this connection.
+    pub first_rx: Option<Instant>,
     pub last_rx: Option<Instant>,
     /// The reference station (1005, 1006): for a virtual reference station, the virtual one.
     pub station: Option<(f64, f64)>,
@@ -191,6 +193,7 @@ impl Status {
     /// Counts `n` bytes that arrived at `now`.
     pub fn received(&mut self, n: usize, now: Instant) {
         self.bytes += n as u64;
+        self.first_rx.get_or_insert(now);
         self.last_rx = Some(now);
         self.recent.push_back((now, n as u64));
         while self

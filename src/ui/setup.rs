@@ -8,9 +8,32 @@ use crate::calibration::{CalState, SIDES, Sensor};
 use crate::firmware::{self, Image, Stage};
 use crate::manager::{Command, Shared, VehicleCmd, VehicleCtx};
 use crate::param_meta::MetaMap;
-use crate::releases::{Channel, Stack, Vehicle};
+use crate::releases::{self, Channel, Stack, Vehicle};
 use crate::sensors;
 use crate::vehicle::{Firmware, RATE_WINDOW};
+
+/// A download in the background: `None` while it runs.
+type Pending<T> = std::sync::Arc<std::sync::Mutex<Option<Result<T, String>>>>;
+
+/// The firmware versions on the release servers, downloaded once when the Firmware tab shows them.
+#[derive(Default)]
+pub struct Available {
+    ardupilot: Option<Pending<releases::Versions>>,
+    px4: Option<Pending<(String, Option<String>)>>,
+}
+
+fn fetch<T: Send + 'static>(
+    ctx: &egui::Context,
+    get: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Pending<T> {
+    let pending: Pending<T> = Default::default();
+    let (out, ctx) = (pending.clone(), ctx.clone());
+    std::thread::spawn(move || {
+        *out.lock().unwrap() = Some(get());
+        ctx.request_repaint();
+    });
+    pending
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub enum Tab {
@@ -1572,6 +1595,8 @@ impl App {
                 "The software finds the board, then downloads the firmware for it from the release server.",
             ));
         }
+        ui.add_space(theme::SPACE_4);
+        self.firmware_versions(ui, s);
         ui.add_space(theme::SPACE_2);
         let ready = (self.firmware_stack.is_some() || self.firmware_file.is_some()) && !busy;
         ui.horizontal(|ui| {
@@ -1643,6 +1668,168 @@ impl App {
         }
         if stage.finished() && ui.button("Dismiss").clicked() {
             self.flash = None;
+        }
+    }
+}
+
+impl App {
+    /// The installed firmware and the versions on the release server for the selected firmware.
+    fn firmware_versions(&mut self, ui: &mut egui::Ui, s: &VehicleCtx) {
+        let v = &s.vehicle;
+        let connected = v.connected();
+        let installed = v.version.filter(|_| connected);
+        let board = v.autopilot.as_ref().map(|a| a.board_id).filter(|_| connected);
+        let mut rows: Vec<(&str, RichText, Option<RichText>)> = Vec::new();
+        // The name from the ArduPilot banner, else from the board ID.
+        let listed = || -> Option<String> {
+            let id = board?;
+            let ardupilot = self
+                .firmware_versions
+                .ardupilot
+                .as_ref()
+                .and_then(|p| match &*p.lock().unwrap() {
+                    Some(Ok(versions)) => versions.board_name(id).map(str::to_string),
+                    _ => None,
+                });
+            ardupilot.or_else(|| releases::px4_board_name(id).map(str::to_string))
+        };
+        let name = v
+            .board
+            .as_ref()
+            .map(|(name, _)| name.clone())
+            .filter(|_| connected)
+            .or_else(listed);
+        if connected {
+            rows.push((
+                "Flight controller",
+                match name {
+                    Some(name) => theme::data(name),
+                    None => theme::caption("Not known"),
+                },
+                None,
+            ));
+        }
+        rows.push((
+            "Installed",
+            match installed {
+                Some((a, b, c)) => {
+                    let release = v.autopilot.as_ref().map_or("", |i| i.release);
+                    let board = board.map_or(String::new(), |b| format!(", board {b}"));
+                    theme::data(format!("{} {a}.{b}.{c} {release}{board}", v.firmware_name()))
+                }
+                None if connected => theme::caption("The vehicle does not send its version (AUTOPILOT_VERSION)."),
+                None => theme::caption("Connect the vehicle to see its firmware."),
+            },
+            None,
+        ));
+        // Compares with the installed firmware of the same kind. Pre-release suffixes do not count.
+        let same_kind = match self.firmware_stack {
+            Some(Stack::Px4) => v.firmware == Firmware::Px4,
+            Some(Stack::ArduPilot(_)) => v.firmware == Firmware::ArduPilot,
+            None => false,
+        };
+        let compare = |available: &str| -> Option<RichText> {
+            let (a, b, c) = installed.filter(|_| same_kind)?;
+            let mut key = releases::version_key(available);
+            key.truncate(3);
+            Some(match key.cmp(&vec![u32::from(a), u32::from(b), u32::from(c)]) {
+                std::cmp::Ordering::Greater => theme::caption("Newer than installed").color(theme::command()),
+                std::cmp::Ordering::Equal => theme::caption("Installed"),
+                std::cmp::Ordering::Less => theme::caption("Older than installed"),
+            })
+        };
+        let mut error = None;
+        let mut note = None;
+        match self.firmware_stack {
+            Some(Stack::ArduPilot(vehicle)) => {
+                let pending = self
+                    .firmware_versions
+                    .ardupilot
+                    .get_or_insert_with(|| {
+                        fetch(ui.ctx(), || {
+                            releases::ArduPilotManifest::download().map(|m| m.versions())
+                        })
+                    })
+                    .clone();
+                match &*pending.lock().unwrap() {
+                    None => rows.push((
+                        "Available",
+                        theme::caption("Downloading the ArduPilot firmware list…"),
+                        None,
+                    )),
+                    Some(Err(e)) => error = Some(e.clone()),
+                    Some(Ok(versions)) => {
+                        for (name, channel) in [("Stable", Channel::Stable), ("Beta", Channel::Beta)] {
+                            match versions.latest(board, vehicle, channel) {
+                                Some(version) => rows.push((name, theme::data(version), compare(version))),
+                                None => rows.push((name, theme::caption("None for this board"), None)),
+                            }
+                        }
+                        note = Some(match board {
+                            Some(b) => format!("ArduPilot {} for board {b}.", vehicle.name()),
+                            None => format!(
+                                "The newest ArduPilot {} of all boards. Connect the vehicle to see the versions for \
+                                 its board.",
+                                vehicle.name()
+                            ),
+                        });
+                    }
+                }
+            }
+            Some(Stack::Px4) => {
+                let pending = self
+                    .firmware_versions
+                    .px4
+                    .get_or_insert_with(|| fetch(ui.ctx(), releases::px4_versions))
+                    .clone();
+                match &*pending.lock().unwrap() {
+                    None => rows.push(("Available", theme::caption("Downloading the PX4 release list…"), None)),
+                    Some(Err(e)) => error = Some(e.clone()),
+                    Some(Ok((stable, beta))) => {
+                        rows.push(("Stable", theme::data(stable), compare(stable)));
+                        match beta {
+                            Some(beta) => rows.push(("Beta", theme::data(beta), compare(beta))),
+                            None => rows.push(("Beta", theme::caption("No pre-release newer than Stable"), None)),
+                        }
+                        note = Some(
+                            "The newest PX4 releases on GitHub. The release server has them for all boards.".into(),
+                        );
+                    }
+                }
+            }
+            None => {}
+        }
+
+        ui.label(RichText::new("Versions").strong());
+        ui.add_space(theme::SPACE_1);
+        egui::Grid::new("firmware_versions")
+            .num_columns(2)
+            .spacing(GRID)
+            .show(ui, |ui| {
+                for (name, value, status) in rows {
+                    ui.label(name);
+                    ui.horizontal(|ui| {
+                        ui.label(value);
+                        if let Some(status) = status {
+                            ui.label(status);
+                        }
+                    });
+                    ui.end_row();
+                }
+            });
+        if let Some(note) = note {
+            ui.label(theme::caption(note));
+        }
+        if let Some(e) = error {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(format!("⚠ {e}")).color(theme::warning()));
+                if ui.button("Retry").clicked() {
+                    match self.firmware_stack {
+                        Some(Stack::Px4) => self.firmware_versions.px4 = None,
+                        _ => self.firmware_versions.ardupilot = None,
+                    }
+                }
+            });
         }
     }
 }

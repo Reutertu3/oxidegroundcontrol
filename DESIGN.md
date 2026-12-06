@@ -178,7 +178,11 @@ No pill shapes. Inner radius is never larger than the outer radius.
 - Links and RTK corrections: a window of `LINKS_WIDTH` (860) for all tabs.
 - Vehicle GPS and Battery: windows of `GPS_WIDTH` and `BATTERY_WIDTH` (640), from a click on their readouts in the
   top bar (`theme::clickable_readouts`). On hover the readouts look like a button: `hover` fill (`pressed` while pressed) and a `control_stroke` frame, with the 80 ms colour change. While the window is open they have a `command` frame.
-  The discharge graph is `BATTERY_GRAPH_HEIGHT` (220) high: voltage in `text`, current in `command`.
+  The discharge graph is `BATTERY_GRAPH_HEIGHT` (220) high: voltage in `text`, current in `command`. The GPS graph
+  is `GPS_GRAPH_HEIGHT` (160) high: the fix type as steps in `text` on `hairline` levels (names on the left), the
+  satellites in `command` (scale on the right, 5 or 10 for each level). The GPS values are in two pairs of columns.
+  On a low screen the GPS graph gets lower, to `GPS_GRAPH_MIN` (100), so that the window stays below the top bar
+  without a scroll bar.
 - The Setup content column has a fixed width. Content that is wider scrolls; the panel does not move.
 - The minimum window is 1024 × 640.
 

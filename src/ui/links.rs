@@ -97,7 +97,7 @@ impl App {
         }
     }
 
-    pub(super) fn links_window(&mut self, ctx: &egui::Context, s: &Shared) {
+    pub(super) fn links_window(&mut self, ctx: &egui::Context, s: &Shared, v: &crate::vehicle::Vehicle) {
         let mut open = self.show_links;
         egui::Window::new("Links and RTK corrections")
             .open(&mut open)
@@ -134,7 +134,7 @@ impl App {
                     .auto_shrink([false, true])
                     .show(ui, |ui| match self.links_tab {
                         LinksTab::Links => self.links_tab_content(ui, s),
-                        LinksTab::Ntrip => self.ntrip_section(ui),
+                        LinksTab::Ntrip => self.ntrip_section(ui, v),
                         LinksTab::Base => self.base_section(ui),
                     });
             });

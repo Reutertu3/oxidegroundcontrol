@@ -184,7 +184,7 @@ impl App {
                 ui.end_row();
             }),
 
-            Tab::Ntrip => self.ntrip_section(ui),
+            Tab::Ntrip => self.ntrip_section(ui, &vc.vehicle),
             Tab::Base => self.base_section(ui),
             Tab::Gps => self.gps_section(ui, &vc.vehicle),
         }

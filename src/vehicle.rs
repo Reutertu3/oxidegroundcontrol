@@ -78,6 +78,8 @@ pub struct Vehicle {
     pub battery_used_mah: Option<f32>,
     /// One sample each second for the discharge graph, the newest last.
     pub battery_log: VecDeque<BatterySample>,
+    /// One sample each second for the GPS graph, the newest last.
+    pub gps_log: VecDeque<GpsSample>,
     /// Raw RC input in microseconds, one entry per received channel.
     pub rc: Vec<u16>,
     pub trail: VecDeque<(f64, f64)>,
@@ -177,7 +179,15 @@ pub struct BatterySample {
     pub amps: Option<f32>,
 }
 
-/// The discharge graph keeps 2 h at one sample each second.
+/// The fix type and the satellite count at one time.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GpsSample {
+    pub at: Instant,
+    pub fix: apm::GpsFixType,
+    pub satellites: u8,
+}
+
+/// The discharge graph and the GPS graph keep 2 h at one sample each second.
 pub const BATTERY_LOG_LEN: usize = 7200;
 const BATTERY_SAMPLE: Duration = Duration::from_secs(1);
 /// Below this pack voltage, no battery is connected.
@@ -355,6 +365,25 @@ impl Gnss {
             _ => return None,
         })
     }
+
+    /// Whether the receiver can use RTCM for an RTK fix. None: not known.
+    pub fn rtk(&self) -> Option<bool> {
+        if let Some(module) = &self.module {
+            return Some(["F9P", "F9R", "F9K", "M8P", "X20P"].iter().any(|m| module.contains(m)));
+        }
+        match self.hardware.as_deref()? {
+            "00040007" | "00070000" | "000A0000" => Some(false),
+            _ => None,
+        }
+    }
+
+    /// The module, else the generation of the hardware.
+    pub fn name(&self) -> Option<String> {
+        self.module
+            .as_ref()
+            .map(|m| format!("u-blox {m}"))
+            .or_else(|| self.generation().map(str::to_string))
+    }
 }
 
 /// Reads the GNSS messages of ArduPilot 4.7 (AP_GPS, AP_GPS_UBLOX): "GPS 1: detected u-blox", "GPS 1: specified as
@@ -437,6 +466,36 @@ impl Vehicle {
                     | MAV_TYPE_DODECAROTOR
                     | MAV_TYPE_SUBMARINE
             )
+    }
+
+    /// Whether the receivers can use RTCM for an RTK fix: false only when all are known and none can.
+    pub fn rtk_receiver(&self) -> Option<bool> {
+        let rtk: Vec<Option<bool>> = self.gnss.values().map(Gnss::rtk).collect();
+        if rtk.contains(&Some(true)) {
+            Some(true)
+        } else if !rtk.is_empty() && rtk.iter().all(|r| *r == Some(false)) {
+            Some(false)
+        } else {
+            None
+        }
+    }
+
+    fn log_gps(&mut self, now: Instant) {
+        if self
+            .gps_log
+            .back()
+            .is_some_and(|s| now.duration_since(s.at) < BATTERY_SAMPLE)
+        {
+            return;
+        }
+        if self.gps_log.len() == BATTERY_LOG_LEN {
+            self.gps_log.pop_front();
+        }
+        self.gps_log.push_back(GpsSample {
+            at: now,
+            fix: self.gps_fix,
+            satellites: self.satellites,
+        });
     }
 
     fn log_battery(&mut self, now: Instant) {
@@ -679,6 +738,7 @@ impl Vehicle {
                 self.gps_heading_accuracy = known(g.hdg_acc).map(|a| a / 100.0);
                 // 0: no heading, 36000: north.
                 self.gps_yaw = (g.yaw != 0 && g.yaw != u16::MAX).then(|| f32::from(g.yaw % 36000) / 100.0);
+                self.log_gps(Instant::now());
             }
             MavMessage::MISSION_CURRENT(m) => self.mission_current = Some(m.seq),
             MavMessage::BATTERY_STATUS(b) if b.id == 0 => {
@@ -863,6 +923,29 @@ mod tests {
         assert_eq!(one.generation(), Some("u-blox F9 or M9"));
         assert_eq!((g[&2].module.as_deref(), g[&2].generation()), (None, Some("u-blox M8")));
         assert_eq!(g[&3].driver.as_deref(), Some("DroneCAN"));
+
+        assert_eq!((one.rtk(), one.name().as_deref()), (Some(true), Some("u-blox ZED-F9P")));
+        assert_eq!(g[&2].rtk(), None, "an M8 without module name: M8N or M8P");
+        assert_eq!(g[&3].rtk(), None);
+        let m10 = Gnss {
+            hardware: Some("000A0000".into()),
+            ..Default::default()
+        };
+        assert_eq!((m10.rtk(), m10.name().as_deref()), (Some(false), Some("u-blox M10")));
+        let m9 = Gnss {
+            module: Some("NEO-M9N".into()),
+            hardware: Some("00190000".into()),
+            ..Default::default()
+        };
+        assert_eq!(m9.rtk(), Some(false));
+        let mut v = Vehicle::default();
+        assert_eq!(v.rtk_receiver(), None);
+        v.gnss.insert(1, m10.clone());
+        assert_eq!(v.rtk_receiver(), Some(false));
+        v.gnss.insert(2, Gnss::default());
+        assert_eq!(v.rtk_receiver(), None, "the second receiver can have RTK");
+        v.gnss.insert(2, one.clone());
+        assert_eq!(v.rtk_receiver(), Some(true));
     }
 
     #[test]
@@ -890,6 +973,8 @@ mod tests {
         assert_eq!(v.gps_accuracy, Some((0.9, 1.4)));
         assert_eq!((v.gps_speed_accuracy, v.gps_heading_accuracy), (Some(0.25), Some(0.5)));
         assert_eq!(v.gps_yaw, Some(0.0), "36000 is north");
+        assert_eq!(v.gps_log.len(), 1);
+        assert_eq!((v.gps_log[0].fix, v.gps_log[0].satellites), (v.gps_fix, v.satellites));
         let no_fix = MavMessage::GPS_RAW_INT(apm::GPS_RAW_INT_DATA {
             h_acc: u32::MAX,
             v_acc: u32::MAX,

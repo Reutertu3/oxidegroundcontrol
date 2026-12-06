@@ -238,6 +238,7 @@ pub struct App {
     /// `None`: flash `firmware_file`.
     firmware_stack: Option<Stack>,
     firmware_channel: Channel,
+    firmware_versions: setup::Available,
     flash: Option<Arc<Flash>>,
     measured_volts: f32,
     measured_amps: f32,
@@ -377,6 +378,7 @@ impl App {
             firmware_file: None,
             firmware_stack: Some(Stack::Px4),
             firmware_channel: Channel::Stable,
+            firmware_versions: setup::Available::default(),
             flash: None,
             measured_volts: 0.0,
             measured_amps: 0.0,
@@ -957,7 +959,7 @@ impl eframe::App for App {
             View::Settings => self.settings_panel(&ctx, &s, vc),
         }
         if self.show_links {
-            self.links_window(&ctx, &s);
+            self.links_window(&ctx, &s, &vc.vehicle);
         }
         if self.show_gps {
             self.gps_window(&ctx, &vc.vehicle);

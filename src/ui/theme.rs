@@ -144,6 +144,10 @@ pub const GPS_WIDTH: f32 = 640.0;
 /// The Battery window, and the height of its discharge graph.
 pub const BATTERY_WIDTH: f32 = 640.0;
 pub const BATTERY_GRAPH_HEIGHT: f32 = 220.0;
+/// The fix and satellite graph of the Vehicle GPS window.
+pub const GPS_GRAPH_HEIGHT: f32 = 160.0;
+/// The GPS graph gets lower on a low screen, to this height.
+pub const GPS_GRAPH_MIN: f32 = 100.0;
 /// Setup, ESC: the card of one ESC and the slider of a setting.
 pub const ESC_CARD: f32 = 150.0;
 pub const SETTING_SLIDER: f32 = 180.0;

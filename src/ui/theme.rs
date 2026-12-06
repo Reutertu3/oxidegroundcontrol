@@ -133,6 +133,10 @@ pub const CHIP_HEIGHT: f32 = 22.0;
 pub const MOTOR_DIAGRAM: f32 = 240.0;
 /// Width of a motor slider. The sliders and the diagram fit in the Setup content column.
 pub const MOTOR_SLIDER: f32 = 180.0;
+/// Setup, Parameters and Settings: the width of the centred panel. All tabs have it; wider content scrolls.
+pub const PANEL_WIDTH: f32 = 1040.0;
+/// The Links and RTK corrections window. All tabs have this width.
+pub const LINKS_WIDTH: f32 = 860.0;
 /// Setup, ESC: the card of one ESC and the slider of a setting.
 pub const ESC_CARD: f32 = 150.0;
 pub const SETTING_SLIDER: f32 = 180.0;

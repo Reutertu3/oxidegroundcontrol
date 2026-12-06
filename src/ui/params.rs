@@ -15,7 +15,6 @@ use crate::params::{
 use crate::vehicle::Firmware;
 
 const ROW_HEIGHT: f32 = theme::CONTROL_HEIGHT + theme::TYPE_CAPTION + theme::SPACE_1 + theme::SPACE_2;
-const PANEL_WIDTH: f32 = 1040.0;
 const GROUP_WIDTH: f32 = 158.0;
 const NAME_WIDTH: f32 = 190.0;
 const VALUE_WIDTH: f32 = 180.0;
@@ -124,7 +123,7 @@ impl App {
         let (docs, docs_note) = self.param_docs(ctx, s);
         let screen = ctx.content_rect();
         let size = egui::vec2(
-            (screen.width() - 2.0 * (theme::EDGE + theme::SPACE_4)).min(PANEL_WIDTH),
+            (screen.width() - 2.0 * (theme::EDGE + theme::SPACE_4)).min(theme::PANEL_WIDTH),
             screen.height() - theme::content_top(ctx) - theme::EDGE - 2.0 * theme::SPACE_4,
         );
         let store = &s.params;

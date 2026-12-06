@@ -6,7 +6,6 @@ use crate::manager::{Command, Shared, VehicleCtx};
 use crate::tiles::Source;
 use crate::video::{self, Video};
 
-const PANEL_WIDTH: f32 = 900.0;
 const NAV_WIDTH: f32 = 160.0;
 const LABEL_WIDTH: f32 = 200.0;
 const FIELD_WIDTH: f32 = 480.0;
@@ -39,7 +38,7 @@ impl App {
     pub(super) fn settings_panel(&mut self, ctx: &egui::Context, s: &Shared, vc: &VehicleCtx) {
         let screen = ctx.content_rect();
         let size = egui::vec2(
-            (screen.width() - 2.0 * (theme::EDGE + theme::SPACE_4)).min(PANEL_WIDTH),
+            (screen.width() - 2.0 * (theme::EDGE + theme::SPACE_4)).min(theme::PANEL_WIDTH),
             screen.height() - theme::content_top(ctx) - theme::EDGE - 2.0 * theme::SPACE_4,
         );
         theme::card(
@@ -65,7 +64,8 @@ impl App {
                     });
                     ui.separator();
                     ui.vertical(|ui| {
-                        egui::ScrollArea::vertical()
+                        // Both directions: a wide tab scrolls and does not make the panel wider.
+                        egui::ScrollArea::both()
                             .auto_shrink(false)
                             .show(ui, |ui| self.settings_tab(ctx, ui, s, vc));
                     });

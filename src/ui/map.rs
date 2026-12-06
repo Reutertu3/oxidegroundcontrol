@@ -40,6 +40,15 @@ pub struct Layers<'a> {
     pub survey_lines: &'a [PlanItem],
     /// The routes of leader and followers in a formation. The leader route replaces the mission line.
     pub formation: &'a [Vec<(f64, f64)>],
+    /// Positions of the RTK corrections: the GGA position, the reference stations, the mountpoint.
+    pub points: &'a [MapPoint],
+}
+
+/// A position with a one-letter symbol in a square and a name beside it.
+pub struct MapPoint {
+    pub at: (f64, f64),
+    pub symbol: &'static str,
+    pub name: String,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -169,6 +178,7 @@ impl MapView {
                     survey,
                     survey_lines,
                     formation,
+                    points,
                 } = layers;
                 {
                     let edited: &mut [PlanItem] = match edit {
@@ -265,6 +275,9 @@ impl MapView {
                         FontId::proportional(theme::TYPE_CAPTION),
                         theme::DARK.text,
                     );
+                }
+                for p in points {
+                    draw_point(painter, to_screen(projector, p.at), p);
                 }
                 for t in traffic.values() {
                     draw_traffic(painter, to_screen(projector, (t.lat, t.lon)), t, active);
@@ -491,6 +504,34 @@ fn draw_rally(painter: &egui::Painter, projector: &Projector, items: &[PlanItem]
         let p = to_screen(projector, (it.lat, it.lon));
         label_marker(painter, p, "R", theme::DARK.caution, dragging == Some(i));
     }
+}
+
+/// A square, so that it is not taken for a mission, rally or home marker.
+fn draw_point(painter: &egui::Painter, at: Pos2, point: &MapPoint) {
+    let square = egui::Rect::from_center_size(at, Vec2::splat(18.0));
+    painter.rect(
+        square,
+        theme::RADIUS_CONTROL,
+        Color32::from_black_alpha(200),
+        Stroke::new(2.0, theme::DARK.caution),
+        egui::StrokeKind::Inside,
+    );
+    let font = FontId::proportional(theme::TYPE_CAPTION);
+    painter.text(
+        at,
+        Align2::CENTER_CENTER,
+        point.symbol,
+        font.clone(),
+        theme::DARK.caution,
+    );
+    let galley = painter.layout_no_wrap(point.name.clone(), font, theme::DARK.text);
+    let label = egui::Rect::from_min_size(
+        egui::pos2(square.right() + theme::SPACE_1, at.y - galley.size().y / 2.0),
+        galley.size(),
+    )
+    .expand(2.0);
+    painter.rect_filled(label, theme::RADIUS_CONTROL, Color32::from_black_alpha(170));
+    painter.galley(label.min + Vec2::splat(2.0), galley, theme::DARK.text);
 }
 
 fn label_marker(painter: &egui::Painter, p: Pos2, text: &str, color: Color32, grabbed: bool) {

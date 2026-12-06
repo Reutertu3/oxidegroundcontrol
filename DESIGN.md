@@ -172,7 +172,9 @@ No pill shapes. Inner radius is never larger than the outer radius.
 - Plan: mission panel on the left (380 wide), below its top-bar button.
 - Formation: the leader route is the mission line (`command`). Follower routes are 1.5 wide in `text` with a dark
   edge, and an "F1" or "F2" marker at their start.
-- Setup, Parameters and Settings: one centred panel, maximum 900 wide. The map behind it is dimmed.
+- Setup, Parameters and Settings: one centred panel, maximum `PANEL_WIDTH` (1040) wide. The map behind it is
+  dimmed. The width does not change with the tab: content that is wider scrolls in the panel.
+- Links and RTK corrections: a window of `LINKS_WIDTH` (860) for all tabs.
 - The Setup content column has a fixed width. Content that is wider scrolls; the panel does not move.
 - The minimum window is 1024 × 640.
 

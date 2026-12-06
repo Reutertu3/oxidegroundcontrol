@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use eframe::egui::{self, Align2, RichText};
 
-use super::{App, theme};
+use super::{App, map, theme};
 use crate::comms;
 use crate::manager::Command;
 use crate::ntrip::{self, Ntrip, State};
@@ -218,6 +218,59 @@ impl App {
             }
         }
         ui.ctx().request_repaint_after(Duration::from_secs(1));
+    }
+
+    /// The positions of the running NTRIP client for the map.
+    pub(super) fn rtk_points(&self) -> Vec<map::MapPoint> {
+        let Some(n) = &self.ntrip else { return Vec::new() };
+        let s = n.status.lock().unwrap();
+        let mut points = Vec::new();
+        let mount = self.mounts.as_ref().and_then(|m| {
+            let list = m.lock().unwrap();
+            let name = self.ntrip_config.mountpoint.trim();
+            list.as_ref()?.as_ref().ok()?.iter().find(|m| m.name == name)?.at
+        });
+        if let Some(at) = mount {
+            points.push(map::MapPoint {
+                at,
+                symbol: "C",
+                name: format!("Mountpoint {} (source table)", self.ntrip_config.mountpoint.trim()),
+            });
+        }
+        if let Some(at) = s.physical {
+            points.push(map::MapPoint {
+                at,
+                symbol: "P",
+                name: "Physical reference station".into(),
+            });
+        }
+        if let Some(at) = s.station {
+            let name = match s.physical {
+                Some(_) => "Virtual reference station",
+                None => "Reference station",
+            };
+            points.push(map::MapPoint {
+                at,
+                symbol: "R",
+                name: name.into(),
+            });
+        }
+        if let Some(at) = n.position().filter(|_| self.ntrip_config.send_gga) {
+            points.push(map::MapPoint {
+                at,
+                symbol: "G",
+                name: "GGA position".into(),
+            });
+        }
+        // A virtual reference station is at the GGA position: one symbol with both names, not two on top.
+        let mut merged: Vec<map::MapPoint> = Vec::new();
+        for p in points {
+            match merged.iter_mut().find(|m| crate::rtcm::distance_m(m.at, p.at) < 50.0) {
+                Some(m) => m.name = format!("{} + {}", m.name, p.name),
+                None => merged.push(p),
+            }
+        }
+        merged
     }
 
     /// Saved casters: a selection fills in the form, and Save keeps the form under a name.
@@ -459,7 +512,7 @@ impl App {
         self.ntrip_seen.extend(s.messages.keys());
         let fresh = s.last_rx.is_some_and(|t| t.elapsed() < STALE);
         if !fresh && matches!(s.state, State::Connected | State::Retrying(_)) {
-            let hint = match (self.ntrip_config.send_gga, n.has_position()) {
+            let hint = match (self.ntrip_config.send_gga, n.position().is_some()) {
                 (true, false) => Some(
                     "Waiting for a position. Mountpoints of virtual reference stations send corrections only for a \
                      position (GGA): connect a vehicle with a GPS fix, or set a fallback position.",
@@ -488,6 +541,41 @@ impl App {
                 s.dropped
             )));
         }
+        let gga = n.position();
+        let away = |at: (f64, f64)| match gga {
+            Some(g) => format!(
+                ", {} from the GGA position",
+                super::units::long_distance(crate::rtcm::distance_m(g, at) as f32)
+            ),
+            None => String::new(),
+        };
+        let mut stations = Vec::new();
+        if let Some(at) = s.station {
+            let kind = if s.physical.is_some() {
+                "Virtual reference station"
+            } else {
+                "Reference station"
+            };
+            stations.push(format!("{kind} {:.5}, {:.5}{}", at.0, at.1, away(at)));
+        }
+        if let Some(at) = s.physical {
+            stations.push(format!("Physical station {:.5}, {:.5}{}", at.0, at.1, away(at)));
+        }
+        for line in stations {
+            ui.label(theme::data(line).size(theme::TYPE_CAPTION));
+        }
+        let sky = s.satellites();
+        drop(s);
+        if !sky.is_empty() {
+            ui.add_space(theme::SPACE_4);
+            theme::section(ui, &format!("Satellites of the reference station: {}", sky.len()));
+            sky_bars(
+                ui,
+                &sky,
+                "From the observations of the caster. For a virtual reference station, the caster computes them from its \
+                 network.",
+            );
+        }
     }
 
     pub(super) fn gps_section(&mut self, ui: &mut egui::Ui, v: &Vehicle) {
@@ -504,12 +592,30 @@ impl App {
             }
             ui.label(theme::data(facts.join("    ")));
             ui.add_space(theme::SPACE_2);
+            let mut systems = std::collections::BTreeMap::<&str, (usize, usize)>::new();
+            for s in &v.sky {
+                let n = systems.entry(crate::vehicle::system_name(s.system)).or_default();
+                n.0 += 1;
+                n.1 += usize::from(s.used);
+            }
+            let systems: Vec<_> = systems
+                .iter()
+                .map(|(name, (seen, used))| format!("{name} {seen} in view, {used} used"))
+                .collect();
+            if !systems.is_empty() {
+                ui.label(theme::data(systems.join("    ")));
+            }
+            ui.label(theme::caption(
+                "MAVLink does not tell the frequency bands (L1, L2, L5). The bars show the strongest signal of each \
+                 satellite.",
+            ));
+            ui.add_space(theme::SPACE_2);
             if v.sky.is_empty() {
                 ui.label(theme::caption(
                     "The autopilot sends no signal levels (GPS_STATUS). ArduPilot and most PX4 builds do not send it.",
                 ));
             } else {
-                sky_bars(ui, &v.sky);
+                sky_bars(ui, &v.sky, USED_NOTE);
             }
         }
 
@@ -526,7 +632,7 @@ impl App {
             let used = sky.iter().filter(|s| s.used).count();
             ui.label(theme::data(format!("{} satellites, {used} used", sky.len())));
             ui.add_space(theme::SPACE_2);
-            sky_bars(ui, &sky);
+            sky_bars(ui, &sky, USED_NOTE);
         }
         ui.ctx().request_repaint_after(Duration::from_secs(1));
     }
@@ -539,8 +645,11 @@ const SNR_SCALE: f32 = 55.0;
 const BAR_WIDTH: f32 = 22.0;
 const BARS_HEIGHT: f32 = 140.0;
 
-/// One bar per satellite, like Mission Planner. Filled: used for the position. Outline: in view only.
-fn sky_bars(ui: &mut egui::Ui, sky: &[Satellite]) {
+const USED_NOTE: &str = "Filled bars: used for the position. Outlined bars: in view, not used.";
+
+/// One bar per satellite, like Mission Planner. Filled: used for the position. Outline: in view only. `note` tells
+/// what the bars show.
+fn sky_bars(ui: &mut egui::Ui, sky: &[Satellite], note: &str) {
     let mut sky = sky.to_vec();
     sky.sort_by_key(|s| (s.system, s.id));
     let label_h = 2.0 * theme::TYPE_CAPTION + theme::SPACE_1;
@@ -596,7 +705,7 @@ fn sky_bars(ui: &mut egui::Ui, sky: &[Satellite]) {
         painter.hline(rect.x_range(), base, egui::Stroke::new(1.0, theme::hairline()));
     }
     ui.label(theme::caption(format!(
-        "Signal in dB-Hz. Filled bars: used for the position. Outlined bars: in view, not used. Good for RTK: {SNR_GOOD} and more."
+        "Signal in dB-Hz. {note} Good for RTK: {SNR_GOOD} and more."
     )));
 }
 

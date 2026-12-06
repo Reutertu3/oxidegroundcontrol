@@ -48,7 +48,6 @@ const TABS: [(Tab, &str); 14] = [
     (Tab::Firmware, "Firmware"),
 ];
 
-const PANEL_WIDTH: f32 = 900.0;
 const NAV_WIDTH: f32 = 160.0;
 /// Settings grids: labels on one keyline, controls on the next.
 pub(super) const GRID: [f32; 2] = [theme::SPACE_6, theme::SPACE_2];
@@ -608,7 +607,7 @@ impl App {
     pub(super) fn setup_panel(&mut self, ctx: &egui::Context, sh: &Shared, s: &VehicleCtx) {
         let screen = ctx.content_rect();
         let size = egui::vec2(
-            (screen.width() - 2.0 * (theme::EDGE + theme::SPACE_4)).min(PANEL_WIDTH),
+            (screen.width() - 2.0 * (theme::EDGE + theme::SPACE_4)).min(theme::PANEL_WIDTH),
             screen.height() - theme::content_top(ctx) - theme::EDGE - 2.0 * theme::SPACE_4,
         );
         theme::card(ctx, "setup", Align2::CENTER_TOP, [0.0, theme::content_top(ctx)], |ui| {

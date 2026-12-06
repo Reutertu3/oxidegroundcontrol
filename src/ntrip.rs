@@ -171,6 +171,37 @@ pub struct Status {
     /// Frames over 720 bytes, which GPS_RTCM_DATA cannot carry.
     pub dropped: u32,
     pub last_rx: Option<Instant>,
+    /// The reference station (1005, 1006): for a virtual reference station, the virtual one.
+    pub station: Option<(f64, f64)>,
+    /// The physical station near a virtual reference station (1032).
+    pub physical: Option<(f64, f64)>,
+    /// The satellites of the reference station, by GNSS, from the last observation message of each.
+    pub sky: BTreeMap<&'static str, (Instant, Vec<crate::vehicle::Satellite>)>,
+}
+
+/// Satellites older than this are out of view.
+const SKY_TIMEOUT: Duration = Duration::from_secs(10);
+
+impl Status {
+    /// The satellites of the reference station that the caster sent in the last seconds.
+    pub fn satellites(&self) -> Vec<crate::vehicle::Satellite> {
+        self.sky
+            .values()
+            .filter(|(at, _)| at.elapsed() < SKY_TIMEOUT)
+            .flat_map(|(_, s)| s.iter().copied())
+            .collect()
+    }
+
+    fn observe(&mut self, frame: &[u8]) {
+        match crate::rtcm::decode(frame) {
+            Some(crate::rtcm::Decoded::Station { physical: false, at }) => self.station = Some(at),
+            Some(crate::rtcm::Decoded::Station { physical: true, at }) => self.physical = Some(at),
+            Some(crate::rtcm::Decoded::Sky { system, satellites }) => {
+                self.sky.insert(system, (Instant::now(), satellites));
+            }
+            None => {}
+        }
+    }
 }
 
 /// A running client. Dropping it disconnects.
@@ -236,8 +267,9 @@ impl Ntrip {
         *self.position.lock().unwrap() = position;
     }
 
-    pub fn has_position(&self) -> bool {
-        self.position.lock().unwrap().is_some()
+    /// The position that goes to the caster as GGA.
+    pub fn position(&self) -> Option<(f64, f64)> {
+        self.position.lock().unwrap().map(|(lat, lon, _)| (lat, lon))
     }
 }
 
@@ -301,6 +333,8 @@ fn session(
         s.last_rx = Some(last_rx);
         pending.clear();
         for frame in frames {
+            // Also the types that the filter keeps from the vehicle.
+            s.observe(&frame);
             let kind = message_type(&frame);
             if frame.len() > 4 * FRAGMENT {
                 s.dropped += 1;
@@ -511,6 +545,8 @@ pub struct Mount {
     pub nmea: bool,
     /// The corrections come from a network of stations, not from one station.
     pub network: bool,
+    /// The approximate position in the source table. For a network, often its centre.
+    pub at: Option<(f64, f64)>,
 }
 
 impl Mount {
@@ -552,6 +588,10 @@ pub fn mountpoints(table: &str) -> Vec<Mount> {
                 systems: field(5).to_string(),
                 nmea: field(10) == "1",
                 network: field(11) == "1",
+                at: match (field(8).parse::<f64>(), field(9).parse::<f64>()) {
+                    (Ok(lat), Ok(lon)) if (lat, lon) != (0.0, 0.0) => Some((lat, lon)),
+                    _ => None,
+                },
             })
         })
         .filter(|m| !m.name.is_empty())
@@ -911,6 +951,7 @@ mod tests {
                 systems: "GPS+GLO+GAL+BDS".into(),
                 nmea: true,
                 network: true,
+                at: Some((50.68, 7.16)),
             }
         );
         assert!(m[0].description().starts_with("Virtual reference station"));

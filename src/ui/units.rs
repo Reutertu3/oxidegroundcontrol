@@ -92,6 +92,15 @@ pub fn distance(m: f32, precision: usize, signed: bool) -> String {
     }
 }
 
+/// A distance of some kilometres or miles; below 1 km in metres or feet.
+pub fn long_distance(m: f32) -> String {
+    match distance_unit() {
+        _ if m < 1000.0 => distance(m, 0, false),
+        Distance::Metres => format!("{:.1} km", m / 1000.0),
+        Distance::Feet => format!("{:.1} mi", m / 1609.344),
+    }
+}
+
 /// A field for a distance stored in metres. It shows and accepts the selected unit.
 pub fn distance_field(metres: &mut f32) -> egui::DragValue<'_> {
     let (factor, unit) = distance_unit().convert(1.0);

@@ -6,6 +6,25 @@ All important changes to OxideGroundControl are in this file. The format follows
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-06
+
+### Added
+
+- **NTRIP:** The map shows the caster positions with symbols: C for the mountpoint in the source table, R for the
+  reference station or the virtual reference station, P for the physical station near a virtual one, G for the GGA
+  position. The NTRIP section shows these positions with their distance from the GGA position.
+- **NTRIP:** A bar chart of the satellites of the reference station with their signal (C/N0), from the RTCM
+  observations (MSM4 to MSM7, 1004, 1012).
+- **GPS:** A click on GPS or Satellites in the top bar opens the GPS tab. The tab shows the satellites in view and
+  in use for each GNSS, if the autopilot sends GPS_STATUS.
+
+### Changed
+
+- The Settings, Setup and Parameters panels have one width (1040) for all tabs. Wide content scrolls.
+- The Links and RTK corrections window has one width (860) for all tabs. A tab that is longer than the screen
+  scrolls in the window.
+- Symbols on the map that are less than 50 m apart show as one symbol with all names.
+
 ## [0.2.0] - 2026-12-06
 
 ### Added
@@ -407,6 +426,7 @@ The first release. The functions are not yet tested on real hardware. Refer to [
 - Under Wine, the Windows exe starts only with `WGPU_BACKEND=vulkan`.
 - More limits are in [TODO.md](https://github.com/Reutertu3/oxidegroundcontrol/blob/master/TODO.md), section 2.2.
 
+[0.2.1]: https://github.com/Reutertu3/oxidegroundcontrol/releases/tag/v0.2.1
 [0.2.0]: https://github.com/Reutertu3/oxidegroundcontrol/releases/tag/v0.2.0
 [0.1.12]: https://github.com/Reutertu3/oxidegroundcontrol/releases/tag/v0.1.12
 [0.1.11]: https://github.com/Reutertu3/oxidegroundcontrol/releases/tag/v0.1.11

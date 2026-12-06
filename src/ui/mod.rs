@@ -647,8 +647,19 @@ impl App {
             } else {
                 theme::caution()
             };
-            theme::readout(ui, "GPS", theme::data(v.gps_name()).color(gps_color));
-            theme::readout(ui, "Satellites", theme::data(v.satellites.to_string()));
+            let gps = ui
+                .scope(|ui| {
+                    theme::readout(ui, "GPS", theme::data(v.gps_name()).color(gps_color));
+                    theme::readout(ui, "Satellites", theme::data(v.satellites.to_string()));
+                })
+                .response
+                .interact(egui::Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text("Show the GPS details");
+            if gps.clicked() {
+                self.view = View::Settings;
+                self.settings_tab = settings::Tab::Gps;
+            }
             let bat_color = match v.battery_pct {
                 Some(p) if p < 20 => theme::warning(),
                 Some(p) if p < 35 => theme::caution(),
@@ -878,6 +889,7 @@ impl eframe::App for App {
             }
             None => Vec::new(),
         };
+        let rtk_points = self.rtk_points();
         let layers = if editing {
             map::Layers {
                 mission: &mut self.plan,
@@ -886,6 +898,7 @@ impl eframe::App for App {
                 survey: if surveying { &mut self.survey_area } else { &mut [] },
                 survey_lines: &survey_lines,
                 formation: &formation_paths,
+                points: &rtk_points,
             }
         } else {
             let [mission, fence, rally] = &mut fly;
@@ -896,6 +909,7 @@ impl eframe::App for App {
                 survey: &mut [],
                 survey_lines: &[],
                 formation: &[],
+                points: &rtk_points,
             }
         };
         let edit = editing.then_some(self.plan_layer);

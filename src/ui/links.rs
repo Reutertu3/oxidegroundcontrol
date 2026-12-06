@@ -6,7 +6,6 @@ use super::{App, theme};
 use crate::comms::{LinkKind, LinkState, SERIAL_BAUDS};
 use crate::manager::{Command, Shared};
 
-const WINDOW_WIDTH: f32 = 720.0;
 const NAME_WIDTH: f32 = 260.0;
 const RECEIVING_WINDOW: Duration = Duration::from_secs(2);
 
@@ -112,7 +111,7 @@ impl App {
             // Opaque: the window is above the setup and parameter panels, and their text must not show through.
             .frame(theme::panel().fill(theme::surface().to_opaque()))
             .show(ctx, |ui| {
-                ui.set_width(WINDOW_WIDTH);
+                ui.set_width(theme::LINKS_WIDTH);
                 ui.horizontal(|ui| {
                     let tabs = [
                         (LinksTab::Links, "Vehicle links".to_string()),
@@ -131,11 +130,16 @@ impl App {
                     }
                 });
                 ui.separator();
-                match self.links_tab {
-                    LinksTab::Links => self.links_tab_content(ui, s),
-                    LinksTab::Ntrip => self.ntrip_section(ui),
-                    LinksTab::Base => self.base_section(ui),
-                }
+                // The window stays on the screen; a long tab scrolls.
+                let room = (ui.ctx().content_rect().bottom() - ui.cursor().top() - theme::SPACE_6 * 2.0).max(120.0);
+                egui::ScrollArea::vertical()
+                    .max_height(room)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| match self.links_tab {
+                        LinksTab::Links => self.links_tab_content(ui, s),
+                        LinksTab::Ntrip => self.ntrip_section(ui),
+                        LinksTab::Base => self.base_section(ui),
+                    });
             });
         self.show_links = open;
     }

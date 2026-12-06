@@ -306,6 +306,33 @@ pub struct Satellite {
     pub used: bool,
 }
 
+/// The GNSS of a GPS_STATUS PRN. MAVLink does not define the numbering; this assumes the u-blox numbering of
+/// UBX-NAV-SVINFO. Another numbering can show a wrong GNSS letter.
+fn system_of_prn(prn: u8) -> &'static str {
+    match prn {
+        1..=32 => "G",
+        33..=64 | 159..=163 => "C",
+        65..=96 => "R",
+        120..=158 => "S",
+        193..=202 => "J",
+        211..=246 => "E",
+        _ => "",
+    }
+}
+
+/// The name of a one-letter GNSS code.
+pub fn system_name(system: &str) -> &'static str {
+    match system {
+        "G" => "GPS",
+        "R" => "GLONASS",
+        "E" => "Galileo",
+        "C" => "BeiDou",
+        "J" => "QZSS",
+        "S" => "SBAS",
+        _ => "Other",
+    }
+}
+
 fn clean(name: impl std::fmt::Debug, prefix: &str) -> String {
     format!("{name:?}").trim_start_matches(prefix).replace('_', " ")
 }
@@ -575,7 +602,7 @@ impl Vehicle {
                 let n = (g.satellites_visible as usize).min(g.satellite_prn.len());
                 self.sky = (0..n)
                     .map(|i| Satellite {
-                        system: "",
+                        system: system_of_prn(g.satellite_prn[i]),
                         id: g.satellite_prn[i],
                         snr: g.satellite_snr[i],
                         used: g.satellite_used[i] != 0,
@@ -761,6 +788,9 @@ mod tests {
         assert_eq!(v.sky.len(), 2);
         assert_eq!((v.sky[0].id, v.sky[0].snr, v.sky[0].used), (3, 40, true));
         assert_eq!((v.sky[1].id, v.sky[1].snr, v.sky[1].used), (4, 39, false));
+        assert_eq!(v.sky[0].system, "G");
+        let systems: Vec<_> = [1, 40, 70, 130, 160, 195, 220, 0].map(system_of_prn).into();
+        assert_eq!(systems, ["G", "C", "R", "S", "C", "J", "E", ""]);
         let current = MavMessage::MISSION_CURRENT(apm::MISSION_CURRENT_DATA {
             seq: 7,
             ..Default::default()

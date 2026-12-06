@@ -249,6 +249,9 @@ fn apply(meta: &mut Meta, tag: &str, key: &str, text: &str) {
     }
 }
 
+/// A download in a thread: `None` while it runs.
+type Pending = Arc<Mutex<Option<Result<Vec<u8>, String>>>>;
+
 /// The PX4 parameter documentation, as the vehicle gives it.
 #[derive(Default)]
 pub enum Px4Docs {
@@ -257,8 +260,11 @@ pub enum Px4Docs {
     Idle,
     /// COMPONENT_METADATA is requested.
     Asked(Instant),
-    /// The general metadata file, and then the parameter file, are read.
-    Reading(ftp::Read, bool),
+    /// The general metadata file, and then the parameter file, are read from the vehicle. The flag: the parameter
+    /// file. The list: other addresses of the file, for when this read fails.
+    Reading(ftp::Read, bool, Vec<String>),
+    /// The same from a web server, in a thread: `None` while it runs.
+    Downloading(Pending, bool, Vec<String>),
     Ready(Arc<MetaMap>),
     Failed(String),
 }
@@ -286,13 +292,14 @@ impl Px4Docs {
                 let uri = String::from_utf8_lossy(m.uri.as_ref())
                     .trim_end_matches('\0')
                     .to_string();
-                self.read(&uri, false, target, now)
+                self.read(vec![uri], false, target, now)
             }
-            (Px4Docs::Reading(read, params), MavMessage::FILE_TRANSFER_PROTOCOL(_)) => {
-                let params = *params;
+            (Px4Docs::Reading(read, params, rest), MavMessage::FILE_TRANSFER_PROTOCOL(_)) => {
+                let (params, rest) = (*params, std::mem::take(rest));
                 let (mut out, done) = read.handle(msg, now);
-                if let Some(result) = done {
-                    out.extend(self.file(result, params, target, now));
+                match done {
+                    Some(result) => out.extend(self.file(result, params, rest, target, now)),
+                    None => self.keep_rest(rest),
                 }
                 out
             }
@@ -306,37 +313,81 @@ impl Px4Docs {
                 *self = Px4Docs::Failed("the vehicle sends no component metadata".into());
                 Vec::new()
             }
-            Px4Docs::Reading(read, params) => {
-                let params = *params;
+            Px4Docs::Reading(read, params, rest) => {
+                let (params, rest) = (*params, std::mem::take(rest));
                 let (mut out, done) = read.tick(now);
-                if let Some(result) = done {
-                    out.extend(self.file(result, params, target, now));
+                match done {
+                    Some(result) => out.extend(self.file(result, params, rest, target, now)),
+                    None => self.keep_rest(rest),
                 }
                 out
+            }
+            Px4Docs::Downloading(pending, params, rest) => {
+                let Some(result) = pending.lock().ok().and_then(|mut r| r.take()) else {
+                    return Vec::new();
+                };
+                let (params, rest) = (*params, std::mem::take(rest));
+                self.file(result, params, rest, target, now)
             }
             _ => Vec::new(),
         }
     }
 
-    /// Starts to read a file of the vehicle ("mftp://[;comp=1]path").
-    fn read(&mut self, uri: &str, params: bool, target: Target, now: Instant) -> Vec<MavMessage> {
-        let Some(path) = uri.strip_prefix("mftp://") else {
-            *self = Px4Docs::Failed(format!("the file is not on the vehicle: {uri}"));
+    /// Puts the other addresses back into the state after a step of the read.
+    fn keep_rest(&mut self, rest: Vec<String>) {
+        if let Px4Docs::Reading(_, _, r) | Px4Docs::Downloading(_, _, r) = self {
+            *r = rest;
+        }
+    }
+
+    /// Starts to read the first of `uris`: a file of the vehicle ("mftp://[;comp=1]path") or of a web server
+    /// ("https://"). The others are for when this read fails.
+    fn read(&mut self, mut uris: Vec<String>, params: bool, target: Target, now: Instant) -> Vec<MavMessage> {
+        if uris.is_empty() {
+            *self = Px4Docs::Failed("the vehicle has no parameter documentation".into());
             return Vec::new();
-        };
-        let path = match path.strip_prefix("[;comp=") {
-            Some(rest) => rest.split_once(']').map_or(rest, |(_, p)| p),
-            None => path,
-        };
-        let (read, first) = ftp::Read::start(path, target, now);
-        *self = Px4Docs::Reading(read, params);
-        vec![first]
+        }
+        let uri = uris.remove(0);
+        if let Some(path) = uri.strip_prefix("mftp://") {
+            let path = match path.strip_prefix("[;comp=") {
+                Some(rest) => rest.split_once(']').map_or(rest, |(_, p)| p),
+                None => path,
+            };
+            let (read, first) = ftp::Read::start(path, target, now);
+            *self = Px4Docs::Reading(read, params, uris);
+            return vec![first];
+        }
+        if uri.starts_with("https://") || uri.starts_with("http://") {
+            let pending: Pending = Arc::new(Mutex::new(None));
+            let out = pending.clone();
+            std::thread::spawn(move || {
+                let result = download(&uri);
+                if let Ok(mut out) = out.lock() {
+                    *out = Some(result);
+                }
+            });
+            *self = Px4Docs::Downloading(pending, params, uris);
+            return Vec::new();
+        }
+        if uris.is_empty() {
+            *self = Px4Docs::Failed(format!("unknown address: {uri}"));
+            return Vec::new();
+        }
+        self.read(uris, params, target, now)
     }
 
     /// Handles a file that was read: the general metadata gives the parameter file, which gives the documentation.
-    fn file(&mut self, result: Result<Vec<u8>, String>, params: bool, target: Target, now: Instant) -> Vec<MavMessage> {
+    fn file(
+        &mut self,
+        result: Result<Vec<u8>, String>,
+        params: bool,
+        rest: Vec<String>,
+        target: Target,
+        now: Instant,
+    ) -> Vec<MavMessage> {
         let json = match result.and_then(|data| unpack(&data)) {
             Ok(json) => json,
+            Err(_) if !rest.is_empty() => return self.read(rest, params, target, now),
             Err(e) => {
                 *self = Px4Docs::Failed(e);
                 return Vec::new();
@@ -349,14 +400,24 @@ impl Px4Docs {
             };
             return Vec::new();
         }
-        match parameter_uri(&json) {
-            Some(uri) => self.read(&uri, true, target, now),
-            None => {
-                *self = Px4Docs::Failed("the vehicle has no parameter documentation".into());
-                Vec::new()
-            }
-        }
+        self.read(parameter_uris(&json), true, target, now)
     }
+}
+
+/// A file of a web server, at most 16 MB.
+fn download(url: &str) -> Result<Vec<u8>, String> {
+    let response = reqwest::blocking::Client::builder()
+        .user_agent(USER_AGENT)
+        .timeout(Duration::from_secs(60))
+        .build()
+        .and_then(|c| c.get(url).send())
+        .and_then(|r| r.error_for_status())
+        .map_err(|e| format!("download of {url}: {e}"))?;
+    let data = response.bytes().map_err(|e| format!("download of {url}: {e}"))?;
+    if data.len() > 16 << 20 {
+        return Err(format!("{url} is too large"));
+    }
+    Ok(data.to_vec())
 }
 
 /// The text of a file that can be compressed with xz.
@@ -369,20 +430,32 @@ fn unpack(data: &[u8]) -> Result<String, String> {
     String::from_utf8(out).map_err(|e| e.to_string())
 }
 
-/// The URI of the parameter documentation in the general metadata file (`component_general.json`).
-fn parameter_uri(json: &str) -> Option<String> {
-    let general: serde_json::Value = serde_json::from_str(json).ok()?;
-    let types = general.get("metadataTypes")?.as_array()?;
-    let entry = types
-        .iter()
-        .find(|t| t.get("type").and_then(|t| t.as_u64()) == Some(COMP_METADATA_TYPE_PARAMETER))?;
-    // The file on the vehicle first; the fallback is on a web server.
-    [entry.get("uri"), entry.get("uriFallback")]
+/// The addresses of the parameter documentation in the general metadata file (`component_general.json`): the files
+/// on the vehicle first, then the files on a web server.
+fn parameter_uris(json: &str) -> Vec<String> {
+    let Ok(general) = serde_json::from_str::<serde_json::Value>(json) else {
+        return Vec::new();
+    };
+    let Some(entry) = general
+        .get("metadataTypes")
+        .and_then(|t| t.as_array())
+        .and_then(|types| {
+            types
+                .iter()
+                .find(|t| t.get("type").and_then(|t| t.as_u64()) == Some(COMP_METADATA_TYPE_PARAMETER))
+        })
+    else {
+        return Vec::new();
+    };
+    let mut uris: Vec<String> = [entry.get("uri"), entry.get("uriFallback")]
         .into_iter()
         .flatten()
         .filter_map(|u| u.as_str())
-        .find(|u| u.starts_with("mftp://"))
+        .filter(|u| !u.is_empty())
         .map(str::to_string)
+        .collect();
+    uris.sort_by_key(|u| !u.starts_with("mftp://"));
+    uris
 }
 
 /// Reads the parameter documentation of PX4 (`parameters.json`, the format of QGroundControl).
@@ -504,9 +577,15 @@ mod tests {
             {"type":0,"uri":"mftp://etc/extras/component_general.json.xz"},
             {"type":1,"uri":"https://example.com/parameters.json.xz","uriFallback":"mftp://[;comp=1]etc/extras/parameters.json.xz"}]}"#;
         assert_eq!(
-            parameter_uri(general).as_deref(),
-            Some("mftp://[;comp=1]etc/extras/parameters.json.xz")
+            parameter_uris(general),
+            [
+                "mftp://[;comp=1]etc/extras/parameters.json.xz",
+                "https://example.com/parameters.json.xz"
+            ]
         );
+        let web_only = r#"{"metadataTypes":[{"type":1,"uri":"https://example.com/p.json.xz","uriFallback":""}]}"#;
+        assert_eq!(parameter_uris(web_only), ["https://example.com/p.json.xz"]);
+        assert!(parameter_uris("{").is_empty());
         let json = r#"{"version":1,"parameters":[
             {"name":"COM_RC_LOSS_T","type":"Float","default":0.5,"group":"Commander","shortDesc":"RC loss time",
              "longDesc":"Time after RC loss.","units":"s","min":0,"max":35,"increment":0.1,"decimalPlaces":1},
@@ -530,5 +609,42 @@ mod tests {
         lzma_rs::xz_compress(&mut json.as_bytes(), &mut xz).unwrap();
         assert_eq!(unpack(&xz).as_deref(), Ok(json));
         assert_eq!(unpack(b"{}").as_deref(), Ok("{}"));
+    }
+
+    #[test]
+    fn px4_documentation_from_the_next_address_when_a_read_fails() {
+        let target = Target {
+            system: 1,
+            component: 1,
+        };
+        let now = Instant::now();
+        let mut docs = Px4Docs::Idle;
+        // A failed read of the vehicle file goes on with the web address.
+        let out = docs.file(
+            Err("no file".into()),
+            true,
+            vec!["http://127.0.0.1:9/parameters.json".into()],
+            target,
+            now,
+        );
+        assert!(out.is_empty());
+        assert!(matches!(docs, Px4Docs::Downloading(..)));
+        for _ in 0..200 {
+            docs.tick(target, now);
+            if !matches!(docs, Px4Docs::Downloading(..)) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(
+            matches!(&docs, Px4Docs::Failed(e) if e.contains("127.0.0.1")),
+            "the error of the last address"
+        );
+
+        let mut docs = Px4Docs::Idle;
+        assert_eq!(docs.read(vec!["mftp://etc/p.json".into()], true, target, now).len(), 1);
+        assert!(matches!(docs, Px4Docs::Reading(..)));
+        docs.read(vec!["ftp://x".into()], true, target, now);
+        assert!(matches!(&docs, Px4Docs::Failed(e) if e.contains("unknown address")));
     }
 }

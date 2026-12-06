@@ -16,26 +16,38 @@
 </p>
 
 <p align="center">
-  <img src="docs/screenshots/fly.jpg" alt="Fly view: an ArduCopter SITL quadcopter armed in Guided mode at 20 m, with attitude, compass, telemetry, flight commands and messages">
+  <a href="#features">Features</a> ·
+  <a href="#screenshots">Screenshots</a> ·
+  <a href="#tests-on-real-hardware">Hardware tests</a> ·
+  <a href="#download">Download</a> ·
+  <a href="#build-from-source">Build</a>
+</p>
+
+<p align="center">
+  <img src="docs/screenshots/fly.jpg" alt="Fly view: an ArduCopter SITL quadcopter armed in Guided mode at 20 m, with attitude, telemetry, flight commands and messages">
 </p>
 
 <p align="center"><sub>Three Holybro X500 in ArduCopter SITL from <a href="https://github.com/Reutertu3/oxidesim">OxideSim</a>. Vehicle 1 hovers at 20 m.</sub></p>
 
 > [!NOTE]
-> Most functions are tested in SITL. The tests on real hardware that are still open are in [TODO.md](TODO.md).
+> Oxide is in active development. Most functions are tested in SITL. The functions that were tested on real
+> hardware are in [Tests on real hardware](#tests-on-real-hardware). The tests that are still open are in
+> [TODO.md](TODO.md).
 
 ## Features
 
 |  |  |
 | --- | --- |
-| **Fly** | Satellite or street map, attitude with roll scale and compass (right-click to change), telemetry, flight modes, video, camera and gimbal. Vehicle messages with coloured warnings and errors. Each vehicle command needs a confirm click. |
-| **Plan** | Click to add mission items, geofence shapes and rally points. Drag them to move them. Smooth paths with spline waypoints. Formation flight of three vehicles (experimental). Survey areas. Opens and saves QGC `.plan` and Mission Planner `.waypoints` files. |
-| **Setup** | Sensor and radio calibration, flight modes, frame, power and safety. Motor test, output assignment and tuning with live rate graphs. Gamepad, logs, and firmware download and flashing. |
+| **Fly** | Satellite or street map, attitude with roll scale and compass, telemetry, flight modes, video, camera and gimbal. Vehicle messages with coloured warnings and errors. Each vehicle command needs a confirm click. |
+| **GPS and battery** | Click the GPS or Battery readout in the top bar. The GPS window shows all values of `GPS_RAW_INT`, the receiver model from the ArduPilot boot messages, and a graph of the fix type and the satellite count. The battery window shows a discharge graph. |
+| **Plan** | Click to add mission items, geofence shapes and rally points. Drag them to move them. Spline waypoints, survey areas and formation flight of three vehicles (experimental). Opens and saves QGC `.plan` and Mission Planner `.waypoints` files. |
+| **Setup** | Sensor and radio calibration, flight modes, frame, power and safety. The ArduPilot compass calibration saves the offsets only after you accept the result. Motor test, output assignment and tuning with live rate graphs. Gamepad and logs. |
+| **Firmware** | The installed firmware and the Stable and Beta versions on the release server for the board of the vehicle. Download and flash PX4 and ArduPilot over USB. |
 | **OSD** | ArduPilot OSD layout editor as in Mission Planner: a preview of each screen on its character grid (analogue PAL or NTSC 30 × 16, digital SD 30 × 16 or HD 50 × 18 and 60 × 22), drag and drop, and the item list. |
-| **ESC** <sup>experimental</sup> | AM32 ESC settings through the ArduPilot pass-through, by USB. Laid out as the AM32 configurator. Oxide saves a backup before each write and reads each ESC back. Startup tune presets with one voice for each ESC (`assets/tunes.txt`) and a preview on the speakers. |
-| **Parameters** | Complete download with retry, groups by function or the full list, and search. Units, descriptions, value lists and bitmasks: for ArduPilot from the ArduPilot documentation, for PX4 from the vehicle. Changes wait until you write them. Load from and save to `.param` files. |
-| **Connections** | USB and SiK/RFD radios connect automatically and reconnect after a fault. Serial, UDP and TCP links. Many vehicles at a time: a vehicle that loses its link stays marked on the map, and the vehicle list shows how long ago. |
-| **RTK** | NTRIP client with a mountpoint list and GGA for VRS casters, a u-blox base station with survey-in or a fixed position, satellite signal bars of the base station, and the data rate and total data of the corrections. |
+| **ESC** <sup>experimental</sup> | AM32 ESC settings through the ArduPilot pass-through, by USB, laid out as the AM32 configurator. Oxide saves a backup before each write and reads each ESC back. Startup tune presets with one voice for each ESC and a preview on the speakers. |
+| **Parameters** | Complete download with retry, groups by function or the full list, and search. Units, descriptions, value lists and bitmasks: for ArduPilot from the ArduPilot documentation, for PX4 from the vehicle or its web address. Changes wait until you write them. A loaded `.param` file shows its differences from the vehicle first. |
+| **Connections** | USB and SiK/RFD radios connect automatically and reconnect after a fault. Serial, UDP and TCP links. Many vehicles at a time: a vehicle that loses its link stays marked on the map. |
+| **RTK** | NTRIP client with a mountpoint list and GGA for VRS casters, and a u-blox base station with survey-in or a fixed position. Data rate and total data of the corrections. A note tells when the corrections cannot give an RTK fix, for example with a receiver without RTK. |
 | **Tools** | MAVLink inspector, ADS-B traffic, offline satellite maps. |
 | **Settings** | Bright and dark theme, units, video source, map imagery, autoconnect and flight defaults. Spoken announcements (speech-dispatcher or eSpeak NG on Linux, the Windows speech engine, `say` on macOS). |
 
@@ -43,14 +55,49 @@
 
 <table>
   <tr>
-    <td><img src="docs/screenshots/sensors.jpg" alt="Setup: sensor calibration"></td>
-    <td><img src="docs/screenshots/params.jpg" alt="Parameters in groups by function"></td>
+    <td width="50%"><img src="docs/screenshots/gps.jpg" alt="Vehicle GPS window with the fix and satellite graph"><br><sub><b>Vehicle GPS</b>: all GPS values and the fix and satellite graph</sub></td>
+    <td width="50%"><img src="docs/screenshots/osd.jpg" alt="Setup, OSD: layout editor with an HD OSD"><br><sub><b>OSD editor</b>: an HD MSP DisplayPort layout of a real vehicle</sub></td>
   </tr>
   <tr>
-    <td><img src="docs/screenshots/links.jpg" alt="Connections: links, NTRIP and RTK base station"></td>
-    <td><img src="docs/screenshots/inspector.jpg" alt="MAVLink inspector"></td>
+    <td><img src="docs/screenshots/firmware.jpg" alt="Setup, Firmware: installed and available versions"><br><sub><b>Firmware</b>: installed and available versions for the board</sub></td>
+    <td><img src="docs/screenshots/sensors.jpg" alt="Setup, Sensors: calibration and compasses"><br><sub><b>Sensors</b>: calibration and the compass list</sub></td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/params.jpg" alt="Parameters in groups by function"><br><sub><b>Parameters</b>: groups by function, with descriptions</sub></td>
+    <td><img src="docs/screenshots/links.jpg" alt="Links and RTK corrections"><br><sub><b>Connections</b>: links, NTRIP and the RTK base station</sub></td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/inspector.jpg" alt="MAVLink inspector"><br><sub><b>MAVLink inspector</b>: all messages with their rates</sub></td>
+    <td></td>
   </tr>
 </table>
+
+## Tests on real hardware
+
+These functions were tested with real hardware: an ArduPilot 4.7 flight controller (STM32H7) on USB, a 4-in-1 AM32
+ESC, a u-blox GNSS receiver without RTK, a digital video system with an HD OSD, and a public CORS caster. The
+vehicle did not fly in these tests, and nothing was armed.
+
+| Area | Tested on hardware | Result |
+| --- | --- | --- |
+| USB link | Autoconnect, heartbeat, telemetry, `AUTOPILOT_VERSION` | ✅ |
+| Parameters | Complete download, groups, descriptions of ArduPilot 4.7 | ✅ |
+| Vehicle GPS | Fix, satellites, DOP and accuracy from `GPS_RAW_INT`; DGPS from SBAS | ✅ |
+| Firmware | Board name, installed version, versions on the release server | ✅ |
+| ESC (AM32) | Read of four ESCs; write of one setting with read-back; the ESCs use the new settings after a power cycle | ✅ |
+| ESC startup tunes | Decode of the tunes on the ESCs | ✅ |
+| OSD | Read of an HD MSP DisplayPort layout (50 × 18) into the editor | ✅ |
+| NTRIP | Mountpoint list of a public caster; RTCM messages of a real network as test data | ✅ |
+| Sensor calibration | | ⏳ Not tested |
+| Firmware flash | | ⏳ Not tested |
+| RTK fix with an RTK receiver | | ⏳ Not tested |
+| Flight, missions, video | | ⏳ Not tested |
+| Windows package | | ⏳ Not tested |
+
+> [!IMPORTANT]
+> Test a new function on the ground first, with the propellers removed. The procedures for the open tests are in
+> [TODO.md](TODO.md), and the safety rules for tests with a real vehicle are in
+> [testing/README.md](testing/README.md).
 
 ## Download
 
@@ -61,7 +108,8 @@ Get the packages from the [releases](https://github.com/Reutertu3/oxidegroundcon
 | Linux (glibc 2.35 or newer) | `OxideGroundControl-<version>-x86_64.AppImage` | All GStreamer sources |
 | Windows 10 and 11 | `OxideGroundControl-<version>-x86_64-portable.exe`, one file, no installation | RTP/H.264 on UDP |
 
-On Linux, add your user to the `dialout` group (`uucp` on Arch) for USB devices.
+> [!TIP]
+> On Linux, add your user to the `dialout` group (`uucp` on Arch) for USB devices.
 
 ## Build from source
 
@@ -79,10 +127,13 @@ To make the release packages, refer to [packaging/README.md](packaging/README.md
 
 ## Documentation
 
-- [CHANGELOG.md](CHANGELOG.md): changes in each release
-- [TODO.md](TODO.md): tests on real hardware and work that is not done
-- [DESIGN.md](DESIGN.md): fonts, colours and spacing of the interface
-- [AGENTS.md](AGENTS.md): rules for contributors and coding agents
+| File | Content |
+| --- | --- |
+| [CHANGELOG.md](CHANGELOG.md) | The changes in each release |
+| [TODO.md](TODO.md) | Tests on real hardware and work that is not done |
+| [DESIGN.md](DESIGN.md) | Fonts, colours and spacing of the interface |
+| [testing/README.md](testing/README.md) | Automatic checks, UI screenshots and the safety rules for real vehicles |
+| [AGENTS.md](AGENTS.md) | Rules for contributors and coding agents |
 
 ## Licence
 

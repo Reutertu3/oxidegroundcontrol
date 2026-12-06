@@ -541,6 +541,28 @@ fn mode_slot(pwm: u16) -> usize {
         .count()
 }
 
+/// The flight-mode slot (0–5) as PX4 finds it (RCUpdate.cpp): the PWM normalised to −1…1 with the channel's min, trim,
+/// max and dead zone, then 6 slots over −1.05…1.05.
+fn px4_mode_slot(pwm: u16, [min, trim, max, dz]: [f32; 4], reversed: bool) -> usize {
+    let pwm = f32::from(pwm);
+    let mut value = if pwm > trim + dz {
+        (pwm - trim - dz) / (max - trim - dz)
+    } else if pwm < trim - dz {
+        (pwm - trim + dz) / (trim - min - dz)
+    } else {
+        0.0
+    };
+    if reversed {
+        value = -value;
+    }
+    // A bad calibration (max at trim) gives NaN or infinity: clamp maps infinity, NaN becomes slot 0.
+    let value = if value.is_nan() { -1.0 } else { value.clamp(-1.0, 1.0) };
+    const SLOTS: f32 = 6.0;
+    let (low, high) = (-1.05, 1.05);
+    let slot = ((value - low) * SLOTS + 1.0 / SLOTS) / (high - low) + 1.0 / SLOTS;
+    (slot as usize).min(5)
+}
+
 fn option_name(options: Options, value: f64) -> String {
     options
         .iter()
@@ -1202,6 +1224,7 @@ impl App {
         theme::section(ui, c.sensor.name());
         let (status, color) = match &c.state {
             CalState::Running => ("In progress".to_string(), theme::command()),
+            CalState::Review => ("Waiting for Accept".to_string(), theme::caution()),
             CalState::Done => ("Done".to_string(), theme::engaged()),
             CalState::Failed(why) => (why.clone(), theme::warning()),
         };
@@ -1257,6 +1280,14 @@ impl App {
         ui.horizontal(|ui| {
             if c.awaiting_position.is_some() && ui.add(theme::primary("Next")).clicked() {
                 self.cmd(VehicleCmd::CalibrationNext);
+            }
+            if c.state == CalState::Review
+                && ui
+                    .add(theme::primary("Accept"))
+                    .on_hover_text("Save the new offsets on the vehicle")
+                    .clicked()
+            {
+                self.cmd(VehicleCmd::AcceptCalibration);
             }
             if c.running() && ui.button("Cancel").clicked() {
                 self.cmd(VehicleCmd::CancelCalibration);
@@ -1405,7 +1436,20 @@ impl App {
         let active = channel
             .filter(|&c| c > 0)
             .and_then(|c| v.rc.get(c - 1))
-            .map(|&pwm| mode_slot(pwm));
+            .map(|&pwm| match v.firmware {
+                Firmware::Px4 => {
+                    let n = channel.unwrap_or(0);
+                    let p = |name: &str, default: f32| {
+                        s.params
+                            .params
+                            .get(&format!("RC{n}_{name}"))
+                            .map_or(default, |p| p.value as f32)
+                    };
+                    let range = [p("MIN", 1000.0), p("TRIM", 1500.0), p("MAX", 2000.0), p("DZ", 10.0)];
+                    px4_mode_slot(pwm, range, p("REV", 1.0) < 0.0)
+                }
+                _ => mode_slot(pwm),
+            });
         let channels: Vec<(f64, String)> = (0..=16)
             .map(|c| {
                 (
@@ -1604,12 +1648,18 @@ impl App {
             let plug = ui
                 .add_enabled(ready, flash)
                 .on_hover_text("Unplug the board first, press Flash, then plug it in");
+            let usb = on_usb(sh, s.link);
             let reboot = ui
                 .add_enabled(
-                    ready && s.vehicle.connected() && !s.vehicle.armed,
+                    ready && usb && s.vehicle.connected() && !s.vehicle.armed,
                     egui::Button::new("Reboot vehicle and flash"),
                 )
-                .on_hover_text("Only when the vehicle is connected by USB");
+                .on_hover_text("Restarts the vehicle into its bootloader and flashes it")
+                .on_disabled_hover_text(if usb {
+                    "Connect the vehicle, disarmed"
+                } else {
+                    "Only for a flight controller on USB: on another link, the bootloader cannot be reached"
+                });
             if !(plug.clicked() || reboot.clicked()) {
                 return;
             }
@@ -1834,6 +1884,14 @@ impl App {
     }
 }
 
+/// The link is a USB port of a flight controller. Only there the bootloader comes up on the same cable after the reboot.
+fn on_usb(sh: &Shared, link: u32) -> bool {
+    sh.links.iter().find(|l| l.id == link).is_some_and(|l| match &l.kind {
+        crate::comms::LinkKind::Serial { port, .. } => sh.ports.iter().any(|p| &p.name == port && p.flight_controller),
+        _ => false,
+    })
+}
+
 fn ardupilot_modes(s: &VehicleCtx) -> Vec<(f64, &'static str)> {
     s.vehicle.modes().iter().map(|(n, m)| (*m as f64, *n)).collect()
 }
@@ -1841,6 +1899,42 @@ fn ardupilot_modes(s: &VehicleCtx) -> Vec<(f64, &'static str)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reboot_and_flash_only_on_the_usb_port_of_a_flight_controller() {
+        use crate::comms::{LinkKind, PortInfo};
+        use crate::manager::LinkView;
+        let port = |name: &str, flight_controller| PortInfo {
+            name: name.into(),
+            label: String::new(),
+            autoconnect_baud: None,
+            bootloader: false,
+            flight_controller,
+        };
+        let link = |id, kind| LinkView {
+            id,
+            kind,
+            auto: false,
+            info: Default::default(),
+        };
+        let serial = |port: &str| LinkKind::Serial {
+            port: port.into(),
+            baud: 115_200,
+        };
+        let sh = Shared {
+            links: vec![
+                link(1, serial("/dev/ttyACM0")),
+                link(2, serial("/dev/ttyUSB0")),
+                link(3, LinkKind::UdpListen { port: 14550 }),
+            ],
+            ports: vec![port("/dev/ttyACM0", true), port("/dev/ttyUSB0", false)],
+            ..Default::default()
+        };
+        assert!(on_usb(&sh, 1));
+        assert!(!on_usb(&sh, 2), "a telemetry radio");
+        assert!(!on_usb(&sh, 3), "UDP");
+        assert!(!on_usb(&sh, 4), "no link");
+    }
 
     #[test]
     fn rc_bars_glide_to_the_received_values() {
@@ -1923,5 +2017,28 @@ mod tests {
         assert_eq!(mode_slot(1300), 1);
         assert_eq!(mode_slot(1500), 3);
         assert_eq!(mode_slot(2000), 5);
+    }
+
+    #[test]
+    fn px4_mode_slots_follow_the_channel_calibration() {
+        let range = [1000.0, 1500.0, 2000.0, 10.0];
+        // The slot edges of PX4 for this range and dead zone: about 1105, 1276, 1448, 1639 and 1811 µs.
+        let slots: Vec<usize> = [1000, 1103, 1107, 1274, 1278, 1446, 1450, 1637, 1641, 1809, 1813, 2000]
+            .iter()
+            .map(|&pwm| px4_mode_slot(pwm, range, false))
+            .collect();
+        assert_eq!(slots, [0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5]);
+        // A three-position switch at 1000, 1500 and 2000 µs gives slots 1, 4 and 6 in PX4 (0, 3 and 5 here).
+        let three: Vec<usize> = [1000, 1500, 2000]
+            .iter()
+            .map(|&p| px4_mode_slot(p, range, false))
+            .collect();
+        assert_eq!(three, [0, 3, 5]);
+        assert_eq!(px4_mode_slot(1000, range, true), 5, "reversed");
+        assert_eq!(
+            px4_mode_slot(1900, [1000.0, 1500.0, 1500.0, 0.0], false),
+            5,
+            "bad calibration"
+        );
     }
 }

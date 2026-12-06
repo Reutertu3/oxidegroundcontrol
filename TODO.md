@@ -47,7 +47,7 @@ Do each calibration on PX4 and on ArduPilot.
 | Sensor | PX4 | ArduPilot | Special risk |
 | --- | --- | --- | --- |
 | Accelerometer | Not tested | Not tested | ArduPilot needs the Next button for each position. |
-| Compass | Not tested | Not tested | The simulator does not send MAG_CAL messages. The ArduPilot flow is not examined. |
+| Compass | Not tested | Not tested | The simulator does not send MAG_CAL messages. The ArduPilot flow (Accept after the result) is not examined. |
 | Gyroscope | Not tested | Not tested | |
 | Level horizon | Not tested | Not tested | |
 | Barometer | Not tested | Not tested | |
@@ -58,13 +58,14 @@ For each calibration, make sure that:
 - The orientation chips change to green when a side is complete.
 - Cancel stops the calibration on the vehicle.
 - The vehicle keeps the new values after a reboot.
+- ArduPilot compass: the offsets do not change before Accept. Cancel in the review keeps the old offsets.
 
 ### 1.4 Radio, flight modes, frame and safety
 
 1. Calibrate a real transmitter. Make sure that the RCn_MIN, RCn_MAX and RCn_TRIM values are correct.
 2. Make sure that the software does not change the channels that you did not move.
-3. On PX4, move the mode switch to each position. Make sure that the correct position shows as ACTIVE.
-   The software uses the ArduPilot PWM limits. The PX4 limits can be different.
+3. On PX4, move the mode switch to each position. Make sure that the correct position shows as ACTIVE. The software
+   uses the PX4 slot calculation with the calibration of the channel (unit test only).
 4. Make sure that the PX4 airframe IDs 8001, 13000 and 50000 are correct for the current PX4 release.
 5. Change the ArduPilot frame class and frame type. Reboot. Make sure that the vehicle uses the new frame.
 6. Change each safety parameter. Make sure that the vehicle accepts the value.
@@ -75,7 +76,8 @@ WARNING: A failed flash can make the board unserviceable until you flash it agai
 you can recover.
 
 1. Do a flash with the procedure "unplug, push Flash, connect". Make sure that the software finds the bootloader.
-2. Do a flash with "Reboot vehicle and flash" on a vehicle that is connected by USB.
+2. Do a flash with "Reboot vehicle and flash" on a vehicle that is connected by USB. Make sure that the button is
+   not available on UDP or on a telemetry radio.
 3. Use a file for a different board. Make sure that the software stops before it erases the flash.
 4. Make sure that the CRC check passes on a correct flash.
 5. Make sure that the links open again after the flash.
@@ -250,10 +252,6 @@ against a simulated u-blox receiver on a pseudo-terminal only.
 ### 2.2 Known limits
 
 - The bootloader protocol revision 2 is not supported. Revisions 3 to 5 are supported.
-- "Reboot vehicle and flash" does not examine the link type. Use it only when the vehicle is connected by USB.
-- The ArduPilot compass calibration saves the values automatically, as in Mission Planner. There is no step for
-  the user to accept or reject the result.
-- The mode switch position on PX4 uses the ArduPilot PWM limits (refer to 1.4 step 3).
 - The map overlays (vehicle, route, traffic labels) use the dark palette in both themes. They have black outlines
   for contrast on the map imagery.
 - egui cannot blur the background. The panels use transparency and a highlight to look like glass.
@@ -268,7 +266,6 @@ that autopilot. QGroundControl is the reference for PX4 mode. Mission Planner is
 
 ArduPilot mode needs these Mission Planner functions:
 
-- Compare a `.param` file with the vehicle side by side before the load (the load and the documentation are done).
 - DataFlash log download, graphs and analysis.
 - All ArduPilot setup pages: servo outputs, optional hardware (rangefinder, airspeed, optical
   flow, OSD) and MAVLink signing.
@@ -280,5 +277,4 @@ groups of the file. Changes wait for "Write", as in ArduPilot mode. Still to do:
 
 - Decide if PX4 mode sends each change at once, as QGroundControl does.
 - Older PX4 releases (before 1.13) send COMPONENT_INFORMATION, not COMPONENT_METADATA. They get no documentation.
-- A parameter file on a web server (`uri` with https) is not read. Only files on the vehicle (`mftp://`) are read.
 

@@ -36,6 +36,7 @@ impl App {
             self.param_changes_of = owner;
             self.param_edit = None;
             self.param_batch.clear();
+            self.param_compare = None;
         }
     }
 
@@ -120,6 +121,7 @@ impl App {
     }
 
     pub(super) fn params_panel(&mut self, ctx: &egui::Context, s: &VehicleCtx) {
+        self.param_compare_modal(ctx);
         let (docs, docs_note) = self.param_docs(ctx, s);
         let screen = ctx.content_rect();
         let size = egui::vec2(
@@ -189,6 +191,7 @@ impl App {
             return match &s.px4_docs {
                 Px4Docs::Idle => (None, String::new()),
                 Px4Docs::Asked(_) | Px4Docs::Reading(..) => (None, "Loading the descriptions from the vehicle…".into()),
+                Px4Docs::Downloading(..) => (None, "Downloading the descriptions…".into()),
                 Px4Docs::Ready(docs) => (Some(docs.clone()), "Descriptions from the vehicle".into()),
                 Px4Docs::Failed(e) => (None, format!("No descriptions: {e}")),
             };
@@ -524,6 +527,7 @@ impl App {
         }
     }
 
+    /// Reads a parameter file and shows its differences from the vehicle. The selected ones become changes.
     fn load_params(&mut self, params: &BTreeMap<String, Param>) {
         let Some(path) = rfd::FileDialog::new()
             .add_filter("Parameter file", &["param", "parm", "params", "txt"])
@@ -536,32 +540,179 @@ impl App {
             Ok(text) => text,
             Err(e) => return self.notify(format!("Could not open the file: {e}")),
         };
-        let (mut changes, mut unknown, mut invalid) = (0, 0, Vec::new());
-        for (name, value) in read_file(&text) {
-            match params.get(&name) {
-                None => unknown += 1,
-                Some(p) if check_value(value, p.ptype).is_err() => invalid.push(name),
-                Some(p) if same(value, p.value) => {
-                    self.param_changes.remove(&name);
-                }
-                Some(_) => {
-                    self.param_changes.insert(name, value);
-                    changes += 1;
-                }
-            }
+        let name = path
+            .file_name()
+            .map_or(String::new(), |n| n.to_string_lossy().into_owned());
+        let c = compare(name, params, read_file(&text));
+        if c.rows.is_empty() {
+            let notes = c.notes().join(" ");
+            self.stage_comparison(c);
+            self.notify(format!("The file has the values of the vehicle. {notes}"));
+        } else {
+            self.param_compare = Some(c);
         }
-        let unknown = match unknown {
-            0 => String::new(),
-            n => format!(" {n} parameters of the file are not on the vehicle."),
-        };
-        let invalid = match invalid.as_slice() {
-            [] => String::new(),
-            names => format!(" These values do not fit their type: {}.", names.join(", ")),
-        };
-        self.notify(format!(
-            "{changes} changes from the file. Write them to send them to the vehicle.{unknown}{invalid}"
-        ));
     }
+
+    /// Stages the selected differences. Staged changes of parameters that have the value of the file go.
+    fn stage_comparison(&mut self, c: Comparison) {
+        for name in &c.same {
+            self.param_changes.remove(name);
+        }
+        for d in c.rows.iter().filter(|d| d.selected) {
+            self.param_changes.insert(d.name.clone(), d.file);
+        }
+    }
+
+    /// The differences of a parameter file from the vehicle, before they become changes.
+    pub(super) fn param_compare_modal(&mut self, ctx: &egui::Context) {
+        let Some(c) = &mut self.param_compare else { return };
+        let (mut stage, mut close) = (false, false);
+        let modal = egui::Modal::new(egui::Id::unique("param_compare")).show(ctx, |ui| {
+            ui.set_width(COMPARE_WIDTH);
+            theme::title(ui, &format!("Compare {}", c.file));
+            ui.add_space(theme::SPACE_2);
+            ui.label(format!(
+                "{} values of the file are different from the vehicle, {} are the same.",
+                c.rows.len(),
+                c.same.len()
+            ));
+            for note in c.notes() {
+                ui.label(theme::caption(note).color(theme::caution()));
+            }
+            ui.add_space(theme::SPACE_2);
+            ui.horizontal(|ui| {
+                if ui.button("Select all").clicked() {
+                    c.rows.iter_mut().for_each(|d| d.selected = true);
+                }
+                if ui.button("Select none").clicked() {
+                    c.rows.iter_mut().for_each(|d| d.selected = false);
+                }
+            });
+            ui.add_space(theme::SPACE_1);
+            egui::ScrollArea::vertical()
+                .max_height(ctx.content_rect().height() * 0.55)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    egui::Grid::new("param_compare_rows")
+                        .num_columns(4)
+                        .striped(true)
+                        .spacing([theme::SPACE_4, theme::SPACE_1])
+                        .show(ui, |ui| {
+                            ui.label("");
+                            ui.label(theme::caption("Parameter"));
+                            ui.label(theme::caption("Vehicle"));
+                            ui.label(theme::caption("File"));
+                            ui.end_row();
+                            for d in &mut c.rows {
+                                ui.checkbox(&mut d.selected, "");
+                                ui.label(theme::data(&d.name));
+                                ui.label(theme::data(format_value(d.vehicle, d.integer)).color(theme::muted()));
+                                ui.label(theme::data(format_value(d.file, d.integer)));
+                                ui.end_row();
+                            }
+                        });
+                });
+            ui.add_space(theme::SPACE_4);
+            let n = c.rows.iter().filter(|d| d.selected).count();
+            ui.horizontal(|ui| {
+                let label = format!("Stage {n} {}", if n == 1 { "change" } else { "changes" });
+                stage = ui
+                    .add_enabled(n > 0, theme::primary(&label))
+                    .on_hover_text("The values become changes. Write them to send them to the vehicle.")
+                    .clicked();
+                close = ui.button("Cancel").clicked();
+            });
+        });
+        if stage && let Some(c) = self.param_compare.take() {
+            let n = c.rows.iter().filter(|d| d.selected).count();
+            self.stage_comparison(c);
+            self.notify(format!(
+                "{n} changes from the file. Write them to send them to the vehicle."
+            ));
+        } else if close || modal.should_close() {
+            self.param_compare = None;
+        }
+    }
+}
+
+/// Fits the name, the two values and the notes of the comparison.
+const COMPARE_WIDTH: f32 = 640.0;
+
+/// A parameter file beside the parameters of the vehicle.
+pub(super) struct Comparison {
+    file: String,
+    /// The values that are different, all selected at first.
+    rows: Vec<Difference>,
+    same: Vec<String>,
+    /// Parameters of the file that the vehicle does not have.
+    unknown: Vec<String>,
+    /// Values that do not fit the type of the parameter.
+    invalid: Vec<String>,
+}
+
+struct Difference {
+    name: String,
+    vehicle: f64,
+    file: f64,
+    integer: bool,
+    selected: bool,
+}
+
+impl Comparison {
+    fn notes(&self) -> Vec<String> {
+        let mut notes = Vec::new();
+        if !self.unknown.is_empty() {
+            notes.push(format!(
+                "{} parameters of the file are not on the vehicle: {}.",
+                self.unknown.len(),
+                short_list(&self.unknown)
+            ));
+        }
+        if !self.invalid.is_empty() {
+            notes.push(format!(
+                "These values do not fit their type: {}.",
+                short_list(&self.invalid)
+            ));
+        }
+        notes
+    }
+}
+
+/// The first names of a list, and how many more.
+fn short_list(names: &[String]) -> String {
+    const SHOWN: usize = 8;
+    let mut text = names.iter().take(SHOWN).cloned().collect::<Vec<_>>().join(", ");
+    if names.len() > SHOWN {
+        text += &format!(" and {} more", names.len() - SHOWN);
+    }
+    text
+}
+
+/// Compares the values of a file with the vehicle. For a name that the file has more than once, the last value counts.
+fn compare(file: String, params: &BTreeMap<String, Param>, values: Vec<(String, f64)>) -> Comparison {
+    let values: BTreeMap<String, f64> = values.into_iter().collect();
+    let mut c = Comparison {
+        file,
+        rows: Vec::new(),
+        same: Vec::new(),
+        unknown: Vec::new(),
+        invalid: Vec::new(),
+    };
+    for (name, value) in values {
+        match params.get(&name) {
+            None => c.unknown.push(name),
+            Some(p) if check_value(value, p.ptype).is_err() => c.invalid.push(name),
+            Some(p) if same(value, p.value) => c.same.push(name),
+            Some(p) => c.rows.push(Difference {
+                name,
+                vehicle: p.value,
+                file: value,
+                integer: is_integer(p.ptype),
+                selected: true,
+            }),
+        }
+    }
+    c
 }
 
 /// The outcome of the last write of a parameter, beside its value.
@@ -608,4 +759,44 @@ fn tooltip(m: &Meta, integer: bool) -> String {
         out += "\n\nRead-only.";
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_compares_with_the_vehicle() {
+        let param = |value, ptype| Param { value, ptype };
+        let params: BTreeMap<String, Param> = [
+            ("ATC_RAT_RLL_P", param(0.135, MavParamType::MAV_PARAM_TYPE_REAL32)),
+            ("FRAME_CLASS", param(1.0, MavParamType::MAV_PARAM_TYPE_INT8)),
+            ("SERIAL1_BAUD", param(57.0, MavParamType::MAV_PARAM_TYPE_INT32)),
+        ]
+        .into_iter()
+        .map(|(n, p)| (n.to_string(), p))
+        .collect();
+        let file = read_file(
+            "ATC_RAT_RLL_P,0.15\nFRAME_CLASS,1\nFRAME_CLASS,2\nSERIAL1_BAUD,57.000001\nGONE_PARAM,3\nSERIAL1_BAUD,57\n\
+             FRAME_TYPE,1\n",
+        );
+        let c = compare("copter.param".into(), &params, file);
+        let names: Vec<&str> = c.rows.iter().map(|d| d.name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["ATC_RAT_RLL_P", "FRAME_CLASS"],
+            "the last value of a name counts"
+        );
+        assert!(c.rows.iter().all(|d| d.selected));
+        assert_eq!((c.rows[1].vehicle, c.rows[1].file, c.rows[1].integer), (1.0, 2.0, true));
+        assert_eq!(c.same, ["SERIAL1_BAUD"]);
+        assert_eq!(c.unknown, ["FRAME_TYPE", "GONE_PARAM"]);
+        assert_eq!(c.notes().len(), 1);
+
+        let c = compare("x".into(), &params, read_file("FRAME_CLASS,1.5\n"));
+        assert_eq!(c.invalid, ["FRAME_CLASS"], "not an integer");
+
+        let many: Vec<String> = (0..10).map(|i| format!("P{i}")).collect();
+        assert_eq!(short_list(&many), "P0, P1, P2, P3, P4, P5, P6, P7 and 2 more");
+    }
 }

@@ -55,6 +55,8 @@ pub enum VehicleCmd {
     Clear(Kind),
     Calibrate(Sensor),
     CalibrationNext,
+    /// ArduPilot compass: save the offsets of the calibration.
+    AcceptCalibration,
     CancelCalibration,
     Reboot {
         bootloader: bool,
@@ -1122,6 +1124,7 @@ fn vehicle_command(v: &mut VehicleCtx, cmd: VehicleCmd, now: Instant) -> Vec<Mav
             out.push(msg);
         }
         VehicleCmd::CalibrationNext => out.extend(v.calibration.as_mut().and_then(|c| c.confirm_position())),
+        VehicleCmd::AcceptCalibration => out.extend(v.calibration.as_mut().and_then(|c| c.accept())),
         VehicleCmd::CancelCalibration => out.extend(v.calibration.as_mut().map(|c| c.cancel())),
         VehicleCmd::Command(cmd, p) => {
             let to_camera = matches!(

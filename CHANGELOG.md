@@ -6,6 +6,8 @@ All important changes to OxideGroundControl are in this file. The format follows
 
 ## [Unreleased]
 
+## [0.2.6] - 2026-12-06
+
 ### Added
 
 - **Vehicle GPS:** A graph of the fix type and the satellite count over the last 2 h.
@@ -15,8 +17,25 @@ All important changes to OxideGroundControl are in this file. The format follows
 - **RTK:** A note in the NTRIP tab and in the GPS window when the corrections cannot give an RTK fix: at once
   when the receiver has no RTK (for example the u-blox M10), else after 3 min of correction data without RTK float
   or RTK fixed.
+- **Parameters:** "Load from file…" first compares the file with the vehicle. A list shows each value that is
+  different, with the value of the vehicle and of the file. Only the selected values become changes. The list also
+  gives the parameters that the vehicle does not have and the values that do not fit their type.
+- **Parameters, PX4:** The parameter documentation also comes from a web server (`https`), when the vehicle gives
+  that address or when the read of the file on the vehicle fails.
 
 ### Changed
+
+- **Setup, Sensors:** The ArduPilot compass calibration does not save the offsets automatically. When all compasses
+  have a result, Accept saves the offsets and Cancel keeps the old ones, as in QGroundControl.
+- **Setup, Flight modes:** On PX4, the active switch position comes from the PX4 slot calculation with the
+  RCn_MIN, RCn_TRIM, RCn_MAX, RCn_DZ and RCn_REV of the channel. Before, it used the PWM limits of ArduPilot.
+- **Windows:** The Links, MAVLink inspector and Offline maps windows are above the Messages and Video panels of the
+  Fly view. Before, these panels covered a part of the windows. The inspector starts below the top bar and gets
+  lower on a low screen.
+- **README:** New screenshots (GPS window, OSD editor, Firmware tab) and a list of the functions that were tested
+  on real hardware.
+- **Setup, Firmware:** "Reboot vehicle and flash" is available only for a flight controller on USB. On another
+  link (UDP, TCP, a telemetry radio), the bootloader cannot be reached after the reboot.
 
 - **Vehicle GPS:** The fix DGPS shows as "DGPS (SBAS or RTCM)": SBAS satellites also give a DGPS fix, and MAVLink
   does not tell the source. The values are in two pairs of columns, and the graph gets lower on a low screen.
@@ -525,6 +544,7 @@ The first release. The functions are not yet tested on real hardware. Refer to [
 - Under Wine, the Windows exe starts only with `WGPU_BACKEND=vulkan`.
 - More limits are in [TODO.md](https://github.com/Reutertu3/oxidegroundcontrol/blob/master/TODO.md), section 2.2.
 
+[0.2.6]: https://github.com/Reutertu3/oxidegroundcontrol/releases/tag/v0.2.6
 [0.2.5]: https://github.com/Reutertu3/oxidegroundcontrol/releases/tag/v0.2.5
 [0.2.4]: https://github.com/Reutertu3/oxidegroundcontrol/releases/tag/v0.2.4
 [0.2.3]: https://github.com/Reutertu3/oxidegroundcontrol/releases/tag/v0.2.3

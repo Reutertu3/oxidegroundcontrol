@@ -176,6 +176,9 @@ No pill shapes. Inner radius is never larger than the outer radius.
 - Setup, Parameters and Settings: one centred panel, maximum `PANEL_WIDTH` (1040) wide. The map behind it is
   dimmed. The width does not change with the tab: content that is wider scrolls in the panel.
 - Links and RTK corrections: a window of `LINKS_WIDTH` (860) for all tabs.
+- Windows (Links, Vehicle GPS, Battery, MAVLink inspector, Offline maps) use the `Foreground` order: the Messages
+  and Video panels of the Fly view must not cover them. A window with a fixed height starts below the top bar
+  (`content_top` + `SPACE_6`) and gets lower on a low screen.
 - Vehicle GPS and Battery: windows of `GPS_WIDTH` and `BATTERY_WIDTH` (640), from a click on their readouts in the
   top bar (`theme::clickable_readouts`). On hover the readouts look like a button: `hover` fill (`pressed` while pressed) and a `control_stroke` frame, with the 80 ms colour change. While the window is open they have a `command` frame.
   The discharge graph is `BATTERY_GRAPH_HEIGHT` (220) high: voltage in `text`, current in `command`. The GPS graph

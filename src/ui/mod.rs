@@ -201,6 +201,8 @@ pub struct App {
     /// Values that the operator changed and did not write yet, and the vehicle (ID, generation) they belong to.
     param_changes: std::collections::BTreeMap<String, f64>,
     param_changes_of: Option<(u8, u64)>,
+    /// A parameter file beside the vehicle, before its values become changes.
+    param_compare: Option<params::Comparison>,
     /// The parameters of the last "Write", for its outcome.
     param_batch: Vec<String>,
     /// Parameter documentation by vehicle type and firmware version.
@@ -352,6 +354,7 @@ impl App {
             popup_was_open: false,
             param_changes: Default::default(),
             param_changes_of: None,
+            param_compare: None,
             param_batch: Vec::new(),
             param_docs: Default::default(),
             show_links: false,

@@ -101,6 +101,8 @@ impl App {
         let mut open = self.show_links;
         egui::Window::new("Links and RTK corrections")
             .open(&mut open)
+            // Above the Messages and Video panels of the Fly view.
+            .order(egui::Order::Foreground)
             // Top-anchored: the tabs stay in place when a tab has another height.
             .anchor(Align2::CENTER_TOP, [0.0, theme::content_top(ctx) + theme::SPACE_6])
             .resizable(false)

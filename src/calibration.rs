@@ -63,6 +63,8 @@ const ACCELCAL_FAILED: u32 = 16_777_216;
 #[derive(Clone, PartialEq, Debug)]
 pub enum CalState {
     Running,
+    /// ArduPilot compass: all compasses have a result. The offsets are saved only after Accept.
+    Review,
     Done,
     Failed(String),
 }
@@ -88,6 +90,8 @@ pub struct Calibration {
     pub awaiting_position: Option<u32>,
     /// ArduPilot compass: progress and result per compass, by compass index.
     pub compasses: BTreeMap<u8, MagCal>,
+    /// ArduPilot compass: Accept is sent, the acknowledgement is not here yet.
+    saving: bool,
     target: Target,
     firmware: Firmware,
 }
@@ -96,11 +100,11 @@ impl Calibration {
     pub fn start(sensor: Sensor, target: Target, firmware: Firmware) -> (Self, MavMessage) {
         let ardupilot = firmware == Firmware::ArduPilot;
         let msg = if ardupilot && sensor == Sensor::Compass {
-            // All compasses, no retry, autosave, no delay, no reboot.
+            // All compasses, no retry, no autosave (the user accepts the result), no delay, no reboot.
             command(
                 target,
                 MavCmd::MAV_CMD_DO_START_MAG_CAL,
-                [0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0],
+                [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
             )
         } else {
             let mut p = [0.0; 7];
@@ -123,14 +127,27 @@ impl Calibration {
             current_side: None,
             awaiting_position: None,
             compasses: BTreeMap::new(),
+            saving: false,
             target,
             firmware,
         };
         (cal, msg)
     }
 
+    /// Running or waiting for Accept: Cancel is possible.
     pub fn running(&self) -> bool {
-        self.state == CalState::Running
+        matches!(self.state, CalState::Running | CalState::Review)
+    }
+
+    /// ArduPilot compass: saves the offsets of the review.
+    pub fn accept(&mut self) -> Option<MavMessage> {
+        if self.state != CalState::Review {
+            return None;
+        }
+        self.state = CalState::Running;
+        self.saving = true;
+        self.instruction = "Saving the offsets…".into();
+        Some(command(self.target, MavCmd::MAV_CMD_DO_ACCEPT_MAG_CAL, [0.0; 7]))
     }
 
     pub fn cancel(&mut self) -> MavMessage {
@@ -162,6 +179,7 @@ impl Calibration {
                 ) =>
             {
                 match a.result {
+                    MavResult::MAV_RESULT_ACCEPTED if self.state == CalState::Review => {}
                     MavResult::MAV_RESULT_ACCEPTED => {
                         // ArduPilot finishes these before acknowledging; PX4 acknowledges at the start.
                         let instant = matches!(self.sensor, Sensor::Gyro | Sensor::Level | Sensor::Baro);
@@ -174,6 +192,15 @@ impl Calibration {
                         let why = format!("{other:?}").replace("MAV_RESULT_", "").replace('_', " ");
                         self.finish(CalState::Failed(format!("Vehicle refused: {}", why.to_lowercase())));
                     }
+                }
+            }
+            MavMessage::COMMAND_ACK(a) if a.command == MavCmd::MAV_CMD_DO_ACCEPT_MAG_CAL && self.saving => {
+                self.saving = false;
+                if a.result == MavResult::MAV_RESULT_ACCEPTED {
+                    self.finish(CalState::Done);
+                    self.instruction = "Offsets saved. Reboot the vehicle to use them".into();
+                } else {
+                    self.finish(CalState::Failed("The vehicle did not save the offsets".into()));
                 }
             }
             MavMessage::COMMAND_LONG(c) if c.command == MavCmd::MAV_CMD_ACCELCAL_VEHICLE_POS => {
@@ -206,10 +233,13 @@ impl Calibration {
                 if ok {
                     cal.progress = 100;
                 }
-                if self.compasses.values().all(|c| c.ok.is_some()) {
+                // ArduPilot repeats the reports until Accept: only the first set ends the run.
+                if self.state == CalState::Running && !self.saving && self.compasses.values().all(|c| c.ok.is_some()) {
                     if self.compasses.values().all(|c| c.ok == Some(true)) {
-                        self.finish(CalState::Done);
-                        self.instruction = "Reboot the vehicle to use the new offsets".into();
+                        self.state = CalState::Review;
+                        self.progress = 100;
+                        self.instruction =
+                            "Examine the fitness. Accept saves the new offsets, Cancel keeps the old ones".into();
                     } else {
                         self.finish(CalState::Failed(
                             "Compass calibration failed. Try again away from metal, or set a relaxed fitness".into(),
@@ -346,6 +376,48 @@ mod tests {
         let first = c.compasses[&0];
         assert_eq!((first.progress, first.ok, first.fitness), (100, Some(true), Some(12.5)));
         c.handle(&report(1, MagCalStatus::MAG_CAL_FAILED));
+        assert!(matches!(c.state, CalState::Failed(_)));
+    }
+
+    #[test]
+    fn ardupilot_compass_saves_only_after_accept() {
+        let (mut c, start) = Calibration::start(Sensor::Compass, T, Firmware::ArduPilot);
+        assert!(
+            matches!(start, MavMessage::COMMAND_LONG(l) if l.param3 == 0.0),
+            "no autosave"
+        );
+        let report = MavMessage::MAG_CAL_REPORT(apm::MAG_CAL_REPORT_DATA {
+            compass_id: 0,
+            cal_status: MagCalStatus::MAG_CAL_SUCCESS,
+            fitness: 8.0,
+            ..Default::default()
+        });
+        assert!(c.accept().is_none(), "nothing to accept yet");
+        c.handle(&report);
+        assert_eq!(c.state, CalState::Review);
+        assert!(c.running(), "Cancel is possible");
+        c.handle(&report);
+        assert_eq!(c.state, CalState::Review, "a repeated report");
+        let ack = |result| {
+            MavMessage::COMMAND_ACK(apm::COMMAND_ACK_DATA {
+                command: MavCmd::MAV_CMD_DO_ACCEPT_MAG_CAL,
+                result,
+                ..Default::default()
+            })
+        };
+        c.handle(&ack(MavResult::MAV_RESULT_ACCEPTED));
+        assert_eq!(c.state, CalState::Review, "no Accept sent");
+        let accept = c.accept();
+        assert!(matches!(accept, Some(MavMessage::COMMAND_LONG(l)) if l.command == MavCmd::MAV_CMD_DO_ACCEPT_MAG_CAL));
+        c.handle(&report);
+        assert_eq!(c.state, CalState::Running, "a report while saving");
+        c.handle(&ack(MavResult::MAV_RESULT_ACCEPTED));
+        assert_eq!(c.state, CalState::Done);
+
+        let (mut c, _) = Calibration::start(Sensor::Compass, T, Firmware::ArduPilot);
+        c.handle(&report);
+        c.accept();
+        c.handle(&ack(MavResult::MAV_RESULT_FAILED));
         assert!(matches!(c.state, CalState::Failed(_)));
     }
 

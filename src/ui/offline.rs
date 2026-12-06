@@ -13,6 +13,8 @@ impl App {
         let source = self.map.source;
         egui::Window::new("Offline maps")
             .open(&mut open)
+            // Above the Messages and Video panels of the Fly view.
+            .order(egui::Order::Foreground)
             .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
             .resizable(false)
             .collapsible(false)

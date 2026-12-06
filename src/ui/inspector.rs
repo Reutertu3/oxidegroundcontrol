@@ -14,13 +14,17 @@ impl App {
         let mut open = self.show_inspector;
         egui::Window::new("MAVLink inspector")
             .open(&mut open)
-            .anchor(Align2::CENTER_CENTER, [0.0, 0.0])
+            // Above the Messages and Video panels of the Fly view, below the top bar.
+            .order(egui::Order::Foreground)
+            .anchor(Align2::CENTER_TOP, [0.0, theme::content_top(ctx) + theme::SPACE_6])
             .collapsible(false)
             .resizable(false)
-            .frame(theme::panel())
+            .frame(theme::panel().fill(theme::surface().to_opaque()))
             .show(ctx, |ui| {
                 ui.set_width(820.0);
-                ui.set_height(480.0);
+                // Lower on a low screen: the lists scroll.
+                let room = ctx.content_rect().bottom() - ui.cursor().top() - theme::SPACE_6 * 2.0;
+                ui.set_height(room.clamp(200.0, 480.0));
                 ui.horizontal_top(|ui| {
                     ui.vertical(|ui| {
                         ui.set_width(LIST_WIDTH);

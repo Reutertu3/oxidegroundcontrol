@@ -135,8 +135,15 @@ Still to do:
    ESCs did not change. A backup of all ESCs before the test is `4x_SEQURE_4IN1_F421_before_beep_test.bin`.
    Then all four ESCs to 0 and to 4 in one write each: after a power cycle the ESCs were silent, so the firmware
    uses the written settings. Done for the protocol layer; still to do in the user interface.
-   One read after the connect gave an error for ESC 1, and the next read was correct. Find the cause if it occurs
-   again. After the disconnect, MAVLink comes back after about 4 s.
+   After the disconnect, MAVLink comes back after about 4.5 s.
+   ESC 1 refuses the bootloader connect (4-way code 15) in some sessions. On 2026-12-06, with the battery connected
+   and Oxide not running, ESC 1 refused in about half of the reads, also for 10 s. ESC 2 to 4 refused only in the
+   first second after the start of the pass-through. Oxide now tries a refused connect for 3 s, and reads a refused
+   ESC again after the other ESCs. This makes the read correct more often, but not always. Find the cause: examine
+   the signal line of ESC 1, and compare with a read in the AM32 configurator. Test: `hardware::read_escs`
+   (testing/README.md).
+   On 2026-12-06 the beep volume of ESC 4 changed from 4 to 6 and back to 4 with `hardware::write_beep_volume`:
+   each time only this byte changed.
 4. Write: edit two ESCs that are selected together, and make sure that the other ESCs do not change.
 5. Restore a backup file from `~/.local/share/oxide-gcs/esc-backups` (Windows: `%APPDATA%\oxide-gcs\esc-backups`).
 6. Save the configuration, change one ESC, restore the configuration: only that ESC is written. Then restore one

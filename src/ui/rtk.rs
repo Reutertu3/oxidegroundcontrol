@@ -605,10 +605,6 @@ impl App {
             if !systems.is_empty() {
                 ui.label(theme::data(systems.join("    ")));
             }
-            ui.label(theme::caption(
-                "MAVLink does not tell the frequency bands (L1, L2, L5). The bars show the strongest signal of each \
-                 satellite.",
-            ));
             ui.add_space(theme::SPACE_2);
             if v.sky.is_empty() {
                 ui.label(theme::caption(
@@ -616,6 +612,10 @@ impl App {
                 ));
             } else {
                 sky_bars(ui, &v.sky, USED_NOTE);
+                ui.label(theme::caption(
+                    "MAVLink does not tell the frequency bands (L1, L2, L5). A bar shows the strongest signal of its \
+                     satellite.",
+                ));
             }
         }
 

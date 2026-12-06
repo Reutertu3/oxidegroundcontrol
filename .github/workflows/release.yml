@@ -42,9 +42,10 @@ jobs:
         with:
           path: dist
           merge-multiple: true
-      # The notes are the newest section of CHANGELOG.md.
+      # The notes are the section of the tagged version in CHANGELOG.md, not the Unreleased section above it.
       - run: |
-          awk '/^## \[/ {n++; next} n == 1' CHANGELOG.md > notes.md
+          awk -v head="## [${GITHUB_REF_NAME#v}]" '/^## \[/ {p = index($0, head) == 1; next} p' CHANGELOG.md > notes.md
+          test -s notes.md || { echo "CHANGELOG.md has no section $GITHUB_REF_NAME"; exit 1; }
           gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --notes-file notes.md
         env:
           GH_TOKEN: ${{ github.token }}

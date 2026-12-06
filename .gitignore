@@ -5,3 +5,6 @@
 /.claude/
 /skills-lock.json
 /assets/icon_gemini.jpeg
+
+# Tools of the live checks (testing/setup.sh)
+.tools/

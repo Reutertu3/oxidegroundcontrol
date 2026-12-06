@@ -30,25 +30,8 @@ cargo run                                            # the ground station
 
 Release packages: refer to [packaging/README.md](packaging/README.md).
 
-## Examine the UI with screenshots (Linux, KDE Wayland)
+## Testing, audits and checks
 
-An agent cannot click in the app: KWin does not let `xdotool` move the pointer. A capture of the active
-window (`spectacle -a`) can show other windows of the user. Do these steps:
-
-1. Make a temporary change that opens the screen to examine at start. For example, in `App::new` in
-   `src/ui/mod.rs`, set `view: View::Settings` and `settings_tab: settings::Tab::Gps`, or `show_links: true` and
-   `links_tab: links::LinksTab::Ntrip`.
-2. Build with `cargo build`, then remove the temporary change at once. Make sure that `git diff` does not show it.
-3. Start the app on XWayland, so that it has an X11 window ID:
-   `env -u WAYLAND_DISPLAY WINIT_UNIX_BACKEND=x11 setsid nohup ./target/debug/oxide-gcs >app.log 2>&1 </dev/null &`
-4. Get the window and set its size:
-   `W=$(xdotool search --name "^OxideGroundControl$" | head -1); xdotool windowsize $W 1440 900`
-5. Wait some seconds for map tiles and data. Then capture only this window:
-   `ffmpeg -loglevel error -y -f x11grab -window_id $W -i :0 -frames:v 1 shot.png`
-6. Stop the app: `pkill -f "^./target/debug/oxide-gcs"`. Do not stop an instance that the user started.
-7. Keep the screenshots in a temporary folder, and delete them after the check.
-
-## Commits
-
-Use Conventional Commits: `feat`, `fix`, `perf`, `refactor`, `docs`, `style`, `test`, `build`, `ci`, `chore`.
-Example: `fix(comms): reopen the serial port after a USB reset`.
+Read [testing/README.md](testing/README.md) before you examine the UI or a real vehicle. It has the safety rules,
+the screenshot procedure for KDE Wayland (`testing/screenshot.sh`) and the read-only vehicle report
+(`testing/vehicle_report.py`). Run `testing/check.sh` before each commit.

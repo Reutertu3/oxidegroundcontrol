@@ -594,8 +594,11 @@ impl Vehicle {
             MavMessage::GPS_RAW_INT(g) => {
                 self.gps_fix = g.fix_type;
                 self.satellites = g.satellites_visible;
-                self.hdop = (g.eph != u16::MAX).then(|| g.eph as f32 / 100.0);
-                self.gps_accuracy = (g.h_acc > 0).then(|| (g.h_acc as f32 / 1000.0, g.v_acc as f32 / 1000.0));
+                // u16::MAX: unknown. ArduPilot sends 9999 without a fix.
+                self.hdop = (g.eph < 9999).then(|| g.eph as f32 / 100.0);
+                // 0 and u32::MAX: unknown. ArduPilot sends u32::MAX without a fix.
+                let known = |a: u32| (a > 0 && a != u32::MAX).then_some(a as f32 / 1000.0);
+                self.gps_accuracy = known(g.h_acc).zip(known(g.v_acc));
             }
             MavMessage::MISSION_CURRENT(m) => self.mission_current = Some(m.seq),
             MavMessage::GPS_STATUS(g) => {
@@ -777,6 +780,15 @@ mod tests {
         v.apply(&header(1, 1), &raw);
         assert_eq!(v.hdop, Some(1.2));
         assert_eq!(v.gps_accuracy, Some((0.9, 1.4)));
+        let no_fix = MavMessage::GPS_RAW_INT(apm::GPS_RAW_INT_DATA {
+            h_acc: u32::MAX,
+            v_acc: u32::MAX,
+            eph: 9999,
+            ..Default::default()
+        });
+        v.apply(&header(1, 1), &no_fix);
+        assert_eq!((v.gps_accuracy, v.hdop), (None, None), "ArduPilot without a fix");
+        v.apply(&header(1, 1), &raw);
         let status = MavMessage::GPS_STATUS(apm::GPS_STATUS_DATA {
             satellites_visible: 2,
             satellite_prn: std::array::from_fn(|i| i as u8 + 3),

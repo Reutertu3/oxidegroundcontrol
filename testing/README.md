@@ -1,0 +1,136 @@
+# Testing, audits and checks
+
+This file tells how to examine OxideGroundControl: the automatic checks, the UI and a real vehicle. The text follows
+ASD-STE100 (Simplified Technical English).
+
+| Script | What it does | Changes the vehicle |
+| --- | --- | --- |
+| [check.sh](check.sh) | Format, tests and clippy in the two build configurations | No |
+| [setup.sh](setup.sh) | Installs pymavlink and pyserial in `.tools/venv` | No |
+| [screenshot.sh](screenshot.sh) | Starts Oxide on a given screen and captures its window | No |
+| [vehicle_report.py](vehicle_report.py) | Read-only report of a connected vehicle | No |
+| `cargo test hardware::read_escs -- --ignored` | Reads the ESCs through the flight controller | No |
+| `cargo test hardware::write_beep_volume -- --ignored` | Changes the beep volume of one ESC | Yes: one byte |
+
+## Safety rules
+
+- Do not write parameters, ESC settings or firmware to a vehicle without a clear request of the owner for that
+  write.
+- Do not arm a vehicle. Remove the propellers before a test with motors.
+- Do not show passwords. The NTRIP password is in `~/.local/share/oxide-gcs/app.ron`. If you must show the settings,
+  replace the password with stars.
+- Do not put a real home position, user name or password into a test fixture or into a commit.
+- A serial port has one user. Close Oxide before you use `vehicle_report.py`, and stop the report before you start
+  Oxide.
+- Do not stop an Oxide instance that the user started.
+
+## 1. Automatic checks
+
+Do these checks before each commit:
+
+```sh
+testing/check.sh
+```
+
+Add a test for each protocol or parser change. The parsers of vehicle data use real data as fixtures:
+
+| Fixture | Source | Test |
+| --- | --- | --- |
+| `src/testdata/sapos_*.rtcm` | SAPOS NRW, VRS_3_4G_NW and MAC_3_2G_NW, GGA at 51.2 N 7.0 E | `rtcm::tests` |
+| `REAL_ESC` in `src/esc.rs` | AM32 settings of the test drone | `esc::tests` |
+
+To capture a new RTCM fixture, connect to the caster with a GGA position that is not the home of a person. Keep
+one frame for each message type.
+
+## 2. The UI
+
+[OxideSim](https://github.com/Reutertu3/oxidesim) (`../OxideSim`) gives a simulated vehicle for UI changes.
+
+An agent cannot click in the app on KDE Wayland: KWin does not let `xdotool` move the pointer. A capture of the
+active window (`spectacle -a`) can show other windows of the user. Thus `screenshot.sh` does these steps:
+
+1. It sets start values in `App::new` (`src/ui/mod.rs`), builds Oxide, and puts the file back at once.
+2. It starts Oxide on XWayland, so that the window has an X11 window ID.
+3. It sets the window size to 1440 × 900, waits, and captures only this window with `ffmpeg -f x11grab -window_id`.
+4. It stops Oxide, and puts back the settings file. Oxide saves a `--link` in its settings.
+
+Examples:
+
+```sh
+testing/screenshot.sh /tmp/fly.png --link serial:/dev/ttyACM0:115200 --wait 10
+testing/screenshot.sh /tmp/gps.png view=View::Settings settings_tab=settings::Tab::Gps
+testing/screenshot.sh /tmp/ntrip.png show_links=true links_tab=links::LinksTab::Ntrip
+testing/screenshot.sh /tmp/params.png view=View::Params --link serial:/dev/ttyACM0:115200 --wait 25
+```
+
+Keep the screenshots in a temporary folder, and delete them after the check.
+
+Examine each screen for these faults:
+
+- The width of a panel or a window changes with the tab.
+- A window goes over the edge of the screen and does not scroll.
+- Text goes over its frame, or two labels are on top of each other.
+- A value that the vehicle does not know shows as a number (for example HDOP 99.99 or an accuracy of 4294967 m).
+- A text tells about a chart that is not there.
+
+## 3. A real vehicle
+
+Install the tools one time:
+
+```sh
+testing/setup.sh
+```
+
+Get a read-only report of the vehicle on USB:
+
+```sh
+.tools/venv/bin/python testing/vehicle_report.py              # the first /dev/serial/by-id/*ArduPilot*
+.tools/venv/bin/python testing/vehicle_report.py /dev/ttyACM0 --seconds 15 --params GPS1_TYPE,GPS_INJECT_TO
+```
+
+The report gives the message rates, the firmware version, GPS_RAW_INT, the GPS messages that the autopilot sends,
+the sensors that are enabled but not healthy, and some parameters. Compare the report with what Oxide shows
+(`screenshot.sh --link serial:...`).
+
+Known behaviour of ArduPilot 4.7 that Oxide must accept:
+
+- Without a fix, GPS_RAW_INT has `eph` 9999, `h_acc` and `v_acc` 4294967295 (unknown), and a position that is not
+  correct. GLOBAL_POSITION_INT has latitude and longitude 0. Oxide uses only GLOBAL_POSITION_INT for the position.
+- ArduPilot does not send GPS_STATUS. Thus Oxide cannot show the signal of the vehicle satellites.
+- Since 4.6, the GPS parameters are `GPS1_*` and `GPS2_*`. Before, they were `GPS_TYPE`, `GPS_TYPE2` and others.
+  Oxide must know the two names.
+- On USB without a battery, the voltage is 0 V, and the pre-arm check "Battery 1 below minimum arming voltage" is
+  correct.
+
+### ESC checks (BLHeli pass-through)
+
+The ESCs must have power from the battery. Close Oxide: the tests open the serial port. `OXIDE_PORT` selects the
+port; the default is the first ArduPilot or PX4 board in `/dev/serial/by-id`.
+
+Read all ESCs two times, and make sure that the values are valid and that MAVLink comes back after the session:
+
+```sh
+cargo test hardware::read_escs -- --ignored --nocapture
+```
+
+Change only the beep volume of one ESC (0 to 11). The test saves a configuration file of all ESCs and a backup of
+the ESC in `~/.local/share/oxide-gcs/esc-backups` before the write. After the write, it reads all ESCs again and
+makes sure that only this byte changed. Write the old value back after the check:
+
+```sh
+OXIDE_ESC=4 OXIDE_ESC_VOLUME=6 cargo test hardware::write_beep_volume -- --ignored --nocapture
+OXIDE_ESC=4 OXIDE_ESC_VOLUME=4 cargo test hardware::write_beep_volume -- --ignored --nocapture
+```
+
+Run one hardware test at a time. If ESC 1 refuses (code 15), run the test again: refer to TODO.md, section 1.6.1.
+Do the other hardware steps in [TODO.md](../TODO.md), section 1.6.1.
+
+### NTRIP checks
+
+1. Connect to the caster in Links and RTK corrections, NTRIP tab.
+2. A virtual reference station (VRS) sends data only after a GGA position. Without a vehicle position, set the
+   fallback position.
+3. Make sure that the station lines and the satellite chart show, and that the map shows the symbols R, P, G (and C
+   after "List mountpoints").
+4. With a vehicle on the link, the RTCM data goes to the vehicle as GPS_RTCM_DATA. The `GPS_INJECT_TO` parameter
+   (127: all GPS) tells which GPS gets it.

@@ -6,6 +6,24 @@ All important changes to OxideGroundControl are in this file. The format follows
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-06
+
+### Fixed
+
+- **GPS:** Without a fix, ArduPilot sends HDOP 99.99 and an accuracy of 4294967 m (unknown). The GPS tab does not
+  show these values now.
+- **GPS:** The text about frequency bands shows only with the satellite chart.
+- **ESC:** When an ESC refuses the connect to its bootloader, Oxide tries again for 3 s, and after the other ESCs
+  once more. On the test drone, ESC 1 refused in some sessions.
+- **Release:** The release notes on GitHub are the CHANGELOG section of the released version. The notes of 0.2.0
+  and 0.2.1 were empty.
+
+### Added
+
+- `testing/`: the procedures of the checks and audits (README.md), the checks before a commit (`check.sh`), UI
+  screenshots on KDE Wayland (`screenshot.sh`) and a read-only report of a real vehicle (`vehicle_report.py`).
+- Hardware tests of the ESCs (ignored by default): `hardware::read_escs` and `hardware::write_beep_volume`.
+
 ## [0.2.1] - 2026-12-06
 
 ### Added
@@ -426,6 +444,7 @@ The first release. The functions are not yet tested on real hardware. Refer to [
 - Under Wine, the Windows exe starts only with `WGPU_BACKEND=vulkan`.
 - More limits are in [TODO.md](https://github.com/Reutertu3/oxidegroundcontrol/blob/master/TODO.md), section 2.2.
 
+[0.2.2]: https://github.com/Reutertu3/oxidegroundcontrol/releases/tag/v0.2.2
 [0.2.1]: https://github.com/Reutertu3/oxidegroundcontrol/releases/tag/v0.2.1
 [0.2.0]: https://github.com/Reutertu3/oxidegroundcontrol/releases/tag/v0.2.0
 [0.1.12]: https://github.com/Reutertu3/oxidegroundcontrol/releases/tag/v0.1.12

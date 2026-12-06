@@ -41,6 +41,9 @@ const RETRIES: usize = 3;
 const PASSTHROUGH_TRIES: usize = 40;
 /// The wait before a keep-alive frame makes ArduPilot send its answer.
 const NUDGE: Duration = Duration::from_millis(100);
+/// How long a connect to the bootloader of an ESC can be refused, and the pause between two tries.
+const INIT_PATIENCE: Duration = Duration::from_secs(3);
+const INIT_PAUSE: Duration = Duration::from_millis(200);
 
 pub fn msp_request(cmd: u8, data: &[u8]) -> Vec<u8> {
     let mut frame = vec![b'$', b'M', b'<', data.len() as u8, cmd];
@@ -239,7 +242,17 @@ impl Session {
 
     /// Connects to the bootloader of an ESC. Returns the chip signature and the settings address.
     fn init(&mut self, index: u8) -> Result<(u16, u16), String> {
-        let init = self.request(CMD_DEVICE_INIT_FLASH, 0, &[index])?;
+        // After the start of the pass-through, an ESC can refuse for some hundred milliseconds before its bootloader
+        // answers. A refused connect changes nothing on the ESC.
+        let until = std::time::Instant::now() + INIT_PATIENCE;
+        let init = loop {
+            match self.request(CMD_DEVICE_INIT_FLASH, 0, &[index]) {
+                Err(e) if e.starts_with("refused") && std::time::Instant::now() < until => {
+                    std::thread::sleep(INIT_PAUSE);
+                }
+                other => break other?,
+            }
+        };
         let [lo, hi, _, mode, ..] = init.params[..] else {
             return Err("short answer from the bootloader".into());
         };
@@ -307,12 +320,20 @@ pub type Written = (u8, Result<Vec<u8>, String>);
 impl Session {
     /// Reads the settings of all ESCs. `progress` gets a text for each step.
     pub fn read_all(&mut self, progress: impl Fn(String)) -> Vec<Result<EscInfo, String>> {
-        (0..self.count)
+        let mut escs: Vec<_> = (0..self.count)
             .map(|i| {
                 progress(format!("Reading ESC {} of {}", i + 1, self.count));
                 self.read_esc(i)
             })
-            .collect()
+            .collect();
+        // On the test drone, ESC 1 sometimes refuses until the pass-through has used another ESC.
+        for (i, esc) in (0..self.count).zip(escs.iter_mut()) {
+            if esc.as_ref().is_err_and(|e| e.starts_with("refused")) {
+                progress(format!("Reading ESC {} of {} again", i + 1, self.count));
+                *esc = self.read_esc(i);
+            }
+        }
+        escs
     }
 
     /// Writes the jobs one ESC at a time, and stops at the first failure. Returns the result of each ESC it
@@ -1340,5 +1361,190 @@ mod tests {
         assert!(!has_tune(&b), "0xFF: the default beeps");
         b[0x30] = 0;
         assert!(has_tune(&b));
+    }
+}
+
+/// Tests on a real drone with powered ESCs. Refer to testing/README.md. Run them one at a time (`--test-threads 1`
+/// or one test name): each one opens the serial port.
+#[cfg(test)]
+mod hardware {
+    use std::time::{Duration, Instant};
+
+    use mavlink::dialects::ardupilotmega as apm;
+
+    use super::*;
+    use crate::comms::{LinkHandle, LinkKind, LinkState};
+
+    /// OXIDE_PORT, else the first ArduPilot or PX4 board in /dev/serial/by-id.
+    fn port() -> String {
+        if let Ok(port) = std::env::var("OXIDE_PORT") {
+            return port;
+        }
+        let mut boards: Vec<_> = std::fs::read_dir("/dev/serial/by-id")
+            .map(|d| d.flatten().map(|e| e.path()).collect())
+            .unwrap_or_default();
+        boards.retain(|p| p.to_string_lossy().contains("ArduPilot") || p.to_string_lossy().contains("PX4"));
+        boards.sort();
+        let board = boards.first().expect("no flight controller; set OXIDE_PORT");
+        board.to_string_lossy().into_owned()
+    }
+
+    fn link() -> LinkHandle {
+        let kind = LinkKind::Serial {
+            port: port(),
+            baud: 115200,
+        };
+        let link = LinkHandle::spawn(1, kind, false, Box::new(|_, _| true));
+        let t = Instant::now();
+        while link.info.lock().unwrap().state != LinkState::Open {
+            assert!(
+                t.elapsed() < Duration::from_secs(10),
+                "the port does not open; is Oxide running?"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        link
+    }
+
+    fn progress(t: Instant) -> impl Fn(String) {
+        move |s| eprintln!("[{:5.1}s] {s}", t.elapsed().as_secs_f32())
+    }
+
+    fn read(session: &mut Session, t: Instant) -> Vec<EscInfo> {
+        let results = session.read_all(progress(t));
+        let failed: Vec<String> = results
+            .iter()
+            .enumerate()
+            .filter_map(|(i, e)| e.as_ref().err().map(|e| format!("ESC {}: {e}", i + 1)))
+            .collect();
+        assert!(failed.is_empty(), "{failed:?}");
+        assert!(!results.is_empty(), "no ESC; has the drone battery power?");
+        results.into_iter().flatten().collect()
+    }
+
+    /// After the session, the flight controller must send MAVLink again.
+    fn mavlink_comes_back(link: LinkHandle) {
+        let mut hb = Vec::new();
+        let msg = apm::MavMessage::HEARTBEAT(apm::HEARTBEAT_DATA {
+            mavtype: apm::MavType::MAV_TYPE_GCS,
+            ..Default::default()
+        });
+        let header = mavlink::MavHeader::default();
+        mavlink::write_versioned_msg(&mut hb, mavlink::MavlinkVersion::V2, header, &msg).unwrap();
+        let before = link.info.lock().unwrap().rx_msgs;
+        let t = Instant::now();
+        while link.info.lock().unwrap().rx_msgs == before {
+            assert!(
+                t.elapsed() < Duration::from_secs(10),
+                "no MAVLink 10 s after the ESC session"
+            );
+            link.send(&hb);
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        eprintln!("MAVLink again after {:.1} s", t.elapsed().as_secs_f32());
+        link.close();
+    }
+
+    #[test]
+    #[ignore = "needs a drone with powered ESCs"]
+    fn read_escs() {
+        let link = link();
+        let t = Instant::now();
+        let mut session = Session::open(link.raw().unwrap(), &progress(t)).unwrap();
+        let first = read(&mut session, t);
+        for e in &first {
+            println!(
+                "ESC {} signature {:#06x} {} firmware {} settings version {} editable {:?}",
+                e.index + 1,
+                e.signature,
+                e.file_name.as_deref().unwrap_or("?"),
+                firmware(&e.settings),
+                e.settings[1],
+                editable(&e.settings)
+            );
+            for f in fields(&e.settings) {
+                let v = e.settings[f.offset];
+                // Out of range can be the "off" value of the firmware; Oxide shows such a value as Off.
+                assert!(
+                    !f.text(v).contains("not valid"),
+                    "ESC {}: {} = {v}",
+                    e.index + 1,
+                    f.label
+                );
+                println!("  {:<28} {:>4} = {}", f.label, v, f.text(v));
+            }
+            let text = crate::tune::decode(tune(&e.settings));
+            println!(
+                "  startup tune: {}",
+                if text.is_empty() { "(default beeps)" } else { &text }
+            );
+        }
+        for _ in 0..2 {
+            std::thread::sleep(KEEP_ALIVE);
+            session.keep_alive().unwrap();
+        }
+        let second = read(&mut session, t);
+        assert_eq!(first, second, "two reads give other bytes");
+        drop(session);
+        mavlink_comes_back(link);
+    }
+
+    /// Changes only the beep volume of one ESC: OXIDE_ESC (1, 2, ...) and OXIDE_ESC_VOLUME (0 to 11).
+    #[test]
+    #[ignore = "writes to an ESC"]
+    fn write_beep_volume() {
+        const VOLUME: usize = 0x1e;
+        let number = std::env::var("OXIDE_ESC").ok().and_then(|v| v.parse::<usize>().ok());
+        let volume = std::env::var("OXIDE_ESC_VOLUME")
+            .ok()
+            .and_then(|v| v.parse::<u8>().ok());
+        let (Some(number @ 1..), Some(volume @ 0..=11)) = (number, volume) else {
+            panic!("set OXIDE_ESC (1, 2, ...) and OXIDE_ESC_VOLUME (0 to 11)");
+        };
+        let link = link();
+        let t = Instant::now();
+        let mut session = Session::open(link.raw().unwrap(), &progress(t)).unwrap();
+        let before = read(&mut session, t);
+        let esc = before.get(number - 1).expect("no ESC with this number");
+        let dir = backup_dir().unwrap();
+        std::fs::create_dir_all(&dir).unwrap();
+        let all: Vec<_> = before.iter().cloned().map(Ok).collect();
+        let file = dir.join("hardware_test_before_volume.bin");
+        save_new(&file, &configuration(&all).unwrap()).unwrap();
+        println!(
+            "configuration before the write: {} (or with a .N suffix)",
+            file.display()
+        );
+
+        println!("ESC {number} beep volume {} -> {volume}", esc.settings[VOLUME]);
+        let mut new = esc.settings.clone();
+        new[VOLUME] = volume;
+        let job = Job::edit(esc, new).unwrap();
+        println!(
+            "backup: {}",
+            save_backups(std::slice::from_ref(&job)).unwrap().display()
+        );
+        for (i, written) in session.write_all(&[job], progress(t)) {
+            let back = written.unwrap_or_else(|e| panic!("ESC {}: {e}", i + 1));
+            assert_eq!(back[VOLUME], volume, "read-back of ESC {}", i + 1);
+        }
+
+        std::thread::sleep(KEEP_ALIVE);
+        session.keep_alive().unwrap();
+        let after = read(&mut session, t);
+        for (a, b) in before.iter().zip(&after) {
+            let changed: Vec<usize> = (0..a.settings.len())
+                .filter(|&k| a.settings[k] != b.settings[k])
+                .collect();
+            let expected = if a.index as usize == number - 1 && esc.settings[VOLUME] != volume {
+                vec![VOLUME]
+            } else {
+                vec![]
+            };
+            assert_eq!(changed, expected, "changed bytes of ESC {}", a.index + 1);
+        }
+        println!("ESC {number}: only the beep volume changed");
+        drop(session);
+        mavlink_comes_back(link);
     }
 }

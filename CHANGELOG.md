@@ -6,6 +6,25 @@ All important changes to OxideGroundControl are in this file. The format follows
 
 ## [Unreleased]
 
+## [0.2.5] - 2026-12-06
+
+### Added
+
+- **Setup, OSD:** An OSD layout editor for ArduPilot, as in Mission Planner. It shows each screen (OSD1 to OSD4)
+  on its character grid: analogue (MAX7456, PAL 30 × 16 or NTSC 30 × 13) or digital (MSP DisplayPort, SD 30 × 16,
+  HD 50 × 18 or 60 × 22 from `OSDn_TXT_RES`). Drag an item or move it with the arrow keys; show, hide and place
+  items in the list. The items come from the parameters of the vehicle; the sample text of each item has the cell
+  width of ArduPilot 4.7. Cells past the edge of the grid and items that only the MSP OSD draws are marked. The
+  changes go to the vehicle with Write, as all Setup changes. "Move items onto the screen" moves items that are
+  past the edge (for example after a change from HD to SD) back onto the grid.
+- **Vehicle GPS:** The GPS window shows the receiver, its hardware generation and its firmware from the boot
+  messages of ArduPilot (for example "u-blox M10"). Oxide must be connected when the vehicle starts.
+
+### Changed
+
+- **Top bar:** The GPS and Battery readouts show a button highlight when the pointer is on them, and a frame while
+  their window is open.
+
 ## [0.2.4] - 2026-12-06
 
 ### Added
@@ -491,6 +510,7 @@ The first release. The functions are not yet tested on real hardware. Refer to [
 - Under Wine, the Windows exe starts only with `WGPU_BACKEND=vulkan`.
 - More limits are in [TODO.md](https://github.com/Reutertu3/oxidegroundcontrol/blob/master/TODO.md), section 2.2.
 
+[0.2.5]: https://github.com/Reutertu3/oxidegroundcontrol/releases/tag/v0.2.5
 [0.2.4]: https://github.com/Reutertu3/oxidegroundcontrol/releases/tag/v0.2.4
 [0.2.3]: https://github.com/Reutertu3/oxidegroundcontrol/releases/tag/v0.2.3
 [0.2.2]: https://github.com/Reutertu3/oxidegroundcontrol/releases/tag/v0.2.2

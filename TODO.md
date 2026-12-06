@@ -155,6 +155,16 @@ Still to do:
 8. Startup tune: write a short tune to one ESC and power-cycle. Then write "Same tune on all ESCs", and an empty
    text (default beeps). The tunes as read on 2026-12-05 decode correctly.
 
+### 1.6.2 OSD
+
+1. On the test drone (MSP DisplayPort, OpenIPC, HD 50 × 18), move one item in Setup, OSD, write, and make sure that
+   the item moves in the video. Move it back.
+2. Five items of the test drone reach one or two cells past column 50 (ALTITUDE, AVGCELLV, CURRENT, GSPEED,
+   VSPEED). Make sure that OpenIPC shows them complete. If OpenIPC shows 53 columns, add that grid to the preview.
+3. HOMEDIST, HOMEDIR, POWER, BATTBAR and ARMING are on, but only the MSP OSD (OSD_TYPE 3) draws them. Make sure
+   that they are not in the video.
+4. Analogue: examine the editor with a MAX7456 flight controller (PAL and NTSC).
+
 ### 1.7 Video and maps
 
 1. Send H.264 RTP video to UDP port 5600. Make sure that the video shows in the AppImage. The plugins in the

@@ -5,7 +5,7 @@ token name in `src/ui/theme.rs`. When a value is missing, add it here and in `th
 
 The text follows ASD-STE100 (Simplified Technical English).
 
-Updated: 2026-12-05
+Updated: 2026-12-06
 
 ## Direction
 
@@ -160,6 +160,7 @@ No pill shapes. Inner radius is never larger than the outer radius.
 | Motor slider (`MOTOR_SLIDER`) | 180 wide | — | The sliders and the motor diagram fit in the Setup content column. |
 | ESC card (`ESC_CARD`) | 150 wide | 8 | Setup, ESC: one card for each ESC, in a row that wraps. 1 pt hairline frame, `command` frame when the ESC is selected. `RADIUS_CONTROL`. |
 | Setting slider (`SETTING_SLIDER`) | 180 wide | — | Setup, ESC: a number setting. The value with its unit is at the right of the slider. |
+| OSD preview (`OSD_PREVIEW`) | 720 wide maximum, 16:9 (HD) or 4:3 (SD, analogue) | — | Setup, OSD: the character grid of the screen on `OSD_VIDEO` (#1C2228) with `OSD_GRID` lines (white at 6 %), and a margin of 4 columns and 1 row for cells past the edge (`warning` at 35 %). Item text is white with a black edge, as the OSD shows it, in both themes. Each cell holds one character; a font symbol such as km/h is smaller to fit its cell. The selected item has a `command` frame, an item under the pointer a white frame at 35 %. An item that the OSD type does not draw is at 35 % opacity. |
 
 ## Layout
 
@@ -176,7 +177,7 @@ No pill shapes. Inner radius is never larger than the outer radius.
   dimmed. The width does not change with the tab: content that is wider scrolls in the panel.
 - Links and RTK corrections: a window of `LINKS_WIDTH` (860) for all tabs.
 - Vehicle GPS and Battery: windows of `GPS_WIDTH` and `BATTERY_WIDTH` (640), from a click on their readouts in the
-  top bar (`theme::clickable_readouts`). A readout has a `hairline` frame on hover and while its window is open.
+  top bar (`theme::clickable_readouts`). On hover the readouts look like a button: `hover` fill (`pressed` while pressed) and a `control_stroke` frame, with the 80 ms colour change. While the window is open they have a `command` frame.
   The discharge graph is `BATTERY_GRAPH_HEIGHT` (220) high: voltage in `text`, current in `command`.
 - The Setup content column has a fixed width. Content that is wider scrolls; the panel does not move.
 - The minimum window is 1024 × 640.

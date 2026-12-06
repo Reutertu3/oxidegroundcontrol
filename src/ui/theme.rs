@@ -113,6 +113,8 @@ pub const SPACE_3: f32 = 12.0;
 pub const SPACE_4: f32 = 16.0;
 pub const SPACE_6: f32 = 24.0;
 pub const EDGE: f32 = SPACE_3;
+/// Hover and press colour changes, in seconds.
+pub const ANIMATION_TIME: f32 = 0.08;
 pub const BAR_HEIGHT: f32 = 48.0;
 
 // Radii.
@@ -145,6 +147,11 @@ pub const BATTERY_GRAPH_HEIGHT: f32 = 220.0;
 /// Setup, ESC: the card of one ESC and the slider of a setting.
 pub const ESC_CARD: f32 = 150.0;
 pub const SETTING_SLIDER: f32 = 180.0;
+/// Setup, OSD: the largest width of the OSD preview.
+pub const OSD_PREVIEW: f32 = 720.0;
+/// The video behind the OSD preview and its character grid, the same in both themes.
+pub const OSD_VIDEO: Color32 = Color32::from_rgb(0x1C, 0x22, 0x28);
+pub const OSD_GRID: Color32 = Color32::from_rgba_premultiplied(14, 14, 14, 14);
 
 const BOLD: &str = "bold";
 
@@ -186,7 +193,7 @@ pub fn install(ctx: &egui::Context) {
             (TextStyle::Monospace, FontId::monospace(TYPE_DATA)),
         ]
         .into();
-        style.animation_time = 0.08;
+        style.animation_time = ANIMATION_TIME;
 
         let s = &mut style.spacing;
         s.item_spacing = Vec2::splat(SPACE_2);
@@ -379,8 +386,11 @@ pub fn readout(ui: &mut egui::Ui, caption_text: &str, value: impl Into<egui::Wid
     });
 }
 
-/// Readouts that open a window: one click area, with a `hairline` frame on hover and while the window is open.
+/// Readouts that open a window: one click area. On hover they look like a button (`hover` fill, `control_stroke`
+/// frame); while the window is open they have a `command` frame, as a selected item.
 pub fn clickable_readouts(ui: &mut egui::Ui, open: bool, hint: &str, add: impl FnOnce(&mut egui::Ui)) -> bool {
+    // The fill goes below the readouts: its place in the paint list is kept before they are drawn.
+    let background = ui.painter().add(egui::Shape::Noop);
     let response = ui
         .scope_builder(egui::UiBuilder::new().sense(egui::Sense::click()), |ui| {
             // Selectable text would take the click.
@@ -390,14 +400,28 @@ pub fn clickable_readouts(ui: &mut egui::Ui, open: bool, hint: &str, add: impl F
         .response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(hint);
-    if response.hovered() || open {
-        ui.painter().rect_stroke(
-            response.rect.expand(SPACE_1),
-            RADIUS_CONTROL,
-            egui::Stroke::new(1.0, hairline()),
-            egui::StrokeKind::Outside,
-        );
-    }
+    let p = palette();
+    let hover = ui
+        .ctx()
+        .animate_bool_with_time(response.id, response.hovered(), ANIMATION_TIME);
+    let rect = response.rect.expand(SPACE_1);
+    let fill = Color32::TRANSPARENT.lerp_to_gamma(
+        if response.is_pointer_button_down_on() {
+            p.pressed
+        } else {
+            p.hover
+        },
+        hover,
+    );
+    let stroke = if open {
+        egui::Stroke::new(1.0, p.command)
+    } else {
+        egui::Stroke::new(1.0, Color32::TRANSPARENT.lerp_to_gamma(p.control_stroke, hover))
+    };
+    ui.painter().set(
+        background,
+        egui::epaint::RectShape::new(rect, RADIUS_CONTROL, fill, stroke, egui::StrokeKind::Outside),
+    );
     response.clicked()
 }
 

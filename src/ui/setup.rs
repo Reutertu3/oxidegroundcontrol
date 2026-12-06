@@ -24,6 +24,7 @@ pub enum Tab {
     Motors,
     Outputs,
     Esc,
+    Osd,
     Safety,
     Tuning,
     Joystick,
@@ -31,7 +32,7 @@ pub enum Tab {
     Firmware,
 }
 
-const TABS: [(Tab, &str); 14] = [
+const TABS: [(Tab, &str); 15] = [
     (Tab::Summary, "Summary"),
     (Tab::Sensors, "Sensors"),
     (Tab::Radio, "Radio"),
@@ -41,6 +42,7 @@ const TABS: [(Tab, &str); 14] = [
     (Tab::Motors, "Motors"),
     (Tab::Outputs, "Outputs"),
     (Tab::Esc, "ESC"),
+    (Tab::Osd, "OSD"),
     (Tab::Safety, "Safety"),
     (Tab::Tuning, "Tuning"),
     (Tab::Joystick, "Joystick"),
@@ -695,6 +697,7 @@ impl App {
                             Tab::Motors => self.motors_tab(ui, s),
                             Tab::Outputs => self.outputs_tab(ui, s),
                             Tab::Esc => self.esc_tab(ui, sh, s),
+                            Tab::Osd => self.osd_tab(ui, s),
                             Tab::Joystick => self.joystick_tab(ui, sh, s),
                             Tab::Logs => self.logs_tab(ui, s),
                             Tab::Firmware => self.firmware_tab(ui, sh, s),

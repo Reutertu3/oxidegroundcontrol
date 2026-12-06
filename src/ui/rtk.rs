@@ -634,7 +634,26 @@ fn vehicle_gps(ui: &mut egui::Ui, v: &Vehicle) {
         ui.label(theme::caption("Connect a vehicle to see its GPS."));
         return;
     }
-    let rows = [
+    let mut rows: Vec<(String, Option<String>)> = Vec::new();
+    for (n, g) in &v.gnss {
+        let suffix = if v.gnss.len() > 1 {
+            format!(" {n}")
+        } else {
+            String::new()
+        };
+        let name = [g.driver.as_deref(), g.module.as_deref()]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" ");
+        rows.push((format!("Receiver{suffix}"), Some(name)));
+        if let Some(hw) = &g.hardware {
+            let hw = g.generation().map_or(hw.clone(), |family| format!("{family} ({hw})"));
+            rows.push((format!("Hardware{suffix}"), Some(hw)));
+        }
+        rows.push((format!("Firmware{suffix}"), g.firmware.clone()));
+    }
+    let values = [
         ("Fix", Some(v.gps_name().to_string())),
         ("Satellites", Some(v.satellites.to_string())),
         ("HDOP", v.hdop.map(|d| format!("{d:.2}"))),
@@ -645,6 +664,7 @@ fn vehicle_gps(ui: &mut egui::Ui, v: &Vehicle) {
         ("Heading accuracy", v.gps_heading_accuracy.map(|a| format!("±{a:.1}°"))),
         ("GPS heading", v.gps_yaw.map(|y| format!("{y:.1}°"))),
     ];
+    rows.extend(values.map(|(label, value)| (label.to_string(), value)));
     egui::Grid::new("vehicle_gps")
         .num_columns(2)
         .spacing([theme::SPACE_4, theme::SPACE_2])
@@ -658,6 +678,13 @@ fn vehicle_gps(ui: &mut egui::Ui, v: &Vehicle) {
                 ui.end_row();
             }
         });
+    if v.gnss.is_empty() && v.firmware == crate::vehicle::Firmware::ArduPilot {
+        ui.add_space(theme::SPACE_2);
+        ui.label(theme::caption(
+            "ArduPilot names the GPS receiver only when it finds it at boot. Restart the vehicle while Oxide is \
+             connected to see the receiver, its hardware and its firmware.",
+        ));
+    }
 }
 
 /// Signal levels above this are good for RTK, below the lower one they are weak.

@@ -65,6 +65,8 @@ pub struct Vehicle {
     pub gps_heading_accuracy: Option<f32>,
     /// The heading of a GPS with two antennas (or a moving base), in degrees.
     pub gps_yaw: Option<f32>,
+    /// The GNSS receivers by instance (1, 2), from the messages of ArduPilot when it finds them at boot.
+    pub gnss: std::collections::BTreeMap<u8, Gnss>,
     /// Sequence number of the mission item the vehicle flies to (MISSION_CURRENT). ArduPilot counts home as 0.
     pub mission_current: Option<u16>,
     pub battery_pct: Option<u8>,
@@ -330,6 +332,59 @@ pub struct Satellite {
     pub used: bool,
 }
 
+/// What ArduPilot tells about a GNSS receiver at boot.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Gnss {
+    /// The driver: "u-blox", "NMEA", "DroneCAN" and others.
+    pub driver: Option<String>,
+    /// The u-blox module (MON-VER "MOD="), for example "ZED-F9P".
+    pub module: Option<String>,
+    pub hardware: Option<String>,
+    pub firmware: Option<String>,
+}
+
+impl Gnss {
+    /// The u-blox generation of the hardware version (UBX-MON-VER).
+    pub fn generation(&self) -> Option<&'static str> {
+        Some(match self.hardware.as_deref()? {
+            "00040007" => "u-blox 6",
+            "00070000" => "u-blox 7",
+            "00080000" => "u-blox M8",
+            "00190000" => "u-blox F9 or M9",
+            "000A0000" => "u-blox M10",
+            _ => return None,
+        })
+    }
+}
+
+/// Reads the GNSS messages of ArduPilot 4.7 (AP_GPS, AP_GPS_UBLOX): "GPS 1: detected u-blox", "GPS 1: specified as
+/// DroneCAN" and "u-blox ZED-F9P 1 HW: 00190000 SW: EXT CORE 1.00 (61ce84)". True for such a message.
+fn gnss_text(gnss: &mut std::collections::BTreeMap<u8, Gnss>, text: &str) -> bool {
+    if let Some((n, rest)) = text.strip_prefix("GPS ").and_then(|t| t.split_once(": "))
+        && let Ok(n) = n.parse::<u8>()
+        && let Some(driver) = rest
+            .strip_prefix("detected ")
+            .or_else(|| rest.strip_prefix("specified as "))
+    {
+        gnss.entry(n).or_default().driver = Some(driver.trim().to_string());
+        return true;
+    }
+    if let Some(rest) = text.strip_prefix("u-blox ")
+        && let Some((left, right)) = rest.split_once(" HW: ")
+        && let Some((hardware, firmware)) = right.split_once(" SW: ")
+    {
+        let (module, n) = left.rsplit_once(' ').map_or(("", left), |(m, n)| (m, n));
+        let Ok(n) = n.parse::<u8>() else { return false };
+        let g = gnss.entry(n).or_default();
+        g.driver.get_or_insert_with(|| "u-blox".into());
+        g.module = (!module.is_empty()).then(|| module.to_string());
+        g.hardware = Some(hardware.trim().to_string());
+        g.firmware = Some(firmware.trim().to_string());
+        return true;
+    }
+    false
+}
+
 fn clean(name: impl std::fmt::Debug, prefix: &str) -> String {
     format!("{name:?}").trim_start_matches(prefix).replace('_', " ")
 }
@@ -501,6 +556,7 @@ impl Vehicle {
             if self.firmware == Firmware::ArduPilot {
                 if let Some(board) = banner_board(&text) {
                     self.board = Some(board);
+                } else if gnss_text(&mut self.gnss, &text) {
                 } else if let Some(out) = text.strip_prefix("RCOut: ") {
                     self.outputs = Some(out.to_string());
                 }
@@ -783,6 +839,30 @@ mod tests {
         );
         px4.apply(&header(1, 1), &attitude);
         assert!((px4.rates.measured[1][0].1 - 57.3).abs() < 0.1);
+    }
+
+    #[test]
+    fn gnss_receivers_from_the_boot_messages() {
+        let mut g = std::collections::BTreeMap::new();
+        assert!(gnss_text(&mut g, "GPS 1: detected u-blox"));
+        assert!(gnss_text(
+            &mut g,
+            "u-blox ZED-F9P 1 HW: 00190000 SW: EXT CORE 1.00 (61ce84)"
+        ));
+        assert!(gnss_text(&mut g, "u-blox 2 HW: 00080000 SW: ROM CORE 3.01 (107888)"));
+        assert!(gnss_text(&mut g, "GPS 3: specified as DroneCAN"));
+        assert!(!gnss_text(&mut g, "GPS 1: probing for u-blox at 230400 baud"));
+        assert!(!gnss_text(&mut g, "u-blox supports L5 Band"));
+        assert!(!gnss_text(&mut g, "GPS 1: u-blox saving config"));
+        let one = &g[&1];
+        assert_eq!(
+            (one.driver.as_deref(), one.module.as_deref()),
+            (Some("u-blox"), Some("ZED-F9P"))
+        );
+        assert_eq!(one.firmware.as_deref(), Some("EXT CORE 1.00 (61ce84)"));
+        assert_eq!(one.generation(), Some("u-blox F9 or M9"));
+        assert_eq!((g[&2].module.as_deref(), g[&2].generation()), (None, Some("u-blox M8")));
+        assert_eq!(g[&3].driver.as_deref(), Some("DroneCAN"));
     }
 
     #[test]

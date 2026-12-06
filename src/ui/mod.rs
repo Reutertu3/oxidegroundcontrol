@@ -6,6 +6,7 @@ mod inspector;
 mod links;
 mod map;
 mod offline;
+mod osd;
 mod params;
 mod plan;
 mod rtk;
@@ -221,6 +222,7 @@ pub struct App {
     offline_bytes: Option<(Source, u64)>,
     notice: Option<(String, Instant)>,
     setup_tab: setup::Tab,
+    osd: osd::Editor,
     settings_tab: settings::Tab,
     /// Width of the view tabs, the vehicle state, the readouts and the map controls in the top bar, from the last
     /// frame.
@@ -364,6 +366,7 @@ impl App {
             offline_bytes: None,
             notice: None,
             setup_tab: setup::Tab::default(),
+            osd: osd::Editor::default(),
             tuning_axis: 0,
             fast_rates: false,
             settings_tab: settings::Tab::default(),

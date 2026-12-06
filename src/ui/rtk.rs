@@ -578,46 +578,28 @@ impl App {
         }
     }
 
+    /// The GPS of the vehicle in a window, from a click on the GPS readout of the top bar.
+    pub(super) fn gps_window(&mut self, ctx: &egui::Context, v: &Vehicle) {
+        let mut open = self.show_gps;
+        egui::Window::new("Vehicle GPS")
+            .open(&mut open)
+            // Above the Messages and Video panels of the Fly view.
+            .order(egui::Order::Foreground)
+            .anchor(Align2::CENTER_TOP, [0.0, theme::content_top(ctx) + theme::SPACE_6])
+            .resizable(false)
+            .collapsible(false)
+            .frame(theme::panel().fill(theme::surface().to_opaque()))
+            .show(ctx, |ui| {
+                ui.set_width(theme::GPS_WIDTH);
+                vehicle_gps(ui, v);
+            });
+        self.show_gps = open;
+        ctx.request_repaint_after(Duration::from_secs(1));
+    }
+
     pub(super) fn gps_section(&mut self, ui: &mut egui::Ui, v: &Vehicle) {
         theme::title(ui, "Vehicle GPS");
-        if !v.connected() {
-            ui.label(theme::caption("Connect a vehicle to see its GPS."));
-        } else {
-            let mut facts = vec![v.gps_name().to_string(), format!("{} satellites", v.satellites)];
-            if let Some(h) = v.hdop {
-                facts.push(format!("HDOP {h:.1}"));
-            }
-            if let Some((h, z)) = v.gps_accuracy {
-                facts.push(format!("±{h:.2} m horizontal, ±{z:.2} m vertical"));
-            }
-            ui.label(theme::data(facts.join("    ")));
-            ui.add_space(theme::SPACE_2);
-            let mut systems = std::collections::BTreeMap::<&str, (usize, usize)>::new();
-            for s in &v.sky {
-                let n = systems.entry(crate::vehicle::system_name(s.system)).or_default();
-                n.0 += 1;
-                n.1 += usize::from(s.used);
-            }
-            let systems: Vec<_> = systems
-                .iter()
-                .map(|(name, (seen, used))| format!("{name} {seen} in view, {used} used"))
-                .collect();
-            if !systems.is_empty() {
-                ui.label(theme::data(systems.join("    ")));
-            }
-            ui.add_space(theme::SPACE_2);
-            if v.sky.is_empty() {
-                ui.label(theme::caption(
-                    "The autopilot sends no signal levels (GPS_STATUS). ArduPilot and most PX4 builds do not send it.",
-                ));
-            } else {
-                sky_bars(ui, &v.sky, USED_NOTE);
-                ui.label(theme::caption(
-                    "MAVLink does not tell the frequency bands (L1, L2, L5). A bar shows the strongest signal of its \
-                     satellite.",
-                ));
-            }
-        }
+        vehicle_gps(ui, v);
 
         ui.add_space(theme::SPACE_6);
         theme::title(ui, "RTK base station receiver");
@@ -635,6 +617,48 @@ impl App {
             sky_bars(ui, &sky, USED_NOTE);
         }
         ui.ctx().request_repaint_after(Duration::from_secs(1));
+    }
+}
+
+/// Fix, accuracy, the satellites of each GNSS and their signal, as far as the autopilot sends them.
+fn vehicle_gps(ui: &mut egui::Ui, v: &Vehicle) {
+    if !v.connected() {
+        ui.label(theme::caption("Connect a vehicle to see its GPS."));
+    } else {
+        let mut facts = vec![v.gps_name().to_string(), format!("{} satellites", v.satellites)];
+        if let Some(h) = v.hdop {
+            facts.push(format!("HDOP {h:.1}"));
+        }
+        if let Some((h, z)) = v.gps_accuracy {
+            facts.push(format!("±{h:.2} m horizontal, ±{z:.2} m vertical"));
+        }
+        ui.label(theme::data(facts.join("    ")));
+        ui.add_space(theme::SPACE_2);
+        let mut systems = std::collections::BTreeMap::<&str, (usize, usize)>::new();
+        for s in &v.sky {
+            let n = systems.entry(crate::vehicle::system_name(s.system)).or_default();
+            n.0 += 1;
+            n.1 += usize::from(s.used);
+        }
+        let systems: Vec<_> = systems
+            .iter()
+            .map(|(name, (seen, used))| format!("{name} {seen} in view, {used} used"))
+            .collect();
+        if !systems.is_empty() {
+            ui.label(theme::data(systems.join("    ")));
+        }
+        ui.add_space(theme::SPACE_2);
+        if v.sky.is_empty() {
+            ui.label(theme::caption(
+                "The autopilot sends no signal levels (GPS_STATUS). ArduPilot and most PX4 builds do not send it.",
+            ));
+        } else {
+            sky_bars(ui, &v.sky, USED_NOTE);
+            ui.label(theme::caption(
+                "MAVLink does not tell the frequency bands (L1, L2, L5). A bar shows the strongest signal of its \
+                 satellite.",
+            ));
+        }
     }
 }
 

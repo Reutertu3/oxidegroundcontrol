@@ -55,6 +55,37 @@ const GRAPH_WIDTH: f32 = 560.0;
 const GRAPH_HEIGHT: f32 = 160.0;
 /// deg/s. The graph never zooms in further, so that sensor noise on the ground stays small.
 const MIN_GRAPH_SCALE: f32 = 10.0;
+/// The time constant of the drawn RC bars. RC_CHANNELS comes at 2 to 4 Hz on many links; the bars glide between the
+/// messages, as the attitude instrument does.
+const RC_SMOOTHING: f32 = 0.1;
+
+/// The RC channels as drawn. They follow the received values with a short lag. The numbers show the received values.
+#[derive(Default)]
+pub struct ShownRc {
+    values: Vec<f32>,
+    at: Option<Instant>,
+}
+
+impl ShownRc {
+    /// Moves towards `rc`. Returns true while a bar still moves.
+    fn follow(&mut self, rc: &[u16], now: Instant) -> bool {
+        // The first frame, or the first after a pause, starts at the received values.
+        let dt = self.at.map_or(f32::INFINITY, |t| (now - t).as_secs_f32());
+        self.at = Some(now);
+        if self.values.len() != rc.len() {
+            self.values = rc.iter().map(|&v| f32::from(v)).collect();
+            return false;
+        }
+        let k = 1.0 - (-dt / RC_SMOOTHING).exp();
+        let mut moving = false;
+        for (shown, &v) in self.values.iter_mut().zip(rc) {
+            let rest = f32::from(v) - *shown;
+            *shown += rest * k;
+            moving |= (rest * (1.0 - k)).abs() > 0.5;
+        }
+        moving
+    }
+}
 
 pub(super) type Options = &'static [(f64, &'static str)];
 
@@ -1269,9 +1300,18 @@ impl App {
             .num_columns(3)
             .spacing([theme::SPACE_3, theme::SPACE_2])
             .show(ui, |ui| {
+                let shown: Vec<f32> = if self.instruments.smooth {
+                    if self.shown_rc.follow(rc, Instant::now()) {
+                        ui.ctx().request_repaint();
+                    }
+                    self.shown_rc.values.clone()
+                } else {
+                    self.shown_rc = ShownRc::default();
+                    rc.iter().map(|&v| f32::from(v)).collect()
+                };
                 for (i, &v) in rc.iter().enumerate() {
                     ui.label(format!("Channel {}", i + 1));
-                    let frac = (v as f32 - 800.0) / 1400.0;
+                    let frac = (shown.get(i).copied().unwrap_or(f32::from(v)) - 800.0) / 1400.0;
                     let bar = theme::bar(frac.clamp(0.0, 1.0))
                         .desired_width(320.0)
                         .desired_height(10.0)
@@ -1371,8 +1411,19 @@ impl App {
                 let Some(value) = s.params.params.get(&name).map(|p| p.value) else {
                     continue;
                 };
-                ui.label(format!("Position {}", slot + 1));
+                let selected = active == Some(slot);
+                let label = RichText::new(format!("Position {}", slot + 1));
+                ui.label(if selected {
+                    label.color(theme::engaged()).strong()
+                } else {
+                    label
+                });
                 ui.horizontal(|ui| {
+                    if selected {
+                        let frame = egui::Stroke::new(1.5, theme::engaged());
+                        let w = &mut ui.visuals_mut().widgets;
+                        (w.inactive.bg_stroke, w.hovered.bg_stroke, w.open.bg_stroke) = (frame, frame, frame);
+                    }
                     let shown = options
                         .iter()
                         .find(|(v, _)| *v == value)
@@ -1387,7 +1438,7 @@ impl App {
                                 }
                             }
                         });
-                    if active == Some(slot) {
+                    if selected {
                         theme::chip(ui, "Selected by the switch", theme::engaged());
                     }
                 });
@@ -1600,6 +1651,28 @@ fn ardupilot_modes(s: &VehicleCtx) -> Vec<(f64, &'static str)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rc_bars_glide_to_the_received_values() {
+        let mut shown = ShownRc::default();
+        let t = Instant::now();
+        assert!(
+            !shown.follow(&[1000, 1500], t),
+            "the first frame starts at the received values"
+        );
+        assert_eq!(shown.values, [1000.0, 1500.0]);
+        assert!(shown.follow(&[2000, 1500], t + std::time::Duration::from_millis(16)));
+        assert!((1100.0..1200.0).contains(&shown.values[0]), "{:?}", shown.values);
+        let mut at = t + std::time::Duration::from_millis(16);
+        for _ in 0..60 {
+            at += std::time::Duration::from_millis(16);
+            shown.follow(&[2000, 1500], at);
+        }
+        assert!(!shown.follow(&[2000, 1500], at + std::time::Duration::from_millis(16)));
+        assert!((shown.values[0] - 2000.0).abs() < 0.5);
+        shown.follow(&[1000, 1500], at + std::time::Duration::from_secs(5));
+        assert_eq!(shown.values[0], 1000.0, "after a pause it starts at the received value");
+    }
 
     #[test]
     fn radio_calibration_skips_unmoved_channels() {

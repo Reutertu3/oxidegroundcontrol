@@ -66,6 +66,12 @@ pub struct Vehicle {
     pub battery_pct: Option<u8>,
     pub battery_v: Option<f32>,
     pub battery_a: Option<f32>,
+    /// Cells with their own voltage in BATTERY_STATUS. None: the autopilot sends only the pack voltage.
+    pub battery_cells: Option<u8>,
+    /// Charge used since the start of the autopilot, in mAh.
+    pub battery_used_mah: Option<f32>,
+    /// One sample each second for the discharge graph, the newest last.
+    pub battery_log: VecDeque<BatterySample>,
     /// Raw RC input in microseconds, one entry per received channel.
     pub rc: Vec<u16>,
     pub trail: VecDeque<(f64, f64)>,
@@ -156,6 +162,20 @@ pub struct Camera {
     pub images: i32,
     pub free_mib: Option<f32>,
 }
+
+/// The pack voltage and the current of the first battery at one time.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BatterySample {
+    pub at: Instant,
+    pub volts: f32,
+    pub amps: Option<f32>,
+}
+
+/// The discharge graph keeps 2 h at one sample each second.
+pub const BATTERY_LOG_LEN: usize = 7200;
+const BATTERY_SAMPLE: Duration = Duration::from_secs(1);
+/// Below this pack voltage, no battery is connected.
+pub const NO_BATTERY_V: f32 = 0.5;
 
 /// How long the tuning graph looks back.
 pub const RATE_WINDOW: Duration = Duration::from_secs(10);
@@ -387,6 +407,28 @@ impl Vehicle {
             )
     }
 
+    fn log_battery(&mut self, now: Instant) {
+        // On USB power without a battery, the autopilot sends some millivolts.
+        let Some(volts) = self.battery_v.filter(|v| *v > NO_BATTERY_V) else {
+            return;
+        };
+        if self
+            .battery_log
+            .back()
+            .is_some_and(|s| now.duration_since(s.at) < BATTERY_SAMPLE)
+        {
+            return;
+        }
+        if self.battery_log.len() == BATTERY_LOG_LEN {
+            self.battery_log.pop_front();
+        }
+        self.battery_log.push_back(BatterySample {
+            at: now,
+            volts,
+            amps: self.battery_a,
+        });
+    }
+
     pub fn gps_name(&self) -> &'static str {
         use apm::GpsFixType::*;
         match self.gps_fix {
@@ -612,6 +654,16 @@ impl Vehicle {
                     })
                     .collect();
             }
+            MavMessage::BATTERY_STATUS(b) if b.id == 0 => {
+                // ArduPilot without cell monitoring sends the pack voltage in the first entry and no other cells.
+                let cells = b
+                    .voltages
+                    .iter()
+                    .chain(&b.voltages_ext)
+                    .take_while(|&&v| v != u16::MAX && v != 0);
+                self.battery_cells = u8::try_from(cells.count()).ok().filter(|&n| n >= 2);
+                self.battery_used_mah = (b.current_consumed >= 0).then_some(b.current_consumed as f32);
+            }
             MavMessage::SYS_STATUS(s) => {
                 self.sensors = Some((
                     s.onboard_control_sensors_present.bits(),
@@ -622,6 +674,7 @@ impl Vehicle {
                 self.battery_pct = u8::try_from(s.battery_remaining).ok();
                 self.battery_v = (s.voltage_battery != u16::MAX).then(|| s.voltage_battery as f32 / 1000.0);
                 self.battery_a = (s.current_battery >= 0).then(|| s.current_battery as f32 / 100.0);
+                self.log_battery(Instant::now());
             }
             MavMessage::RC_CHANNELS(r) => {
                 let all = [
@@ -809,6 +862,58 @@ mod tests {
         });
         v.apply(&header(1, 1), &current);
         assert_eq!(v.mission_current, Some(7));
+    }
+
+    #[test]
+    fn battery_log_and_cells() {
+        let mut v = Vehicle::default();
+        let hb = heartbeat(
+            apm::MavAutopilot::MAV_AUTOPILOT_ARDUPILOTMEGA,
+            apm::MavType::MAV_TYPE_QUADROTOR,
+            0,
+        );
+        v.apply(&header(1, 1), &hb);
+        let status = |mv: u16| {
+            MavMessage::SYS_STATUS(apm::SYS_STATUS_DATA {
+                voltage_battery: mv,
+                current_battery: 1250,
+                battery_remaining: 80,
+                ..Default::default()
+            })
+        };
+        v.apply(&header(1, 1), &status(16_400));
+        v.apply(&header(1, 1), &status(16_300));
+        assert_eq!(v.battery_log.len(), 1, "one sample each second");
+        assert_eq!((v.battery_log[0].volts, v.battery_log[0].amps), (16.4, Some(12.5)));
+        let t = Instant::now();
+        v.battery_log.clear();
+        for i in 0..BATTERY_LOG_LEN + 5 {
+            v.battery_v = Some(16.0);
+            v.log_battery(t + Duration::from_secs(i as u64));
+        }
+        assert_eq!(v.battery_log.len(), BATTERY_LOG_LEN);
+        v.apply(&header(1, 1), &status(0));
+        assert_eq!(v.battery_log.len(), BATTERY_LOG_LEN, "no sample without a battery");
+
+        let mut voltages = [u16::MAX; 10];
+        voltages[0] = 16_400;
+        let pack = |voltages| {
+            MavMessage::BATTERY_STATUS(apm::BATTERY_STATUS_DATA {
+                voltages,
+                voltages_ext: [0; 4],
+                current_consumed: 420,
+                ..Default::default()
+            })
+        };
+        v.apply(&header(1, 1), &pack(voltages));
+        assert_eq!(
+            (v.battery_cells, v.battery_used_mah),
+            (None, Some(420.0)),
+            "ArduPilot: the pack only"
+        );
+        voltages[..4].copy_from_slice(&[4100; 4]);
+        v.apply(&header(1, 1), &pack(voltages));
+        assert_eq!(v.battery_cells, Some(4));
     }
 
     #[test]

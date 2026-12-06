@@ -175,6 +175,9 @@ No pill shapes. Inner radius is never larger than the outer radius.
 - Setup, Parameters and Settings: one centred panel, maximum `PANEL_WIDTH` (1040) wide. The map behind it is
   dimmed. The width does not change with the tab: content that is wider scrolls in the panel.
 - Links and RTK corrections: a window of `LINKS_WIDTH` (860) for all tabs.
+- Vehicle GPS and Battery: windows of `GPS_WIDTH` and `BATTERY_WIDTH` (640), from a click on their readouts in the
+  top bar (`theme::clickable_readouts`). A readout has a `hairline` frame on hover and while its window is open.
+  The discharge graph is `BATTERY_GRAPH_HEIGHT` (220) high: voltage in `text`, current in `command`.
 - The Setup content column has a fixed width. Content that is wider scrolls; the panel does not move.
 - The minimum window is 1024 × 640.
 

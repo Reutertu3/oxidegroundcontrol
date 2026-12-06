@@ -6,6 +6,30 @@ All important changes to OxideGroundControl are in this file. The format follows
 
 ## [Unreleased]
 
+## [0.2.3] - 2026-12-06
+
+### Added
+
+- **Battery:** A click on Battery or Voltage in the top bar opens the Battery window: voltage, voltage per cell,
+  current, charge left and charge used, and a discharge graph of the voltage and the current (up to 2 h, one sample
+  each second). The top bar and the graph show the pack voltage or the voltage of one cell. The cell count comes
+  from the autopilot, from the setting, or from the highest voltage of the session.
+
+### Changed
+
+- **GPS:** A click on GPS or Satellites in the top bar opens the Vehicle GPS window, which closes with its X. Before,
+  the click opened the GPS tab of Settings. The click area is the full readout, with a frame on hover; before, the
+  text took most clicks.
+- **Radio:** The channel bars in Setup glide between the RC_CHANNELS messages, as the attitude instrument does.
+  "Smooth movement" of the instruments also turns this off. The numbers show the received values.
+- **Flight modes:** The position that the switch selects has its label and its mode box in the engaged colour, in
+  addition to the "Selected by the switch" chip.
+
+### Fixed
+
+- **GPS:** Oxide does not ask ArduPilot for GPS_STATUS now. ArduPilot does not send it, and each request gave the
+  warning "SET_MESSAGE_INTERVAL DENIED".
+
 ## [0.2.2] - 2026-12-06
 
 ### Fixed
@@ -444,6 +468,7 @@ The first release. The functions are not yet tested on real hardware. Refer to [
 - Under Wine, the Windows exe starts only with `WGPU_BACKEND=vulkan`.
 - More limits are in [TODO.md](https://github.com/Reutertu3/oxidegroundcontrol/blob/master/TODO.md), section 2.2.
 
+[0.2.3]: https://github.com/Reutertu3/oxidegroundcontrol/releases/tag/v0.2.3
 [0.2.2]: https://github.com/Reutertu3/oxidegroundcontrol/releases/tag/v0.2.2
 [0.2.1]: https://github.com/Reutertu3/oxidegroundcontrol/releases/tag/v0.2.1
 [0.2.0]: https://github.com/Reutertu3/oxidegroundcontrol/releases/tag/v0.2.0

@@ -137,6 +137,11 @@ pub const MOTOR_SLIDER: f32 = 180.0;
 pub const PANEL_WIDTH: f32 = 1040.0;
 /// The Links and RTK corrections window. All tabs have this width.
 pub const LINKS_WIDTH: f32 = 860.0;
+/// The Vehicle GPS window.
+pub const GPS_WIDTH: f32 = 640.0;
+/// The Battery window, and the height of its discharge graph.
+pub const BATTERY_WIDTH: f32 = 640.0;
+pub const BATTERY_GRAPH_HEIGHT: f32 = 220.0;
 /// Setup, ESC: the card of one ESC and the slider of a setting.
 pub const ESC_CARD: f32 = 150.0;
 pub const SETTING_SLIDER: f32 = 180.0;
@@ -372,6 +377,28 @@ pub fn readout(ui: &mut egui::Ui, caption_text: &str, value: impl Into<egui::Wid
         ui.label(caption(caption_text));
         ui.label(value);
     });
+}
+
+/// Readouts that open a window: one click area, with a `hairline` frame on hover and while the window is open.
+pub fn clickable_readouts(ui: &mut egui::Ui, open: bool, hint: &str, add: impl FnOnce(&mut egui::Ui)) -> bool {
+    let response = ui
+        .scope_builder(egui::UiBuilder::new().sense(egui::Sense::click()), |ui| {
+            // Selectable text would take the click.
+            ui.style_mut().interaction.selectable_labels = false;
+            add(ui);
+        })
+        .response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(hint);
+    if response.hovered() || open {
+        ui.painter().rect_stroke(
+            response.rect.expand(SPACE_1),
+            RADIUS_CONTROL,
+            egui::Stroke::new(1.0, hairline()),
+            egui::StrokeKind::Outside,
+        );
+    }
+    response.clicked()
 }
 
 pub fn severity_color(severity: MavSeverity) -> Color32 {

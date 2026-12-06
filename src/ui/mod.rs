@@ -1,3 +1,4 @@
+mod battery;
 mod esc;
 mod fly;
 mod hardware;
@@ -107,6 +108,10 @@ pub struct Settings {
     pub light: bool,
     pub distance: units::Distance,
     pub speed: units::Speed,
+    /// The top bar shows the voltage of one cell.
+    pub cell_voltage: bool,
+    /// 0: the cell count from the autopilot or estimated.
+    pub battery_cells: u8,
     /// Empty: the default source.
     pub video_source: String,
 }
@@ -133,6 +138,8 @@ impl Default for Settings {
             light: false,
             distance: units::Distance::Metres,
             speed: units::Speed::MetresPerSecond,
+            cell_voltage: false,
+            battery_cells: 0,
             video_source: String::new(),
         }
     }
@@ -198,6 +205,13 @@ pub struct App {
     /// Parameter documentation by vehicle type and firmware version.
     param_docs: std::collections::HashMap<String, crate::param_meta::Shared>,
     show_links: bool,
+    /// The Vehicle GPS window.
+    show_gps: bool,
+    show_battery: bool,
+    /// Show the voltage of one cell, not of the pack.
+    cell_voltage: bool,
+    /// Cells of the battery; 0: from the autopilot, else estimated.
+    battery_cells: u8,
     links_tab: links::LinksTab,
     new_link: links::NewLink,
     show_offline: bool,
@@ -213,12 +227,13 @@ pub struct App {
     bar_widths: [f32; 4],
     /// The source table of the NTRIP caster, while or after it is fetched.
     mounts: Option<rtk::MountList>,
-    /// The GPS tab asked the vehicle for GPS_STATUS.
+    /// The GPS tab or window asked the vehicle for GPS_STATUS.
     gps_status_rate: bool,
     tuning_axis: usize,
     /// The Tuning tab asked the vehicle for fast attitude messages.
     fast_rates: bool,
     rc_cal: Option<setup::RcCal>,
+    shown_rc: setup::ShownRc,
     firmware_file: Option<(String, Image)>,
     /// `None`: flash `firmware_file`.
     firmware_stack: Option<Stack>,
@@ -336,6 +351,10 @@ impl App {
             param_batch: Vec::new(),
             param_docs: Default::default(),
             show_links: false,
+            show_gps: false,
+            show_battery: false,
+            cell_voltage: settings.cell_voltage,
+            battery_cells: settings.battery_cells,
             links_tab: Default::default(),
             new_link: links::NewLink::default(),
             show_offline: false,
@@ -351,6 +370,7 @@ impl App {
             mounts: None,
             gps_status_rate: false,
             rc_cal: None,
+            shown_rc: setup::ShownRc::default(),
             firmware_file: None,
             firmware_stack: Some(Stack::Px4),
             firmware_channel: Channel::Stable,
@@ -647,18 +667,12 @@ impl App {
             } else {
                 theme::caution()
             };
-            let gps = ui
-                .scope(|ui| {
-                    theme::readout(ui, "GPS", theme::data(v.gps_name()).color(gps_color));
-                    theme::readout(ui, "Satellites", theme::data(v.satellites.to_string()));
-                })
-                .response
-                .interact(egui::Sense::click())
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text("Show the GPS details");
-            if gps.clicked() {
-                self.view = View::Settings;
-                self.settings_tab = settings::Tab::Gps;
+            let gps = theme::clickable_readouts(ui, self.show_gps, "Show the vehicle GPS", |ui| {
+                theme::readout(ui, "GPS", theme::data(v.gps_name()).color(gps_color));
+                theme::readout(ui, "Satellites", theme::data(v.satellites.to_string()));
+            });
+            if gps {
+                self.show_gps = !self.show_gps;
             }
             let bat_color = match v.battery_pct {
                 Some(p) if p < 20 => theme::warning(),
@@ -666,9 +680,14 @@ impl App {
                 _ => theme::text(),
             };
             let pct = v.battery_pct.map_or("—".into(), |p| format!("{p} %"));
-            theme::readout(ui, "Battery", theme::data(pct).color(bat_color));
-            let volts = v.battery_v.map_or("—".into(), |volt| format!("{volt:.1} V"));
-            theme::readout(ui, "Voltage", theme::data(volts));
+            let (caption, volts) = battery::voltage_readout(v, self.cell_voltage, self.battery_cells);
+            let battery = theme::clickable_readouts(ui, self.show_battery, "Show the battery", |ui| {
+                theme::readout(ui, "Battery", theme::data(pct).color(bat_color));
+                theme::readout(ui, caption, theme::data(volts));
+            });
+            if battery {
+                self.show_battery = !self.show_battery;
+            }
             theme::readout(ui, v.firmware_name(), theme::data(v.type_name()));
             ui.spacing_mut().item_spacing.x = theme::SPACE_2;
         }
@@ -820,7 +839,10 @@ impl eframe::App for App {
             }
         }
         self.formation_sync(&s);
-        let gps = self.view == View::Settings && self.settings_tab == settings::Tab::Gps && vc.vehicle.connected();
+        // ArduPilot does not send GPS_STATUS and denies the request with a warning.
+        let gps = (self.show_gps || self.view == View::Settings && self.settings_tab == settings::Tab::Gps)
+            && vc.vehicle.connected()
+            && vc.vehicle.firmware != crate::vehicle::Firmware::ArduPilot;
         if gps != self.gps_status_rate {
             self.gps_status_rate = gps;
             let interval = if gps { 1_000_000.0 } else { 0.0 };
@@ -945,6 +967,12 @@ impl eframe::App for App {
         if self.show_links {
             self.links_window(&ctx, &s);
         }
+        if self.show_gps {
+            self.gps_window(&ctx, &vc.vehicle);
+        }
+        if self.show_battery {
+            self.battery_window(&ctx, &vc.vehicle);
+        }
         if self.show_inspector {
             self.inspector_window(&ctx, &s);
         }
@@ -987,6 +1015,8 @@ impl eframe::App for App {
             light: self.light,
             distance: self.distance,
             speed: self.speed,
+            cell_voltage: self.cell_voltage,
+            battery_cells: self.battery_cells,
             video_source: if self.video_source_from_args || self.video_source == crate::video::DEFAULT_SOURCE {
                 String::new()
             } else {

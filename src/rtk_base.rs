@@ -194,9 +194,8 @@ fn session(
                 Frame::Ubx(..) => s.rtcm.state = State::Connected,
                 Frame::Rtcm(frame) => {
                     s.rtcm.state = State::Connected;
-                    s.rtcm.bytes += frame.len() as u64;
+                    s.rtcm.received(frame.len(), Instant::now());
                     *s.rtcm.messages.entry(ntrip::message_type(&frame)).or_default() += 1;
-                    s.rtcm.last_rx = Some(Instant::now());
                     drop(s);
                     sink(frame);
                 }

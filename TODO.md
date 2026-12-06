@@ -1,6 +1,5 @@
 # TODO
 # USER
-- Since Ardupilot and PX4 send no GPS SNR data, might as well scrap it
 - OSD adjustment
 
 This file gives the tests that are necessary on real hardware. It also gives the work that is not done.

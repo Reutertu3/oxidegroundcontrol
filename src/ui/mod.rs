@@ -227,8 +227,6 @@ pub struct App {
     bar_widths: [f32; 4],
     /// The source table of the NTRIP caster, while or after it is fetched.
     mounts: Option<rtk::MountList>,
-    /// The GPS tab or window asked the vehicle for GPS_STATUS.
-    gps_status_rate: bool,
     tuning_axis: usize,
     /// The Tuning tab asked the vehicle for fast attitude messages.
     fast_rates: bool,
@@ -250,6 +248,9 @@ pub struct App {
     /// Setup, ESC: the startup tune page, not the settings page.
     esc_tunes: bool,
     esc_same_tune: bool,
+    /// The tune preview that plays, and why the last preview, load or save failed (empty: cancelled).
+    tune_preview: Option<crate::synth::Playing>,
+    tune_tab_error: Option<String>,
     log_selected: BTreeSet<u16>,
     /// The vehicle whose log list the Logs tab asked for by itself.
     logs_listed_for: Option<u8>,
@@ -368,7 +369,6 @@ impl App {
             settings_tab: settings::Tab::default(),
             bar_widths: [0.0; 4],
             mounts: None,
-            gps_status_rate: false,
             rc_cal: None,
             shown_rc: setup::ShownRc::default(),
             firmware_file: None,
@@ -383,6 +383,8 @@ impl App {
             esc_error: None,
             esc_tunes: false,
             esc_same_tune: false,
+            tune_preview: None,
+            tune_tab_error: None,
             log_selected: BTreeSet::new(),
             logs_listed_for: None,
             erase_logs_dialog: false,
@@ -839,19 +841,6 @@ impl eframe::App for App {
             }
         }
         self.formation_sync(&s);
-        // ArduPilot does not send GPS_STATUS and denies the request with a warning.
-        let gps = (self.show_gps || self.view == View::Settings && self.settings_tab == settings::Tab::Gps)
-            && vc.vehicle.connected()
-            && vc.vehicle.firmware != crate::vehicle::Firmware::ArduPilot;
-        if gps != self.gps_status_rate {
-            self.gps_status_rate = gps;
-            let interval = if gps { 1_000_000.0 } else { 0.0 };
-            // GPS_STATUS (25).
-            self.cmd(VehicleCmd::Command(
-                MavCmd::MAV_CMD_SET_MESSAGE_INTERVAL,
-                [25.0, interval, 0.0, 0.0, 0.0, 0.0, 0.0],
-            ));
-        }
         if self.confirm.is_some_and(|(_, t)| t.elapsed() >= CONFIRM_WINDOW) {
             self.confirm = None;
         }

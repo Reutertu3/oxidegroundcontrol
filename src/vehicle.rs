@@ -55,12 +55,16 @@ pub struct Vehicle {
     pub climb_rate: f32,
     pub gps_fix: apm::GpsFixType,
     pub satellites: u8,
-    /// Horizontal dilution of precision.
+    /// Horizontal and vertical dilution of precision.
     pub hdop: Option<f32>,
+    pub vdop: Option<f32>,
     /// Horizontal and vertical accuracy in metres, if the GPS sends them.
     pub gps_accuracy: Option<(f32, f32)>,
-    /// From GPS_STATUS, which not all autopilots send.
-    pub sky: Vec<Satellite>,
+    /// Speed accuracy in m/s and heading accuracy in degrees, if the GPS sends them.
+    pub gps_speed_accuracy: Option<f32>,
+    pub gps_heading_accuracy: Option<f32>,
+    /// The heading of a GPS with two antennas (or a moving base), in degrees.
+    pub gps_yaw: Option<f32>,
     /// Sequence number of the mission item the vehicle flies to (MISSION_CURRENT). ArduPilot counts home as 0.
     pub mission_current: Option<u16>,
     pub battery_pct: Option<u8>,
@@ -324,33 +328,6 @@ pub struct Satellite {
     pub snr: u8,
     /// The receiver uses it for the solution.
     pub used: bool,
-}
-
-/// The GNSS of a GPS_STATUS PRN. MAVLink does not define the numbering; this assumes the u-blox numbering of
-/// UBX-NAV-SVINFO. Another numbering can show a wrong GNSS letter.
-fn system_of_prn(prn: u8) -> &'static str {
-    match prn {
-        1..=32 => "G",
-        33..=64 | 159..=163 => "C",
-        65..=96 => "R",
-        120..=158 => "S",
-        193..=202 => "J",
-        211..=246 => "E",
-        _ => "",
-    }
-}
-
-/// The name of a one-letter GNSS code.
-pub fn system_name(system: &str) -> &'static str {
-    match system {
-        "G" => "GPS",
-        "R" => "GLONASS",
-        "E" => "Galileo",
-        "C" => "BeiDou",
-        "J" => "QZSS",
-        "S" => "SBAS",
-        _ => "Other",
-    }
 }
 
 fn clean(name: impl std::fmt::Debug, prefix: &str) -> String {
@@ -637,23 +614,17 @@ impl Vehicle {
                 self.gps_fix = g.fix_type;
                 self.satellites = g.satellites_visible;
                 // u16::MAX: unknown. ArduPilot sends 9999 without a fix.
-                self.hdop = (g.eph < 9999).then(|| g.eph as f32 / 100.0);
+                let dop = |d: u16| (d > 0 && d < 9999).then(|| f32::from(d) / 100.0);
+                (self.hdop, self.vdop) = (dop(g.eph), dop(g.epv));
                 // 0 and u32::MAX: unknown. ArduPilot sends u32::MAX without a fix.
                 let known = |a: u32| (a > 0 && a != u32::MAX).then_some(a as f32 / 1000.0);
                 self.gps_accuracy = known(g.h_acc).zip(known(g.v_acc));
+                self.gps_speed_accuracy = known(g.vel_acc);
+                self.gps_heading_accuracy = known(g.hdg_acc).map(|a| a / 100.0);
+                // 0: no heading, 36000: north.
+                self.gps_yaw = (g.yaw != 0 && g.yaw != u16::MAX).then(|| f32::from(g.yaw % 36000) / 100.0);
             }
             MavMessage::MISSION_CURRENT(m) => self.mission_current = Some(m.seq),
-            MavMessage::GPS_STATUS(g) => {
-                let n = (g.satellites_visible as usize).min(g.satellite_prn.len());
-                self.sky = (0..n)
-                    .map(|i| Satellite {
-                        system: system_of_prn(g.satellite_prn[i]),
-                        id: g.satellite_prn[i],
-                        snr: g.satellite_snr[i],
-                        used: g.satellite_used[i] != 0,
-                    })
-                    .collect();
-            }
             MavMessage::BATTERY_STATUS(b) if b.id == 0 => {
                 // ArduPilot without cell monitoring sends the pack voltage in the first entry and no other cells.
                 let cells = b
@@ -825,14 +796,20 @@ mod tests {
         v.apply(&header(1, 1), &px4);
         let raw = MavMessage::GPS_RAW_INT(apm::GPS_RAW_INT_DATA {
             eph: 120,
+            epv: 180,
             h_acc: 900,
             v_acc: 1400,
+            vel_acc: 250,
+            hdg_acc: 50_000,
+            yaw: 36000,
             satellites_visible: 2,
             ..Default::default()
         });
         v.apply(&header(1, 1), &raw);
-        assert_eq!(v.hdop, Some(1.2));
+        assert_eq!((v.hdop, v.vdop), (Some(1.2), Some(1.8)));
         assert_eq!(v.gps_accuracy, Some((0.9, 1.4)));
+        assert_eq!((v.gps_speed_accuracy, v.gps_heading_accuracy), (Some(0.25), Some(0.5)));
+        assert_eq!(v.gps_yaw, Some(0.0), "36000 is north");
         let no_fix = MavMessage::GPS_RAW_INT(apm::GPS_RAW_INT_DATA {
             h_acc: u32::MAX,
             v_acc: u32::MAX,
@@ -840,22 +817,15 @@ mod tests {
             ..Default::default()
         });
         v.apply(&header(1, 1), &no_fix);
-        assert_eq!((v.gps_accuracy, v.hdop), (None, None), "ArduPilot without a fix");
-        v.apply(&header(1, 1), &raw);
-        let status = MavMessage::GPS_STATUS(apm::GPS_STATUS_DATA {
-            satellites_visible: 2,
-            satellite_prn: std::array::from_fn(|i| i as u8 + 3),
-            satellite_used: std::array::from_fn(|i| u8::from(i == 0)),
-            satellite_snr: std::array::from_fn(|i| 40 - i as u8),
-            ..Default::default()
-        });
-        v.apply(&header(1, 1), &status);
-        assert_eq!(v.sky.len(), 2);
-        assert_eq!((v.sky[0].id, v.sky[0].snr, v.sky[0].used), (3, 40, true));
-        assert_eq!((v.sky[1].id, v.sky[1].snr, v.sky[1].used), (4, 39, false));
-        assert_eq!(v.sky[0].system, "G");
-        let systems: Vec<_> = [1, 40, 70, 130, 160, 195, 220, 0].map(system_of_prn).into();
-        assert_eq!(systems, ["G", "C", "R", "S", "C", "J", "E", ""]);
+        assert_eq!(
+            (v.gps_accuracy, v.hdop, v.vdop),
+            (None, None, None),
+            "ArduPilot without a fix"
+        );
+        assert_eq!(
+            (v.gps_speed_accuracy, v.gps_heading_accuracy, v.gps_yaw),
+            (None, None, None)
+        );
         let current = MavMessage::MISSION_CURRENT(apm::MISSION_CURRENT_DATA {
             seq: 7,
             ..Default::default()

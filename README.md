@@ -31,10 +31,10 @@
 | **Fly** | Satellite or street map, attitude with roll scale and compass (right-click to change), telemetry, flight modes, video, camera and gimbal. Vehicle messages with coloured warnings and errors. Each vehicle command needs a confirm click. |
 | **Plan** | Click to add mission items, geofence shapes and rally points. Drag them to move them. Smooth paths with spline waypoints. Formation flight of three vehicles (experimental). Survey areas. Opens and saves QGC `.plan` and Mission Planner `.waypoints` files. |
 | **Setup** | Sensor and radio calibration, flight modes, frame, power and safety. Motor test, output assignment and tuning with live rate graphs. Gamepad, logs, and firmware download and flashing. |
-| **ESC** <sup>experimental</sup> | AM32 ESC settings through the ArduPilot pass-through, by USB. Laid out as the AM32 configurator. Oxide saves a backup before each write and reads each ESC back. |
+| **ESC** <sup>experimental</sup> | AM32 ESC settings through the ArduPilot pass-through, by USB. Laid out as the AM32 configurator. Oxide saves a backup before each write and reads each ESC back. Startup tune presets with one voice for each ESC (`assets/tunes.txt`) and a preview on the speakers. |
 | **Parameters** | Complete download with retry, groups by function or the full list, and search. Units, descriptions, value lists and bitmasks: for ArduPilot from the ArduPilot documentation, for PX4 from the vehicle. Changes wait until you write them. Load from and save to `.param` files. |
 | **Connections** | USB and SiK/RFD radios connect automatically and reconnect after a fault. Serial, UDP and TCP links. Many vehicles at a time: a vehicle that loses its link stays marked on the map, and the vehicle list shows how long ago. |
-| **RTK** | NTRIP client with a mountpoint list and GGA for VRS casters, a u-blox base station with survey-in or a fixed position, and satellite signal bars. |
+| **RTK** | NTRIP client with a mountpoint list and GGA for VRS casters, a u-blox base station with survey-in or a fixed position, satellite signal bars of the base station, and the data rate and total data of the corrections. |
 | **Tools** | MAVLink inspector, ADS-B traffic, offline satellite maps. |
 | **Settings** | Bright and dark theme, units, video source, map imagery, autoconnect and flight defaults. Spoken announcements (speech-dispatcher or eSpeak NG on Linux, the Windows speech engine, `say` on macOS). |
 

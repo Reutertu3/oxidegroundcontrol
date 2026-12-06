@@ -1,0 +1,99 @@
+# Startup tune presets for Setup, ESC, Startup tune. Each "[Name]" line starts a preset. The RTTTL lines below it
+# are the voices: ESC 1 plays the first line, ESC 2 the second, and so on. With more ESCs than voices, the voices
+# repeat (ESC 5 plays voice 1). Notes from D3 to D7, at most 128 bytes for each voice (about 60 notes).
+# Give all voices of a preset the same tempo (b) and the same total length, so that they stay together.
+# AM32 plays notes 9 % shorter than written, but rests at their full length. A voice that rests while other
+# voices play notes thus needs a rest of 10/11 of their time (for example 4p,8p,32p for 7 sixteenth notes).
+# A voice line "default" gives the default beeps of the firmware. Lines that start with # are comments.
+# A change takes effect at the next build. Save… in the Startup tune tab writes a file in this format: you can
+# copy its preset into this file.
+
+[Desktop startup]
+v1:d=4,o=5,b=100:4d#6.,8a#5,4g#5,4d#6,2a#5.
+v2:d=4,o=5,b=100:2g5,4c5,4g5,2g5.
+v3:d=4,o=5,b=100:2d#5,4d#5,4d#5,2d#5.
+v4:d=4,o=5,b=100:2d#4,4g#3,4g3,2d#4.
+
+[Startup chime]
+v1:d=2,o=5,b=80:f#5
+v2:d=2,o=5,b=80:c#5
+v3:d=2,o=5,b=80:a#4
+v4:d=2,o=5,b=80:f#3
+
+[Bong]
+v1:d=8,o=5,b=110:8c#5,16c#5,8f#5,8c#5,4g#5.
+v2:d=8,o=5,b=110:8g#4,16g#4,8c#5,8g#4,4d#5.
+v3:d=8,o=5,b=110:8c#4.,4c#4,4c#4.
+v4:d=8,o=5,b=110:8f4.,4f#4,4f4.
+
+[Phone ringtone]
+v1:d=4,o=5,b=225:8e6,8d6,f#5,g#5,8c#6,8b5,d5,e5,8b5,8a5,c#5,e5,2a5
+v2:d=4,o=5,b=225:8c#6,8b5,d5,e5,8a5,8g#5,b4,c#5,8g#5,8f#5,a4,c#5,2c#5
+v3:d=4,o=5,b=225:2e4.,2e4.,2a3.,2a3
+v4:d=4,o=5,b=225:2g#4.,2d5.,2c#5.,2c#5
+
+[Chest opening]
+v1:d=8,o=5,b=120:8a5,8a#5,8b5,2c6
+v2:d=8,o=5,b=120:8f5,8f#5,8g5,2g5
+v3:d=8,o=5,b=120:8c5,8c#5,8d5,2e5
+v4:d=8,o=5,b=120:4f4.,2c4
+
+[Secret found]
+v1:d=16,o=6,b=140:g6,f#6,d#6,a5,g#5,e6,g#6,4c7
+v2:d=16,o=6,b=140:g5,f#5,d#5,a4,g#4,e5,g#5,4c6
+v3:d=16,o=6,b=140:4p,8p,32p,4e5
+v4:d=16,o=6,b=140:4p,8p,32p,4c5
+
+[Duty complete]
+v1:d=16,o=5,b=200:c6,c6,c6,8c6.,8g#5.,8a#5.,8c6,a#5,4c6.
+v2:d=16,o=5,b=200:g5,g5,g5,8g5.,8d#5.,8f5.,8g5,f5,4g5.
+v3:d=16,o=5,b=200:e5,e5,e5,8e5.,8c5.,8d5.,8e5,d5,4e5.
+v4:d=16,o=5,b=200:8c4.,8c4.,8g#3.,8a#3.,8c4.,4c4.
+
+[Crystal prelude]
+v1:d=16,o=5,b=125:c4,d4,e4,g4,c5,d5,e5,g5,c6,d6,e6,g6,c7,g6,e6,d6,c6,g5,e5,d5,c5,g4,e4,d4,c4,g4,e4,d4,c5,g4,e4,d4,4c4
+v2:d=16,o=5,b=125:p,c4,d4,e4,g4,c5,d5,e5,g5,c6,d6,e6,g6,c7,g6,e6,d6,c6,g5,e5,d5,c5,g4,e4,d4,c4,g4,e4,d4,c5,g4,e4,4d4
+v3:d=16,o=5,b=125:1g4.,2e4,4c4
+v4:d=16,o=5,b=125:1e5.,2c5,4g4
+
+[Extra life]
+v1:d=16,o=5,b=125:e5,g5,e6,c6,d6,8g6
+v2:d=16,o=5,b=125:c5,e5,c6,a5,b5,8e6
+v3:d=16,o=5,b=125:e4,g4,e5,c5,d5,8g5
+v4:d=16,o=5,b=125:c4,e4,c5,a4,b4,8e5
+
+[Course clear]
+v1:d=16,o=5,b=112:g3,c4,e4,g4,c5,e5,8g5.,8e5.,g#3,c4,d#4,g#4,c5,d#5,8g#5.,8d#5.,a#3,d4,f4,a#4,d5,f5,8a#5.,a#5,a#5,a#5,2c6
+v2:d=16,o=5,b=112:e4,g4,c5,e5,g5,c6,8e6.,8c6.,c4,d#4,g#4,c5,d#5,g#5,8c6.,8g#5.,d4,f4,a#4,d5,f5,a#5,8d6.,d6,d6,d6,2e6
+v3:d=16,o=5,b=112:2c4.,2g#3.,2a#3.,2c4
+v4:d=16,o=5,b=112:2g4.,2d#5.,2f5.,2g5
+
+[Healing]
+v1:d=8,o=5,b=140:8b5,8b5,4b5,4g#5,2e6
+v2:d=8,o=5,b=140:8g#5,8g#5,4g#5,4e5,2b5
+v3:d=8,o=5,b=140:8e5,8e5,4e5,4b4,2g#5
+v4:d=8,o=5,b=140:2e4,4b3,2e4
+
+[Power-up]
+v1:d=16,o=5,b=200:g4,b4,d5,g5,b5,g#4,c5,d#5,g#5,c6,a#4,d5,f5,a#5,d6
+v2:d=16,o=5,b=200:g3,b3,d4,g4,b4,g#3,c4,d#4,g#4,c5,a#3,d4,f4,a#4,d5
+v3:d=16,o=5,b=200:4g4,p,4g#4,p,4a#4,p
+v4:d=16,o=5,b=200:4b4,p,4c5,p,4d5,p
+
+[Arcade intro]
+v1:d=16,o=6,b=140:b5,b,f#,d#,32b,f#.,8d#,c,c7,g,e,32c7,g.,8e,b5,b,f#,d#,32b,f#.,8d#,32d#,32e,f,32f,32f#,g,32g,32g#,a,8b
+v2:d=8,o=4,b=140:b3,b4,b3,b4,c4,c5,c4,c5,b3,b4,b3,b4,f#4,g#4,a#4,b4
+v3:d=16,o=5,b=140:b4,b5,f#5,d#5,32b5,f#5.,8d#5,c5,c6,g5,e5,32c6,g5.,8e5,b4,b5,f#5,d#5,32b5,f#5.,8d#5,32d#5,32e5,f5,32f5,32f#5,g5,32g5,32g#5,a5,8b5
+v4:d=8,o=5,b=140:b4,b5,b4,b5,c5,c6,c5,c6,b4,b5,b4,b5,f#5,g#5,a#5,b5
+
+[Five tones]
+v1:d=4,o=5,b=140:d6,e6,c6,c5,1g5
+v2:d=4,o=5,b=140:4p,8p.,32p,d5,e5,c5,c4,2g4
+v3:d=4,o=5,b=140:2p.,8p,32p,1b4
+v4:d=4,o=5,b=140:2p.,8p,32p,1d4
+
+[Korobeiniki]
+v1:d=4,o=5,b=200:e5,8b4,8c5,d5,8c5,8b4,a4,8a4,8c5,e5,8d5,8c5,4b4.,8c5,d5,e5,c5,a4,2a4
+v2:d=4,o=5,b=200:2g#4,2b4,2a4,2c5,2g#4,2b4,2a4,2a4
+v3:d=8,o=4,b=200:e3,e4,e3,e4,e3,e4,e3,e4,a3,a4,a3,a4,a3,a4,a3,a4,e3,e4,e3,e4,e3,e4,e3,e4,a3,a4,a3,a4,a3,a4,a3,a4
+v4:d=4,o=5,b=200:1b4,1c5,1b4,1a4

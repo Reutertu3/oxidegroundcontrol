@@ -28,6 +28,7 @@ mod rtk_base;
 mod rtp;
 mod sensors;
 mod speech;
+mod synth;
 mod tiles;
 mod tune;
 mod ui;

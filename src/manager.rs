@@ -254,26 +254,7 @@ impl Manager {
             ..Default::default()
         }));
         let (tx, rx) = mpsc::channel();
-        let mut worker = Worker {
-            shared: shared.clone(),
-            ctx,
-            tx: tx.clone(),
-            links: Vec::new(),
-            next_link_id: 1,
-            generation: 0,
-            port_first_seen: HashMap::new(),
-            ignored_ports: HashSet::new(),
-            last_scan: None,
-            last_heartbeat: None,
-            sequence: 0,
-            paused_links: Vec::new(),
-            joystick: None,
-            last_manual: None,
-            button_actions: Vec::new(),
-            last_buttons: 0,
-            rtcm_sequence: 0,
-            esc: None,
-        };
+        let mut worker = Worker::new(shared.clone(), ctx, tx.clone());
         for kind in settings.manual {
             worker.add_link(kind, false);
         }
@@ -397,6 +378,29 @@ impl Worker {
         }
     }
 
+    fn new(shared: Arc<Mutex<Shared>>, ctx: egui::Context, tx: Sender<Event>) -> Self {
+        Worker {
+            shared,
+            ctx,
+            tx,
+            links: Vec::new(),
+            next_link_id: 1,
+            generation: 0,
+            port_first_seen: HashMap::new(),
+            ignored_ports: HashSet::new(),
+            last_scan: None,
+            last_heartbeat: None,
+            sequence: 0,
+            paused_links: Vec::new(),
+            joystick: None,
+            last_manual: None,
+            button_actions: Vec::new(),
+            last_buttons: 0,
+            rtcm_sequence: 0,
+            esc: None,
+        }
+    }
+
     fn esc_fail(&self, e: &str) {
         self.shared.lock().unwrap().esc.outcome = Some(Err(e.to_string()));
         self.ctx.request_repaint();
@@ -419,6 +423,14 @@ impl Worker {
     /// disconnect, a failed keep-alive or the end of the link.
     fn esc_connect(&mut self, system: u8) {
         use crate::esc;
+        // A session that failed to open or lost the ESCs has ended its thread, but its sender stays.
+        let ended = {
+            let s = self.shared.lock().unwrap();
+            s.esc.connected.is_none() && s.esc.running.is_none()
+        };
+        if ended {
+            self.esc = None;
+        }
         if self.esc.is_some() {
             return self.esc_fail("The ESCs are connected already.");
         }
@@ -1165,6 +1177,18 @@ mod tests {
             &LinkKind::UdpListen { port: 14550 },
             &serial("/dev/ttyACM0", 115200)
         ));
+    }
+
+    #[test]
+    fn a_connect_after_a_failed_esc_session_starts_a_new_one() {
+        let (tx, _) = mpsc::channel();
+        let mut worker = Worker::new(Arc::default(), egui::Context::default(), tx);
+        // The sender of a session whose thread has ended: the receiver is gone, nothing runs.
+        worker.esc = Some(mpsc::channel().0);
+        worker.esc_connect(1);
+        let outcome = worker.shared.lock().unwrap().esc.outcome.clone();
+        assert_eq!(outcome, Some(Err("The vehicle has no link.".into())));
+        assert!(worker.esc.is_none());
     }
 
     #[test]

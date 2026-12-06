@@ -72,7 +72,7 @@ impl NewLink {
     }
 }
 
-fn human_bytes(n: u64) -> String {
+pub(super) fn human_bytes(n: u64) -> String {
     match n {
         n if n >= 1 << 20 => format!("{:.1} MB", n as f64 / (1 << 20) as f64),
         n if n >= 1 << 10 => format!("{:.1} kB", n as f64 / 1024.0),
@@ -82,17 +82,14 @@ fn human_bytes(n: u64) -> String {
 
 impl App {
     pub(super) fn link_button(&mut self, ui: &mut egui::Ui, s: &Shared) {
-        let receiving = s
-            .links
-            .iter()
-            .filter(|l| l.info.last_rx.is_some_and(|t| t.elapsed() < RECEIVING_WINDOW))
-            .count();
+        let vehicles = s.vehicles.values().filter(|c| c.vehicle.connected()).count();
         let failed = s.links.iter().any(|l| matches!(l.info.state, LinkState::Failed(_)));
-        let (text, color) = match (receiving, failed) {
-            (0, true) => ("Link error".to_string(), theme::warning()),
-            (0, false) => ("No data".to_string(), theme::muted()),
-            (n, _) => (format!("{n} link{}", if n == 1 { "" } else { "s" }), theme::engaged()),
+        let color = match (vehicles, failed) {
+            (0, true) => theme::warning(),
+            (0, false) => theme::muted(),
+            _ => theme::engaged(),
         };
+        let text = format!("Connections ({vehicles})");
         let warn = !s.warnings.is_empty();
         let label = RichText::new(format!("{}{text}", if warn { "⚠ " } else { "" })).color(color);
         if ui.button(label).on_hover_text("Links and RTK corrections").clicked() {

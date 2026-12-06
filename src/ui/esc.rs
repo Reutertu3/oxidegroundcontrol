@@ -361,19 +361,73 @@ impl App {
             ui.label(theme::caption("Oxide changes no ESC of this vehicle."));
             return;
         };
+        ui.horizontal(|ui| {
+            egui::ComboBox::from_id_salt("tune_preset")
+                .selected_text("Preset")
+                .show_ui(ui, |ui| {
+                    for (name, voices) in crate::tune::presets() {
+                        if ui.selectable_label(false, name).clicked() {
+                            self.set_tunes(&editable, &voices);
+                        }
+                    }
+                });
+            if ui
+                .button("Load…")
+                .on_hover_text("Loads the tunes of all ESCs from a file.")
+                .clicked()
+            {
+                self.tune_tab_error = load_tunes().map(|voices| self.set_tunes(&editable, &voices)).err();
+            }
+            if ui
+                .button("Save…")
+                .on_hover_text("Saves the tunes of all ESCs in a file.")
+                .clicked()
+            {
+                let voices: Vec<&str> = editable.iter().map(|i| self.esc_edit[*i].tune_text.as_str()).collect();
+                self.tune_tab_error = save_tunes(&voices).err();
+            }
+            if ui.button("Play all").clicked() {
+                let tunes: Vec<Vec<u8>> = editable
+                    .iter()
+                    .map(|i| esc::tune(&self.esc_edit[*i].block).to_vec())
+                    .collect();
+                self.preview(&tunes);
+            }
+            match self.tune_preview.as_ref().map(crate::synth::Playing::left) {
+                Some(left) if left.is_zero() => self.tune_preview = None,
+                Some(left) => {
+                    ui.ctx().request_repaint_after(left);
+                    if ui.button("Stop").clicked() {
+                        self.tune_preview = None;
+                    }
+                }
+                None => {}
+            }
+        });
+        if let Some(e) = self.tune_tab_error.as_ref().filter(|e| !e.is_empty()) {
+            ui.label(RichText::new(format!("⚠ {e}")).color(theme::warning()));
+        }
         if ui.checkbox(&mut self.esc_same_tune, "Same tune on all ESCs").changed() && self.esc_same_tune {
             let text = self.esc_edit[first].tune_text.clone();
             self.same_tune(&editable, &text);
         }
         for &i in &editable {
-            let edit = &mut self.esc_edit[i];
             ui.add_space(theme::SPACE_2);
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(format!("ESC {}", i + 1)).strong());
-                if esc::tune(&edit.block) != esc::tune(&edit.base) {
-                    theme::chip(ui, "Changed", theme::caution());
-                }
-            });
+            let play = ui
+                .horizontal(|ui| {
+                    ui.label(RichText::new(format!("ESC {}", i + 1)).strong());
+                    let edit = &self.esc_edit[i];
+                    if esc::tune(&edit.block) != esc::tune(&edit.base) {
+                        theme::chip(ui, "Changed", theme::caution());
+                    }
+                    ui.small_button("Play").clicked()
+                })
+                .inner;
+            if play {
+                let tune = esc::tune(&self.esc_edit[i].block).to_vec();
+                self.preview(&[tune]);
+            }
+            let edit = &mut self.esc_edit[i];
             let mut text = edit.tune_text.clone();
             let field = egui::TextEdit::multiline(&mut text)
                 .desired_rows(2)
@@ -391,6 +445,23 @@ impl App {
                     false => self.esc_edit[i].set_tune(&text),
                 }
             }
+        }
+    }
+
+    /// Plays the tune blocks together on the speakers of the computer. A new preview stops the last one.
+    fn preview(&mut self, tunes: &[Vec<u8>]) {
+        self.tune_preview = None;
+        match crate::synth::play(tunes) {
+            Ok(p) => (self.tune_preview, self.tune_tab_error) = (Some(p), None),
+            Err(e) => self.tune_tab_error = Some(format!("Preview: {e}")),
+        }
+    }
+
+    /// Gives ESC k of `escs` voice k. With more ESCs than voices, the voices repeat.
+    fn set_tunes(&mut self, escs: &[usize], voices: &[impl AsRef<str>]) {
+        self.esc_same_tune = false;
+        for (k, &i) in escs.iter().enumerate() {
+            self.esc_edit[i].set_tune(voices[k % voices.len()].as_ref());
         }
     }
 
@@ -545,6 +616,44 @@ fn save_configuration(escs: &[Result<EscInfo, String>], file: &[u8]) -> Result<(
     }
     let path = dialog.save_file().ok_or_else(String::new)?;
     std::fs::write(&path, file).map_err(|e| format!("Cannot save {}: {e}", path.display()))
+}
+
+/// Asks for a tune file and gives the voices of its first preset. An empty error means that the user cancelled.
+fn load_tunes() -> Result<Vec<String>, String> {
+    let mut dialog = rfd::FileDialog::new()
+        .set_title("Load startup tunes")
+        .add_filter("Startup tunes", &["txt"]);
+    if let Some(dir) = esc::backup_dir() {
+        dialog = dialog.set_directory(dir);
+    }
+    let path = dialog.pick_file().ok_or_else(String::new)?;
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("Cannot read {}: {e}", path.display()))?;
+    match crate::tune::parse_presets(&text)
+        .into_iter()
+        .find(|(_, v)| !v.is_empty())
+    {
+        Some((_, voices)) => Ok(voices.into_iter().map(String::from).collect()),
+        None => Err(format!(
+            "{} has no tunes. A tune file has a [Name] line and one RTTTL line for each ESC.",
+            path.display()
+        )),
+    }
+}
+
+/// Asks where to save the tunes of the ESCs and saves them. An empty error means that the user cancelled.
+fn save_tunes(voices: &[&str]) -> Result<(), String> {
+    let mut dialog = rfd::FileDialog::new()
+        .set_title("Save startup tunes")
+        .add_filter("Startup tunes", &["txt"])
+        .set_file_name("startup_tunes.txt");
+    if let Some(dir) = esc::backup_dir() {
+        let _ = std::fs::create_dir_all(&dir);
+        dialog = dialog.set_directory(dir);
+    }
+    let path = dialog.save_file().ok_or_else(String::new)?;
+    let name = path.file_stem().map_or("Saved".into(), |s| s.to_string_lossy());
+    std::fs::write(&path, crate::tune::preset_file(&name, voices))
+        .map_err(|e| format!("Cannot save {}: {e}", path.display()))
 }
 
 /// The read-only view, for ESCs that Oxide does not change.

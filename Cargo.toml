@@ -1,6 +1,6 @@
 [package]
 name = "oxide-gcs"
-version = "0.2.3"
+version = "0.2.4"
 edition = "2024"
 license = "Apache-2.0 OR GPL-3.0-only"
 
@@ -26,6 +26,7 @@ serialport = "4"
 walkers = "0.66.0"
 quick-xml = "0.42.0"
 lzma-rs = "0.3.0"
+cpal = { version = "0.18.2", features = ["pulseaudio"] }
 
 [features]
 default = ["video"]

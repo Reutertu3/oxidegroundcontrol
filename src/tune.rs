@@ -8,6 +8,43 @@
 pub const LEN: usize = 128;
 
 const C4: f32 = 261.63;
+
+/// The presets of `assets/tunes.txt`: (name, one RTTTL voice for each ESC).
+pub fn presets() -> Vec<(&'static str, Vec<&'static str>)> {
+    parse_presets(include_str!("../assets/tunes.txt"))
+}
+
+/// The voice line for the default beeps of the firmware (empty RTTTL text).
+const DEFAULT_BEEPS: &str = "default";
+
+/// The presets of a tune file: each "[Name]" line starts a preset, the lines below it are the voices. A voice
+/// "default" is empty text: the default beeps.
+pub fn parse_presets(text: &str) -> Vec<(&str, Vec<&str>)> {
+    let mut out: Vec<(&str, Vec<&str>)> = Vec::new();
+    for line in text.lines().map(str::trim) {
+        if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+            out.push((name, Vec::new()));
+        } else if let Some((_, voices)) = out.last_mut()
+            && !line.is_empty()
+            && !line.starts_with('#')
+        {
+            voices.push(if line == DEFAULT_BEEPS { "" } else { line });
+        }
+    }
+    out
+}
+
+/// A tune file with one preset: the RTTTL text of each ESC on one line.
+pub fn preset_file(name: &str, voices: &[&str]) -> String {
+    let mut out = format!("[{name}]\n");
+    for voice in voices {
+        let line = voice.split_whitespace().collect::<Vec<_>>().join(" ");
+        out += if line.is_empty() { DEFAULT_BEEPS } else { &line };
+        out.push('\n');
+    }
+    out
+}
+
 const NOTES: [&str; 12] = ["c", "c#", "d", "d#", "e", "f", "f#", "g", "g#", "a", "a#", "b"];
 
 /// The bytes of a tune. Empty text gives the default beeps.
@@ -205,7 +242,7 @@ fn chunk(pitch: u8) -> u32 {
 
 const MAX_PAIR_MS: u32 = 500;
 
-fn frequency(pitch: u8) -> f32 {
+pub fn frequency(pitch: u8) -> f32 {
     1e6 / (24.72 * f32::from(pitch) + 399.3)
 }
 
@@ -251,6 +288,20 @@ mod tests {
         let mut bytes = [0u8; LEN];
         bytes[..10].copy_from_slice(&[0, 60, 5, 4, 255, p, 255, p, 188, p]);
         assert_eq!(decode(&bytes), "Tune:d=4,o=5,b=60:2f4");
+    }
+
+    #[test]
+    fn a_saved_tune_file_loads_the_same_tunes() {
+        let voices = ["a:d=4,o=5,b=120:c,\n e", "", "b:d=8,o=6,b=90:g"];
+        let file = preset_file("Mine", &voices);
+        let loaded = parse_presets(&file);
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].0, "Mine");
+        assert_eq!(loaded[0].1, ["a:d=4,o=5,b=120:c, e", "", "b:d=8,o=6,b=90:g"]);
+        for (voice, saved) in voices.iter().zip(&loaded[0].1) {
+            assert_eq!(encode(voice), encode(saved));
+        }
+        assert!(parse_presets("no preset\nc,e").is_empty());
     }
 
     #[test]

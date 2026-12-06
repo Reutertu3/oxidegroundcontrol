@@ -1,5 +1,5 @@
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Align2, RichText};
 
@@ -189,9 +189,13 @@ impl App {
             theme::chip(ui, &state, color);
             let total: u32 = s.rtcm.messages.values().sum();
             ui.label(
-                theme::data(format!("{} kB  {total} messages", s.rtcm.bytes / 1024))
-                    .size(theme::TYPE_CAPTION)
-                    .color(theme::muted()),
+                theme::data(format!(
+                    "{}/s  {}  {total} messages",
+                    super::links::human_bytes(s.rtcm.rate(Instant::now()) as u64),
+                    super::links::human_bytes(s.rtcm.bytes)
+                ))
+                .size(theme::TYPE_CAPTION)
+                .color(theme::muted()),
             );
         });
 
@@ -500,9 +504,13 @@ impl App {
                 theme::chip(ui, state, color);
                 let total: u32 = s.messages.values().sum();
                 ui.label(
-                    theme::data(format!("{} kB  {total} messages", s.bytes / 1024))
-                        .size(theme::TYPE_CAPTION)
-                        .color(theme::muted()),
+                    theme::data(format!(
+                        "{}/s  {}  {total} messages",
+                        super::links::human_bytes(s.rate(Instant::now()) as u64),
+                        super::links::human_bytes(s.bytes)
+                    ))
+                    .size(theme::TYPE_CAPTION)
+                    .color(theme::muted()),
                 );
             }
         });
@@ -620,46 +628,36 @@ impl App {
     }
 }
 
-/// Fix, accuracy, the satellites of each GNSS and their signal, as far as the autopilot sends them.
+/// All GPS values of GPS_RAW_INT. ArduPilot and PX4 send no signal levels of the satellites.
 fn vehicle_gps(ui: &mut egui::Ui, v: &Vehicle) {
     if !v.connected() {
         ui.label(theme::caption("Connect a vehicle to see its GPS."));
-    } else {
-        let mut facts = vec![v.gps_name().to_string(), format!("{} satellites", v.satellites)];
-        if let Some(h) = v.hdop {
-            facts.push(format!("HDOP {h:.1}"));
-        }
-        if let Some((h, z)) = v.gps_accuracy {
-            facts.push(format!("±{h:.2} m horizontal, ±{z:.2} m vertical"));
-        }
-        ui.label(theme::data(facts.join("    ")));
-        ui.add_space(theme::SPACE_2);
-        let mut systems = std::collections::BTreeMap::<&str, (usize, usize)>::new();
-        for s in &v.sky {
-            let n = systems.entry(crate::vehicle::system_name(s.system)).or_default();
-            n.0 += 1;
-            n.1 += usize::from(s.used);
-        }
-        let systems: Vec<_> = systems
-            .iter()
-            .map(|(name, (seen, used))| format!("{name} {seen} in view, {used} used"))
-            .collect();
-        if !systems.is_empty() {
-            ui.label(theme::data(systems.join("    ")));
-        }
-        ui.add_space(theme::SPACE_2);
-        if v.sky.is_empty() {
-            ui.label(theme::caption(
-                "The autopilot sends no signal levels (GPS_STATUS). ArduPilot and most PX4 builds do not send it.",
-            ));
-        } else {
-            sky_bars(ui, &v.sky, USED_NOTE);
-            ui.label(theme::caption(
-                "MAVLink does not tell the frequency bands (L1, L2, L5). A bar shows the strongest signal of its \
-                 satellite.",
-            ));
-        }
+        return;
     }
+    let rows = [
+        ("Fix", Some(v.gps_name().to_string())),
+        ("Satellites", Some(v.satellites.to_string())),
+        ("HDOP", v.hdop.map(|d| format!("{d:.2}"))),
+        ("VDOP", v.vdop.map(|d| format!("{d:.2}"))),
+        ("Horizontal accuracy", v.gps_accuracy.map(|(h, _)| format!("±{h:.2} m"))),
+        ("Vertical accuracy", v.gps_accuracy.map(|(_, z)| format!("±{z:.2} m"))),
+        ("Speed accuracy", v.gps_speed_accuracy.map(|a| format!("±{a:.2} m/s"))),
+        ("Heading accuracy", v.gps_heading_accuracy.map(|a| format!("±{a:.1}°"))),
+        ("GPS heading", v.gps_yaw.map(|y| format!("{y:.1}°"))),
+    ];
+    egui::Grid::new("vehicle_gps")
+        .num_columns(2)
+        .spacing([theme::SPACE_4, theme::SPACE_2])
+        .show(ui, |ui| {
+            for (label, value) in rows {
+                ui.label(theme::caption(label));
+                match value {
+                    Some(value) => ui.label(theme::data(value)),
+                    None => ui.label(theme::caption("Not sent")),
+                };
+                ui.end_row();
+            }
+        });
 }
 
 /// Signal levels above this are good for RTK, below the lower one they are weak.

@@ -1,6 +1,6 @@
 //! NTRIP client: RTCM3 corrections from a caster, forwarded to the vehicles as GPS_RTCM_DATA.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -166,6 +166,8 @@ pub enum State {
 pub struct Status {
     pub state: State,
     pub bytes: u64,
+    /// The arrivals of the last `RATE_WINDOW`: (time, bytes).
+    recent: VecDeque<(Instant, u64)>,
     /// Forwarded messages by RTCM type.
     pub messages: BTreeMap<u16, u32>,
     /// Frames over 720 bytes, which GPS_RTCM_DATA cannot carry.
@@ -179,10 +181,38 @@ pub struct Status {
     pub sky: BTreeMap<&'static str, (Instant, Vec<crate::vehicle::Satellite>)>,
 }
 
+/// The data rate is the mean over this time. Casters send in bursts, about one each second.
+const RATE_WINDOW: Duration = Duration::from_secs(5);
+
 /// Satellites older than this are out of view.
 const SKY_TIMEOUT: Duration = Duration::from_secs(10);
 
 impl Status {
+    /// Counts `n` bytes that arrived at `now`.
+    pub fn received(&mut self, n: usize, now: Instant) {
+        self.bytes += n as u64;
+        self.last_rx = Some(now);
+        self.recent.push_back((now, n as u64));
+        while self
+            .recent
+            .front()
+            .is_some_and(|(t, _)| now.duration_since(*t) > RATE_WINDOW)
+        {
+            self.recent.pop_front();
+        }
+    }
+
+    /// Bytes per second over the last `RATE_WINDOW`, at `now`.
+    pub fn rate(&self, now: Instant) -> f64 {
+        let bytes: u64 = self
+            .recent
+            .iter()
+            .filter(|(t, _)| now.saturating_duration_since(*t) <= RATE_WINDOW)
+            .map(|(_, n)| n)
+            .sum();
+        bytes as f64 / RATE_WINDOW.as_secs_f64()
+    }
+
     /// The satellites of the reference station that the caster sent in the last seconds.
     pub fn satellites(&self) -> Vec<crate::vehicle::Satellite> {
         self.sky
@@ -329,8 +359,7 @@ fn session(
             None => framer.push(&pending),
         };
         let mut s = status.lock().unwrap();
-        s.bytes += pending.len() as u64;
-        s.last_rx = Some(last_rx);
+        s.received(pending.len(), last_rx);
         pending.clear();
         for frame in frames {
             // Also the types that the filter keeps from the vehicle.
@@ -1097,5 +1126,18 @@ mod tests {
             Err(Error::Retry(why)) => assert!(why.contains("replied: HTTP/"), "{why}"),
             Err(Error::Stop(why)) => panic!("{why}"),
         }
+    }
+
+    #[test]
+    fn the_data_rate_is_the_mean_of_the_last_seconds() {
+        let mut s = Status::default();
+        let t0 = Instant::now();
+        for i in 0..10 {
+            s.received(1000, t0 + Duration::from_secs(i));
+        }
+        let now = t0 + Duration::from_secs(9);
+        assert_eq!(s.bytes, 10_000);
+        assert_eq!(s.rate(now), 1200.0, "6 bursts in the last 5 s, the oldest at the edge");
+        assert_eq!(s.rate(now + Duration::from_secs(6)), 0.0, "no data: no rate");
     }
 }

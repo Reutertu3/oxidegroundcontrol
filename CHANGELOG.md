@@ -6,6 +6,29 @@ All important changes to OxideGroundControl are in this file. The format follows
 
 ## [Unreleased]
 
+## [0.2.4] - 2026-12-06
+
+### Added
+
+- **ESC:** The Startup tune tab has 15 presets with one voice for each ESC. The presets are in
+  `assets/tunes.txt`. "Play all" and the Play button of each ESC play the tunes on the speakers of the computer,
+  as the ESCs play them. On Linux, the sound goes to PulseAudio (also pipewire-pulse) or to ALSA.
+- **ESC:** Save… and Load… in the Startup tune tab save the tunes of all ESCs in a text file and load them again.
+  The file has the format of `assets/tunes.txt`.
+- **RTK:** NTRIP and the base station show the data rate (mean of the last 5 s) and the total data.
+
+### Changed
+
+- **Top bar:** The links button shows "Connections (n)", with n the number of connected vehicles.
+- **Vehicle GPS:** The window shows all values of GPS_RAW_INT: fix, satellites, HDOP, VDOP, the horizontal,
+  vertical, speed and heading accuracy, and the heading of a GPS with two antennas. The signal bars of the vehicle
+  are removed: ArduPilot and PX4 do not send signal levels (GPS_STATUS). Oxide does not request GPS_STATUS any more.
+
+### Fixed
+
+- **ESC:** After a connect that failed (for example, without battery power) or a lost connection, Connect said
+  "The ESCs are connected already". Now Connect starts a new session.
+
 ## [0.2.3] - 2026-12-06
 
 ### Added
@@ -468,6 +491,7 @@ The first release. The functions are not yet tested on real hardware. Refer to [
 - Under Wine, the Windows exe starts only with `WGPU_BACKEND=vulkan`.
 - More limits are in [TODO.md](https://github.com/Reutertu3/oxidegroundcontrol/blob/master/TODO.md), section 2.2.
 
+[0.2.4]: https://github.com/Reutertu3/oxidegroundcontrol/releases/tag/v0.2.4
 [0.2.3]: https://github.com/Reutertu3/oxidegroundcontrol/releases/tag/v0.2.3
 [0.2.2]: https://github.com/Reutertu3/oxidegroundcontrol/releases/tag/v0.2.2
 [0.2.1]: https://github.com/Reutertu3/oxidegroundcontrol/releases/tag/v0.2.1

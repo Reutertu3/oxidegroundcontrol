@@ -27,6 +27,9 @@ All important changes to OxideGroundControl are in this file. The format follows
 
 ### Fixed
 
+- **Connections:** The link loss counted the old data that a device sends first when its port opens (for example a
+  DroneBridge ground unit): the jump from that data to the live data looked like lost messages, up to 30 % in the
+  first second. Gaps in the first 2 s after the port opens are not counted.
 - **Setup, ESC:** Connect is possible only when the vehicle link is the USB port of the flight controller. Before,
   any serial link was accepted, also a telemetry radio such as a DroneBridge ground unit on USB.
 - **Parameters:** A PARAM_VALUE from another component of the vehicle system, for example a DroneBridge air unit,

@@ -101,6 +101,12 @@ Known behaviour of ArduPilot 4.7 that Oxide must accept:
   Oxide must know the two names.
 - On USB without a battery, the voltage is 0 V, and the pre-arm check "Battery 1 below minimum arming voltage" is
   correct.
+- ArduPilot sends the parameter list (PARAM_REQUEST_LIST) at the rate of `SRn_PARAMS` of the port. Each second it
+  sends only one TX buffer of parameters (about 50 on USB). With `SR0_PARAMS` = 1 (JHEMCU H743HD), 1253 parameters
+  took 62 s. The baud rate and `REQUEST_DATA_STREAM` (MAV_DATA_STREAM_ALL does not set the parameter stream) have
+  no effect. Thus, before the list, Oxide sends `MAV_CMD_SET_MESSAGE_INTERVAL` for PARAM_VALUE (ID 22) at
+  10 000 µs (100 Hz): the download then takes 1.5 s. The vehicle does not store this interval; a reboot sets it
+  back to `SRn_PARAMS`. Do not remove this request (`ParamStore::request_all` in `src/params.rs`).
 
 ### ESC checks (BLHeli pass-through)
 

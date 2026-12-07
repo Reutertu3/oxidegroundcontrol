@@ -13,6 +13,8 @@ use mavlink::{MavHeader, MavlinkReader};
 use serde::{Deserialize, Serialize};
 
 const READ_TIMEOUT: Duration = Duration::from_millis(200);
+/// A serial write waits this long for space in the kernel buffer, then the frame is dropped.
+const WRITE_TIMEOUT: Duration = Duration::from_millis(5);
 const REOPEN_DELAY: Duration = Duration::from_secs(1);
 const TCP_CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 const MAX_UDP_PEERS: usize = 8;
@@ -345,23 +347,35 @@ fn open(kind: &LinkKind) -> io::Result<Pair> {
         }
         LinkKind::Serial { port, baud } => {
             let serial = serialport::new(port, *baud).timeout(READ_TIMEOUT).open()?;
-            let writer = serial.try_clone()?;
-            Ok((Box::new(serial), Box::new(NoDrain(writer))))
+            let mut writer = serial.try_clone()?;
+            // On Windows the two handles share one timeout, which the reader needs.
+            if cfg!(unix) {
+                writer.set_timeout(WRITE_TIMEOUT)?;
+            }
+            Ok((Box::new(serial), Box::new(SerialWriter(writer))))
         }
     }
 }
 
-/// A serial `flush` is `tcdrain`, which has no timeout: a USB device that stops taking data blocks the sender
-/// for ever. The kernel queues written bytes, so a flush is not necessary.
-struct NoDrain<W: Write>(W);
+/// The sending side of a serial port. A device can stop taking data, for example a USB interface of the autopilot
+/// without a protocol. The sender must not wait for it: a write waits only `WRITE_TIMEOUT`, `flush` does not wait
+/// (a serial flush is `tcdrain`, without a timeout), and the close discards the unsent bytes (the last close of a
+/// port waits 30 s for them).
+struct SerialWriter(Box<dyn serialport::SerialPort>);
 
-impl<W: Write> Write for NoDrain<W> {
+impl Write for SerialWriter {
     fn write(&mut self, data: &[u8]) -> io::Result<usize> {
         self.0.write(data)
     }
 
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
+    }
+}
+
+impl Drop for SerialWriter {
+    fn drop(&mut self) {
+        let _ = self.0.clear(serialport::ClearBuffer::Output);
     }
 }
 
@@ -631,19 +645,6 @@ pub fn diagnostics() -> Vec<String> {
 mod tests {
     use super::*;
 
-    /// A device that never takes data: its drain never returns.
-    struct Stuck;
-
-    impl Write for Stuck {
-        fn write(&mut self, data: &[u8]) -> io::Result<usize> {
-            Ok(data.len())
-        }
-
-        fn flush(&mut self) -> io::Result<()> {
-            panic!("the sender waits for the device");
-        }
-    }
-
     #[test]
     fn a_device_on_a_new_port_name_is_found_by_its_usb_identity() {
         let id = |pid, interface| UsbId {
@@ -676,10 +677,28 @@ mod tests {
         );
     }
 
+    /// The other end of the pseudo-terminal is never read, as a USB interface without a protocol.
+    #[cfg(unix)]
     #[test]
-    fn a_serial_send_does_not_wait_for_the_device() {
-        let mut w = NoDrain(Stuck);
-        assert!(w.write_all(b"frame").and_then(|_| w.flush()).is_ok());
+    fn a_serial_send_does_not_wait_for_a_device_that_takes_no_data() {
+        use serialport::SerialPort;
+        let (_device, port) = serialport::TTYPort::pair().unwrap();
+        let kind = LinkKind::Serial {
+            port: port.name().unwrap(),
+            baud: 115200,
+        };
+        let (_reader, mut w) = open(&kind).unwrap();
+        let frame = [0u8; 280];
+        let mut slowest = Duration::ZERO;
+        let full = (0..10_000).any(|_| {
+            let start = Instant::now();
+            let failed = w.write_all(&frame).is_err();
+            slowest = slowest.max(start.elapsed());
+            failed
+        });
+        assert!(full, "the buffer never got full");
+        assert!(slowest < Duration::from_millis(50), "a write waited {slowest:?}");
+        assert!(w.flush().is_ok());
     }
 
     #[test]

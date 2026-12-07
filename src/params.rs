@@ -303,7 +303,7 @@ impl ParamStore {
         self.results.get(name).copied()
     }
 
-    /// `ardupilot` also raises the rate of the list: ArduPilot sends it at SRn_PARAMS, often 1 Hz, which gives one
+    /// `ardupilot` also raises the rate of the list: ArduPilot sends it at SRn_PARAMS (MAVn_PARAMS since 4.7), often 1 Hz, which gives one
     /// TX buffer of parameters (about 50) each second. The rate is not stored on the vehicle.
     pub fn request_all(&mut self, target: Target, ardupilot: bool, now: Instant) -> Vec<MavMessage> {
         self.params.clear();

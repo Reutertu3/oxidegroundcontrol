@@ -14,11 +14,14 @@ All important changes to OxideGroundControl are in this file. The format follows
 
 ### Fixed
 
+- **Connections:** A USB interface that takes no data (for example the second USB port of an ArduPilot board
+  without a protocol) made the connection manager slow: Ignore and Disconnect did nothing for a long time, and
+  Oxide needed 30 s to close. A serial write now waits at most 5 ms, and the close discards the unsent data.
 - **Connections:** A manual serial link opens again when its device comes back with another port name, for
   example ttyACM1 after a firmware flash. The link finds the device by its USB serial number and interface.
 - **Connections:** A USB device that stopped taking data blocked the link manager. Connect and Ignore then did
   nothing. Oxide no longer waits for a serial port to send its data.
-- **Parameters:** ArduPilot sends the parameter list at the `SRn_PARAMS` rate, often 1 Hz. Oxide now asks for the
+- **Parameters:** ArduPilot sends the parameter list at the `SRn_PARAMS` rate (`MAVn_PARAMS` since 4.7), often 1 Hz. Oxide now asks for the
   list at 100 Hz: 1253 parameters in 1.5 s instead of 62 s on USB. The rate is not stored on the vehicle.
 
 ## [0.2.6] - 2026-12-06

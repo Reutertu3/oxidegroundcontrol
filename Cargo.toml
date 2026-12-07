@@ -27,6 +27,7 @@ walkers = "0.66.0"
 quick-xml = "0.42.0"
 lzma-rs = "0.3.0"
 cpal = { version = "0.18.2", features = ["pulseaudio"] }
+chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
 
 [features]
 default = ["video"]

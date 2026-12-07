@@ -6,6 +6,17 @@ All important changes to OxideGroundControl are in this file. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Fly, Messages:** The "Time" toggle shows the local time of each message.
+
+### Fixed
+
+- **Connections:** A USB device that stopped taking data blocked the link manager. Connect and Ignore then did
+  nothing. Oxide no longer waits for a serial port to send its data.
+- **Parameters:** ArduPilot sends the parameter list at the `SRn_PARAMS` rate, often 1 Hz. Oxide now asks for the
+  list at 100 Hz: 1253 parameters in 1.5 s instead of 62 s on USB. The rate is not stored on the vehicle.
+
 ## [0.2.6] - 2026-12-06
 
 ### Added

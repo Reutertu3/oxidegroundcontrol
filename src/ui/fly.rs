@@ -208,6 +208,7 @@ impl App {
         }
         let collapsed = &mut self.messages_collapsed;
         let expanded = &mut self.messages_expanded;
+        let times = &mut self.message_times;
         let height = if *expanded {
             ctx.content_rect().height() * MESSAGES_EXPANDED
         } else {
@@ -230,13 +231,15 @@ impl App {
                             if ui.button(label).clicked() {
                                 *expanded = !*expanded;
                             }
+                            ui.toggle_value(times, "Time");
                         }
                     });
                 });
+                let times = *times;
                 if *collapsed {
                     if let Some(m) = v.messages.back().filter(|m| m.at.elapsed() < MESSAGE_TTL) {
                         let fade = 1.0 - (m.at.elapsed().as_secs_f32() / MESSAGE_TTL.as_secs_f32()).powi(3);
-                        message_label(ui, m, fade.max(0.2));
+                        message_label(ui, m, fade.max(0.2), times);
                         ui.ctx().request_repaint_after(Duration::from_millis(500));
                     }
                     return;
@@ -251,7 +254,7 @@ impl App {
                     .show(ui, |ui| {
                         ui.spacing_mut().item_spacing.y = theme::SPACE_1;
                         for m in &v.messages {
-                            message_label(ui, m, 1.0);
+                            message_label(ui, m, 1.0, times);
                         }
                     });
             },
@@ -436,10 +439,13 @@ fn hide_button(ui: &mut egui::Ui, collapsed: &mut bool) {
 }
 
 /// A message in the colour of its level. Warnings and errors also get a tinted row and their level word.
-fn message_label(ui: &mut egui::Ui, m: &Message, opacity: f32) {
+fn message_label(ui: &mut egui::Ui, m: &Message, opacity: f32, time: bool) {
     let color = theme::severity_color(m.severity).gamma_multiply(opacity);
     let Some(word) = theme::severity_word(m.severity) else {
-        ui.label(RichText::new(&m.text).color(color));
+        ui.horizontal_top(|ui| {
+            message_time(ui, m, opacity, time);
+            ui.add(egui::Label::new(RichText::new(&m.text).color(color)).wrap());
+        });
         return;
     };
     egui::Frame::new()
@@ -448,12 +454,25 @@ fn message_label(ui: &mut egui::Ui, m: &Message, opacity: f32) {
         .inner_margin(egui::Margin::symmetric(theme::SPACE_2 as i8, theme::SPACE_1 as i8))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(
-                RichText::new(format!("{}{word}  {}", theme::severity_prefix(m.severity), m.text))
-                    .color(color)
-                    .strong(),
-            );
+            ui.horizontal_top(|ui| {
+                message_time(ui, m, opacity, time);
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(format!("{}{word}  {}", theme::severity_prefix(m.severity), m.text))
+                            .color(color)
+                            .strong(),
+                    )
+                    .wrap(),
+                );
+            });
         });
+}
+
+fn message_time(ui: &mut egui::Ui, m: &Message, opacity: f32, time: bool) {
+    if time {
+        let text = m.local.format("%H:%M:%S").to_string();
+        ui.label(RichText::new(text).color(theme::muted().gamma_multiply(opacity)));
+    }
 }
 
 /// Keeps the part of `poly` on the side of the line through `point` that `normal` points to.

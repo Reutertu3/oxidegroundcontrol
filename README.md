@@ -30,15 +30,16 @@
 <p align="center"><sub>Three Holybro X500 in ArduCopter SITL from <a href="https://github.com/Reutertu3/oxidesim">OxideSim</a>. Vehicle 1 hovers at 20 m.</sub></p>
 
 > [!NOTE]
-> Oxide is in active development. Most functions are tested in SITL. The functions that were tested on real
-> hardware are in [Tests on real hardware](#tests-on-real-hardware). The tests that are still open are in
-> [TODO.md](TODO.md).
+> Oxide is in active development. The main ground functions operate on two real ArduPilot flight controllers:
+> connection, parameters, sensor calibration, arm, disarm and flight modes, on Linux and on Windows. Refer to
+> [Tests on real hardware](#tests-on-real-hardware). Flight, missions and firmware flash were tested in SITL only.
+> The tests that are still open are in [TODO.md](TODO.md).
 
 ## Features
 
 |  |  |
 | --- | --- |
-| **Fly** | Satellite or street map, attitude with roll scale and compass, telemetry, flight modes, video, camera and gimbal. Vehicle messages with coloured warnings and errors. Each vehicle command needs a confirm click. |
+| **Fly** | Satellite or street map, attitude with roll scale and compass, telemetry, flight modes, video, camera and gimbal. Vehicle messages with coloured warnings and errors, and the local time of each message if you select it. Each vehicle command needs a confirm click. |
 | **GPS and battery** | Click the GPS or Battery readout in the top bar. The GPS window shows all values of `GPS_RAW_INT`, the receiver model from the ArduPilot boot messages, and a graph of the fix type and the satellite count. The battery window shows a discharge graph. |
 | **Plan** | Click to add mission items, geofence shapes and rally points. Drag them to move them. Spline waypoints, survey areas and formation flight of three vehicles (experimental). Opens and saves QGC `.plan` and Mission Planner `.waypoints` files. |
 | **Setup** | Sensor and radio calibration, flight modes, frame, power and safety. The ArduPilot compass calibration saves the offsets only after you accept the result. Motor test, output assignment and tuning with live rate graphs. Gamepad and logs. |
@@ -74,25 +75,39 @@
 
 ## Tests on real hardware
 
-These functions were tested with real hardware: an ArduPilot 4.7 flight controller (STM32H7) on USB, a 4-in-1 AM32
-ESC, a u-blox GNSS receiver without RTK, a digital video system with an HD OSD, and a public CORS caster. The
-vehicle did not fly in these tests, and nothing was armed.
+### Hardware
+
+| Part | Model | Firmware |
+| --- | --- | --- |
+| Flight controller | JHEMCU H743HD (STM32H743), on USB | ArduCopter 4.6.2 |
+| Flight controller | MicoAir743 v2 (STM32H743), on USB | ArduPilot 4.7 |
+| ESC | Sequre Blueson A2 4-in-1 (AT32F421), on the MicoAir743 | AM32 2.20 |
+| GNSS | u-blox receiver without RTK | |
+| Video | Digital system with an HD MSP DisplayPort OSD (OpenIPC) | |
+| Corrections | Public CORS caster (SAPOS NRW) | |
+| Ground station | Linux (AppImage and `cargo run`), Windows (portable exe) | |
+
+The vehicles did not fly in these tests. Test a function with motors only with the propellers removed.
+
+### Results
 
 | Area | Tested on hardware | Result |
 | --- | --- | --- |
 | USB link | Autoconnect, heartbeat, telemetry, `AUTOPILOT_VERSION` | ✅ |
-| Parameters | Complete download, groups, descriptions of ArduPilot 4.7 | ✅ |
+| Parameters | Complete download, groups, descriptions of ArduPilot 4.6 and 4.7. 1253 parameters in about 2 s on USB | ✅ |
+| Sensor calibration | ArduPilot sensor calibration | ✅ |
+| Arm and disarm | Arm and disarm with the confirm click | ✅ |
+| Flight modes | Change of the flight mode from the mode selector | ✅ |
+| Windows package | The portable exe on Windows | ✅ |
 | Vehicle GPS | Fix, satellites, DOP and accuracy from `GPS_RAW_INT`; DGPS from SBAS | ✅ |
 | Firmware | Board name, installed version, versions on the release server | ✅ |
 | ESC (AM32) | Read of four ESCs; write of one setting with read-back; the ESCs use the new settings after a power cycle | ✅ |
 | ESC startup tunes | Decode of the tunes on the ESCs | ✅ |
 | OSD | Read of an HD MSP DisplayPort layout (50 × 18) into the editor | ✅ |
 | NTRIP | Mountpoint list of a public caster; RTCM messages of a real network as test data | ✅ |
-| Sensor calibration | | ⏳ Not tested |
 | Firmware flash | | ⏳ Not tested |
 | RTK fix with an RTK receiver | | ⏳ Not tested |
 | Flight, missions, video | | ⏳ Not tested |
-| Windows package | | ⏳ Not tested |
 
 > [!IMPORTANT]
 > Test a new function on the ground first, with the propellers removed. The procedures for the open tests are in

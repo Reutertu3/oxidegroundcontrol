@@ -27,6 +27,7 @@ pub struct Message {
     pub severity: apm::MavSeverity,
     pub text: String,
     pub at: Instant,
+    pub local: chrono::DateTime<chrono::Local>,
 }
 
 #[derive(Default)]
@@ -574,6 +575,7 @@ impl Vehicle {
             severity,
             text: text.into(),
             at: Instant::now(),
+            local: chrono::Local::now(),
         });
         if self.messages.len() > MESSAGES_MAX {
             self.messages.pop_front();

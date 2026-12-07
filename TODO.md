@@ -1,7 +1,4 @@
 # TODO
-# USER
-- README.md some stuff worked
-- Timestamps
 
 This file gives the tests that are necessary on real hardware. It also gives the work that is not done.
 
@@ -43,7 +40,8 @@ tests and a simulated bootloader.
 
 ### 1.3 Sensor calibration
 
-Do each calibration on PX4 and on ArduPilot.
+Do each calibration on PX4 and on ArduPilot. The ArduPilot calibration operates on the JHEMCU H743HD and the
+MicoAir743 v2 (refer to README.md). Record the result of each ArduPilot sensor in the table.
 
 | Sensor | PX4 | ArduPilot | Special risk |
 | --- | --- | --- | --- |
@@ -176,8 +174,7 @@ Still to do:
 
 ### 1.8 Windows
 
-The portable exe was cross-compiled on Linux, but it did not run on Windows. Start the exe on Windows 10 and
-Windows 11. Do the tests 1.1 to 1.6. Make sure that the exe shows its icon and that no console window opens. Under Wine, the exe started only with
+The portable exe operates on Windows. Do the tests 1.1 to 1.6 on Windows 10 and Windows 11. Make sure that the exe shows its icon and that no console window opens. Under Wine, the exe started only with
 `WGPU_BACKEND=vulkan`, because the Direct3D 12 shader compiler of Wine is not complete.
 
 Send RTP/H.264 video from the camera of a real vehicle to UDP port 5600. Make sure that the video shows. On

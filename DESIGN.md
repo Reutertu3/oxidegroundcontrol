@@ -109,7 +109,8 @@ for errors. Debug messages use muted.
 
 The message card is 460 wide with a list 180 high (`MESSAGES_WIDTH`, `MESSAGES_HEIGHT`). "Expand" makes the list
 60 % of the window height (`MESSAGES_EXPANDED`); the width stays. The list keeps 500
-messages and always shows its scroll bar.
+messages and always shows its scroll bar. The "Time" toggle in the card title puts the local time (HH:MM:SS, in
+`muted`) before each message. A long message wraps below its text, not below the time.
 
 ## Spacing
 

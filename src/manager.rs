@@ -1587,10 +1587,11 @@ mod tests {
         let (mut asked, mut asked_version) = (false, false);
         let mut buf = [0u8; 2048];
         let deadline = Instant::now() + Duration::from_secs(5);
-        while !(asked && asked_version) {
+        // The first datagrams can come before the link has its socket: also wait for the vehicle.
+        while !(asked && asked_version && manager.shared.lock().unwrap().vehicles.contains_key(&1)) {
             assert!(
                 Instant::now() < deadline,
-                "no PARAM_REQUEST_LIST or version request to the radio"
+                "no vehicle, PARAM_REQUEST_LIST or version request"
             );
             peer.send_to(&autopilot, "127.0.0.1:24651").unwrap();
             peer.send_to(&radio, "127.0.0.1:24651").unwrap();

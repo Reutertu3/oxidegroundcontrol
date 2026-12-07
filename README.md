@@ -40,18 +40,18 @@
 
 |  |  |
 | --- | --- |
-| **Fly** | Satellite or street map, attitude with roll scale and compass, telemetry, flight modes, video, camera and gimbal. Vehicle messages with coloured warnings and errors, and the local time of each message if you select it. Each vehicle command needs a confirm click. |
-| **GPS, battery and radio** | Click the GPS, Battery or Radio readout in the top bar. The GPS window shows all values of `GPS_RAW_INT`, the receiver model from the ArduPilot boot messages, and a graph of the fix type and the satellite count. The battery window shows a discharge graph. The Telemetry radio window shows signal, noise, SNR, packets and loss, with graphs of the last 5 minutes. |
-| **Plan** | Click to add mission items, geofence shapes and rally points. Drag them to move them. Spline waypoints, survey areas and formation flight of three vehicles (experimental). Opens and saves QGC `.plan` and Mission Planner `.waypoints` files. |
-| **Setup** | Sensor and radio calibration, flight modes, frame, power and safety. The ArduPilot compass calibration saves the offsets only after you accept the result. Motor test, output assignment and tuning with live rate graphs. Gamepad and logs. |
-| **Firmware** | The installed firmware and the Stable and Beta versions on the release server for the board of the vehicle. Download and flash PX4 and ArduPilot over USB. |
-| **OSD** | ArduPilot OSD layout editor as in Mission Planner: a preview of each screen on its character grid (analogue PAL or NTSC 30 × 16, digital SD 30 × 16 or HD 50 × 18 and 60 × 22), drag and drop, and the item list. |
-| **ESC** <sup>experimental</sup> | AM32, BLHeli_S and Bluejay ESC settings through the ArduPilot pass-through, laid out as their configurators. Only on the USB link of the flight controller, not through a telemetry radio. Oxide saves a backup before each write and reads each ESC back. AM32 and Bluejay startup tune presets with one voice for each ESC and a preview on the speakers. |
-| **Parameters** | Complete download with retry, groups by function or the full list, and search. Units, descriptions, value lists and bitmasks: for ArduPilot from the ArduPilot documentation, for PX4 from the vehicle or its web address. Changes wait until you write them. A loaded `.param` file shows its differences from the vehicle first. |
-| **Connections** | USB and SiK/RFD radios connect automatically and reconnect after a fault. Serial, UDP and TCP links. Many vehicles at a time: a vehicle that loses its link stays marked on the map. Packets, loss and data rate of each link. The settings of DroneBridge for ESP32 units (ground and air) through MAVLink. |
-| **RTK** | NTRIP client with a mountpoint list and GGA for VRS casters, and a u-blox base station with survey-in or a fixed position. Data rate and total data of the corrections. A note tells when the corrections cannot give an RTK fix, for example with a receiver without RTK. |
-| **Tools** | MAVLink inspector, ADS-B traffic, offline satellite maps. |
-| **Settings** | Bright and dark theme, units, video source, map imagery, autoconnect and flight defaults. Spoken announcements (speech-dispatcher or eSpeak NG on Linux, the Windows speech engine, `say` on macOS). |
+| **Fly** | Map, attitude, compass, telemetry, video, camera and gimbal. Each vehicle command needs a confirm click. |
+| **GPS, battery and radio** | Windows with values and graphs, from a click on the top-bar readouts. |
+| **Plan** | Missions, geofences, rally points, survey areas and formation flight <sup>experimental</sup>. QGC `.plan` and Mission Planner `.waypoints` files. |
+| **Setup** | Calibration, flight modes, frame, power, safety, motor test, outputs, tuning, gamepad and logs. |
+| **Firmware** | Flash PX4 and ArduPilot Stable or Beta over USB. |
+| **OSD** | ArduPilot OSD editor for analogue, SD and HD screens. |
+| **ESC** <sup>experimental</sup> | AM32, BLHeli_S and Bluejay settings and startup tunes, by USB. A backup before each write. |
+| **Parameters** | Groups, search and descriptions. Compare a `.param` file before you load it. |
+| **Connections** | USB, serial, UDP and TCP. Many vehicles. Link statistics and DroneBridge for ESP32 settings. |
+| **RTK** | NTRIP client and u-blox base station. |
+| **Tools** | MAVLink inspector, ADS-B traffic, offline maps, spoken announcements. |
+| **Settings** | Bright and dark theme, units, video source and flight defaults. |
 
 ## Screenshots
 

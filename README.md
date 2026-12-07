@@ -126,7 +126,7 @@ link. Oxide shows them in the top bar and in the Telemetry radio window.
   </tr>
   <tr>
     <td><img src="docs/screenshots/osd.jpg" alt="Setup, OSD: layout editor with an HD OSD"><br><sub><b>OSD editor</b>: an HD MSP DisplayPort layout of a real vehicle</sub></td>
-    <td></td>
+    <td><img src="docs/screenshots/esc.jpg" alt="Setup, ESC: the settings of four BLHeli_S ESCs"><br><sub><b>ESC</b>: four BLHeli_S 16.7 ESCs of a real vehicle, read through the pass-through</sub></td>
   </tr>
 </table>
 

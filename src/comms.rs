@@ -346,8 +346,22 @@ fn open(kind: &LinkKind) -> io::Result<Pair> {
         LinkKind::Serial { port, baud } => {
             let serial = serialport::new(port, *baud).timeout(READ_TIMEOUT).open()?;
             let writer = serial.try_clone()?;
-            Ok((Box::new(serial), Box::new(writer)))
+            Ok((Box::new(serial), Box::new(NoDrain(writer))))
         }
+    }
+}
+
+/// A serial `flush` is `tcdrain`, which has no timeout: a USB device that stops taking data blocks the sender
+/// for ever. The kernel queues written bytes, so a flush is not necessary.
+struct NoDrain<W: Write>(W);
+
+impl<W: Write> Write for NoDrain<W> {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        self.0.write(data)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
     }
 }
 
@@ -587,6 +601,25 @@ pub fn diagnostics() -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A device that never takes data: its drain never returns.
+    struct Stuck;
+
+    impl Write for Stuck {
+        fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+            Ok(data.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            panic!("the sender waits for the device");
+        }
+    }
+
+    #[test]
+    fn a_serial_send_does_not_wait_for_the_device() {
+        let mut w = NoDrain(Stuck);
+        assert!(w.write_all(b"frame").and_then(|_| w.flush()).is_ok());
+    }
 
     #[test]
     fn parses_legacy_addresses() {

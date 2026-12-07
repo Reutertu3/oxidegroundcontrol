@@ -1,6 +1,7 @@
 # TODO
 # USER
-- OSD adjustment
+- README.md some stuff worked
+- Timestamps
 
 This file gives the tests that are necessary on real hardware. It also gives the work that is not done.
 

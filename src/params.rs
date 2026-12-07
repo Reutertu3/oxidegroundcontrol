@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, Instant};
 
+use mavlink::MessageData;
 use mavlink::dialects::ardupilotmega::{self as apm, MavMessage, MavParamType};
 
 use crate::vehicle::Target;
@@ -9,6 +10,8 @@ const RETRY_AFTER: Duration = Duration::from_millis(1000);
 const MISSING_BATCH: usize = 10;
 const MAX_LIST_RETRIES: u8 = 10;
 const MAX_SET_TRIES: u8 = 3;
+/// 100 Hz. A USB link takes about 800 parameters a second at this rate.
+const PARAM_LIST_INTERVAL_US: f32 = 10_000.0;
 
 pub struct Param {
     pub value: f64,
@@ -300,7 +303,9 @@ impl ParamStore {
         self.results.get(name).copied()
     }
 
-    pub fn request_all(&mut self, target: Target, now: Instant) -> MavMessage {
+    /// `ardupilot` also raises the rate of the list: ArduPilot sends it at SRn_PARAMS, often 1 Hz, which gives one
+    /// TX buffer of parameters (about 50) each second. The rate is not stored on the vehicle.
+    pub fn request_all(&mut self, target: Target, ardupilot: bool, now: Instant) -> Vec<MavMessage> {
         self.params.clear();
         self.results.clear();
         self.total = 0;
@@ -308,10 +313,22 @@ impl ParamStore {
         self.loading = true;
         self.last_rx = Some(now);
         self.list_retries = 0;
-        MavMessage::PARAM_REQUEST_LIST(apm::PARAM_REQUEST_LIST_DATA {
+        let mut out = Vec::new();
+        if ardupilot {
+            out.push(MavMessage::COMMAND_LONG(apm::COMMAND_LONG_DATA {
+                command: apm::MavCmd::MAV_CMD_SET_MESSAGE_INTERVAL,
+                param1: f32::from(apm::PARAM_VALUE_DATA::ID as u16),
+                param2: PARAM_LIST_INTERVAL_US,
+                target_system: target.system,
+                target_component: target.component,
+                ..Default::default()
+            }));
+        }
+        out.push(MavMessage::PARAM_REQUEST_LIST(apm::PARAM_REQUEST_LIST_DATA {
             target_system: target.system,
             target_component: target.component,
-        })
+        }));
+        out
     }
 
     pub fn set(&mut self, target: Target, name: &str, value: f64, now: Instant) -> Option<MavMessage> {
@@ -522,10 +539,21 @@ mod tests {
     }
 
     #[test]
+    fn an_ardupilot_list_asks_for_a_fast_param_rate_first() {
+        let out = ParamStore::default().request_all(T, true, Instant::now());
+        assert!(
+            matches!(&out[..], [MavMessage::COMMAND_LONG(c), MavMessage::PARAM_REQUEST_LIST(_)]
+            if c.command == apm::MavCmd::MAV_CMD_SET_MESSAGE_INTERVAL && c.param1 == 22.0 && c.param2 == 10_000.0)
+        );
+        let out = ParamStore::default().request_all(T, false, Instant::now());
+        assert!(matches!(&out[..], [MavMessage::PARAM_REQUEST_LIST(_)]));
+    }
+
+    #[test]
     fn requests_only_missing_indices_after_a_gap() {
         let mut s = ParamStore::default();
         let t0 = Instant::now();
-        s.request_all(T, t0);
+        s.request_all(T, false, t0);
         s.handle(&value("A", 1.0, MavParamType::MAV_PARAM_TYPE_REAL32, 0, 3), t0);
         s.handle(&value("C", 3.0, MavParamType::MAV_PARAM_TYPE_REAL32, 2, 3), t0);
         assert!(s.loading());

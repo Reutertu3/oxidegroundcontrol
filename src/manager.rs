@@ -622,7 +622,10 @@ impl Worker {
                     MavSeverity::MAV_SEVERITY_INFO,
                     "The vehicle restarted. Reading the parameters again.",
                 );
-                out.push(v.params.request_all(target, now));
+                out.extend(
+                    v.params
+                        .request_all(target, v.vehicle.firmware == Firmware::ArduPilot, now),
+                );
             }
             if let Some(c) = &mut v.calibration {
                 c.handle(msg);
@@ -1042,7 +1045,7 @@ fn on_new_vehicle(v: &mut VehicleCtx, target: Target, now: Instant) -> Vec<MavMe
         MavCmd::MAV_CMD_REQUEST_MESSAGE,
         [148.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], // AUTOPILOT_VERSION
     ));
-    out.push(v.params.request_all(target, now));
+    out.extend(v.params.request_all(target, ardupilot, now));
     v.queued = vec![Kind::MAV_MISSION_TYPE_RALLY, Kind::MAV_MISSION_TYPE_FENCE];
     out.extend(v.start_transfer(Transfer::download(
         Kind::MAV_MISSION_TYPE_MISSION,
@@ -1111,7 +1114,11 @@ fn vehicle_command(v: &mut VehicleCtx, cmd: VehicleCmd, now: Instant) -> Vec<Mav
         VehicleCmd::Land => out.push(command(target, MavCmd::MAV_CMD_NAV_LAND, zero)),
         VehicleCmd::ReturnHome => out.push(command(target, MavCmd::MAV_CMD_NAV_RETURN_TO_LAUNCH, zero)),
         VehicleCmd::StartMission => out.push(command(target, MavCmd::MAV_CMD_MISSION_START, zero)),
-        VehicleCmd::RequestParams => out.push(v.params.request_all(target, now)),
+        VehicleCmd::RequestParams => out.extend(v.params.request_all(
+            target,
+            v.vehicle.firmware == Firmware::ArduPilot,
+            now,
+        )),
         VehicleCmd::SetParam(name, value) => out.extend(v.params.set(target, &name, value, now)),
         VehicleCmd::Upload(kind, items) => {
             out.extend(v.start_transfer(Transfer::upload(items, kind, target, ardupilot, now)))

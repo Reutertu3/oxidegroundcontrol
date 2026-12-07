@@ -120,7 +120,7 @@ Read all ESCs two times, and make sure that the values are valid and that MAVLin
 cargo test hardware::read_escs -- --ignored --nocapture
 ```
 
-Change only the beep volume of one ESC (0 to 11). The test saves a configuration file of all ESCs and a backup of
+Change only the beep volume of one ESC (AM32 0 to 11, BLHeli_S 1 to 255, Bluejay 0 to 255). The test saves a configuration file of all ESCs and a backup of
 the ESC in `~/.local/share/oxide-gcs/esc-backups` before the write. After the write, it reads all ESCs again and
 makes sure that only this byte changed. Write the old value back after the check:
 

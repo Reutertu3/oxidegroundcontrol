@@ -1,4 +1,4 @@
-//! Experimental: AM32 and BLHeli_S ESC settings through the ArduPilot BLHeli pass-through (SERVO_BLH_*), on a USB
+//! Experimental: AM32, BLHeli_S and Bluejay ESC settings through the ArduPilot BLHeli pass-through (SERVO_BLH_*), on a USB
 //! link.
 //!
 //! The flight controller switches its MAVLink port to the ESC protocols when it gets an MSP command. MSP
@@ -7,9 +7,9 @@
 //!
 //! A write goes only to the settings block at the settings address of the chip. The AM32 bootloader erases the
 //! page before it programs the block, and it refuses addresses below the application, so the bootloader stays and
-//! a bad block can be written again. BLHeli_S keeps its settings at 0x1A00 of a SiLabs EFM8: the write erases that
-//! one 512-byte page first, and only when the rest of the page is empty. ArduPilot acknowledges every write, so only
-//! the read-back tells the result.
+//! a bad block can be written again. BLHeli_S and Bluejay keep their settings in one flash page of a SiLabs EFM8
+//! (0x1A00, or 0x3000 on the EFM8BB51): the write erases that page first, and only when the rest of the page is
+//! empty. ArduPilot acknowledges every write, so only the read-back tells the result.
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -33,10 +33,15 @@ const MODE_ARM_BLB: u8 = 4;
 const MODE_SIL_BLB: u8 = 1;
 
 /// The BLHeli_S settings (the "EEPROM") in the flash of the EFM8, as in the BLHeli_S configurators.
-const BLHELI_S_ADDRESS: u16 = 0x1a00;
 pub const BLHELI_S_SIZE: usize = 0x70;
-const SIL_PAGE: u16 = 512;
 const BLHELI_S_LAYOUT: u8 = 33;
+/// Bluejay adds the startup melody and some bytes after it. Its configurator reads and writes 0xFF bytes.
+pub const BLUEJAY_SIZE: usize = 0xff;
+const BLUEJAY_TUNE: std::ops::Range<usize> = 0x70..0xf0;
+/// The settings layouts of Bluejay 0.15 to 0.22 that Oxide changes. Bluejay counts its layouts from 200.
+const BLUEJAY_LAYOUTS: std::ops::RangeInclusive<u8> = 204..=209;
+/// The first Bluejay layout with the startup melody.
+const BLUEJAY_MELODY_LAYOUT: u8 = 203;
 /// The MCU string of BLHeli_S, at 0x50 of its settings.
 const BLHELI_S_MCU: std::ops::Range<usize> = 0x50..0x58;
 
@@ -155,10 +160,22 @@ pub fn settings_address(signature: u16) -> Option<u16> {
     }
 }
 
+/// The settings address and the flash page size of a SiLabs chip, as in the ESC configurator.
+fn silabs_flash(signature: u16) -> Option<(u16, u16)> {
+    match signature {
+        // EFM8BB10 and EFM8BB21.
+        0xe8b1 | 0xe8b2 => Some((0x1a00, 512)),
+        // EFM8BB51.
+        0xe8b5 => Some((0x3000, 2048)),
+        _ => None,
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Family {
     Am32,
     BlheliS,
+    Bluejay,
 }
 
 /// The firmware of a settings block as read.
@@ -166,6 +183,9 @@ pub fn family(settings: &[u8]) -> Option<Family> {
     match settings.len() {
         SETTINGS_SIZE => Some(Family::Am32),
         BLHELI_S_SIZE if settings[BLHELI_S_MCU] == *b"#BLHELI$" => Some(Family::BlheliS),
+        BLUEJAY_SIZE if settings[BLHELI_S_MCU] == *b"#BLHELI$" && (200..255).contains(&settings[2]) => {
+            Some(Family::Bluejay)
+        }
         _ => None,
     }
 }
@@ -177,8 +197,7 @@ pub fn version_text(settings: &[u8]) -> Option<(String, String)> {
     };
     match family(settings)? {
         Family::Am32 => Some((format!("AM32 {d}.{e:02}"), format!("Settings version {b}"))),
-        // Bluejay keeps the BLHeli_S block, with main revision 0.
-        Family::BlheliS if a == 0 => Some((format!("Bluejay 0.{b}"), format!("Settings layout {c}"))),
+        Family::Bluejay => Some((format!("Bluejay {a}.{b}"), format!("Settings layout {c}"))),
         Family::BlheliS => Some((format!("BLHeli_S {a}.{b}"), format!("Settings layout {c}"))),
     }
 }
@@ -195,7 +214,7 @@ fn blheli_name(b: &[u8]) -> Option<String> {
 pub struct EscInfo {
     pub index: u8,
     pub signature: u16,
-    /// AM32 target, for example SEQURE_4IN1_F421, or BLHeli_S layout, for example C_H_15.
+    /// AM32 target, for example SEQURE_4IN1_F421, or BLHeli_S and Bluejay layout, for example C_H_15.
     pub file_name: Option<String>,
     pub settings: Vec<u8>,
 }
@@ -290,8 +309,9 @@ impl Session {
         Ok(r.params)
     }
 
-    /// Connects to the bootloader of an ESC. Returns the chip signature, the settings address and the size.
-    fn init(&mut self, index: u8) -> Result<(u16, u16, usize), String> {
+    /// Connects to the bootloader of an ESC. Returns the chip signature, the settings address and, for a SiLabs
+    /// chip, its flash page size.
+    fn init(&mut self, index: u8) -> Result<(u16, u16, Option<u16>), String> {
         // After the start of the pass-through, an ESC can refuse for some hundred milliseconds before its bootloader
         // answers. A refused connect changes nothing on the ESC.
         let until = std::time::Instant::now() + INIT_PATIENCE;
@@ -311,28 +331,41 @@ impl Session {
             MODE_ARM_BLB => {
                 let address =
                     settings_address(signature).ok_or(format!("unknown chip (signature {signature:#06x})"))?;
-                Ok((signature, address, SETTINGS_SIZE))
+                Ok((signature, address, None))
             }
-            MODE_SIL_BLB => Ok((signature, BLHELI_S_ADDRESS, BLHELI_S_SIZE)),
+            MODE_SIL_BLB => {
+                let (address, page) =
+                    silabs_flash(signature).ok_or(format!("unknown SiLabs chip (signature {signature:#06x})"))?;
+                Ok((signature, address, Some(page)))
+            }
             _ => Err(format!("bootloader mode {mode}: neither AM32 nor BLHeli_S")),
         }
     }
 
     fn read_esc(&mut self, index: u8) -> Result<EscInfo, String> {
-        let (signature, address, size) = self.init(index)?;
-        let settings = self.read(address, size)?;
-        let file_name = match size {
-            BLHELI_S_SIZE => blheli_name(&settings[0x40..0x50]),
-            _ => {
+        let (signature, address, page) = self.init(index)?;
+        let (settings, file_name) = match page {
+            Some(_) => {
+                // Bluejay has the larger block; BLHeli_S uses only its start.
+                let mut settings = self.read(address, BLUEJAY_SIZE)?;
+                if family(&settings).is_none() {
+                    settings.truncate(BLHELI_S_SIZE);
+                }
+                if family(&settings).is_none() {
+                    return Err("a SiLabs ESC without BLHeli_S or Bluejay settings".into());
+                }
+                let name = blheli_name(&settings[0x40..0x50]);
+                (settings, name)
+            }
+            None => {
+                let settings = self.read(address, SETTINGS_SIZE)?;
                 let name = self.read(address - FILE_NAME_OFFSET, 16)?;
-                String::from_utf8(name.into_iter().take_while(|b| *b != 0).collect())
+                let name = String::from_utf8(name.into_iter().take_while(|b| *b != 0).collect())
                     .ok()
-                    .filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
+                    .filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'));
+                (settings, name)
             }
         };
-        if size == BLHELI_S_SIZE && family(&settings).is_none() {
-            return Err("a SiLabs ESC without BLHeli_S settings".into());
-        }
         Ok(EscInfo {
             index,
             signature,
@@ -343,24 +376,29 @@ impl Session {
 
     /// Writes the settings block of a job and returns the block that the ESC then holds. This is the only write.
     fn write_esc(&mut self, job: &Job) -> Result<Vec<u8>, String> {
-        let (signature, address, size) = self.init(job.index)?;
-        if signature != job.signature || size != job.new.len() {
+        let (signature, address, page) = self.init(job.index)?;
+        let size = job.new.len();
+        if signature != job.signature || page.is_some() == (family(&job.read) == Some(Family::Am32)) {
             return Err("a different chip answered. Read the ESCs again.".into());
         }
         if self.read(address, size)? != job.read {
             return Err("the settings changed after the read. Read the ESCs again.".into());
         }
-        let silabs = size == BLHELI_S_SIZE;
-        if silabs {
-            // The erase clears the whole page. The BLHeli_S configurators keep only the settings in it.
-            let rest = [
-                self.read(address + BLHELI_S_SIZE as u16, 256 - BLHELI_S_SIZE)?,
-                self.read(address + 256, 256)?,
-            ];
-            if rest.iter().flatten().any(|b| *b != 0xff) {
-                return Err("the flash page of the settings holds other data. Oxide does not erase it.".into());
+        let silabs = page.is_some();
+        if let Some(page) = page {
+            // The erase clears the whole page. The configurators keep only the settings in it.
+            let mut at = usize::from(address) + size;
+            let end = usize::from(address) + usize::from(page);
+            while at < end {
+                let n = (end - at).min(256);
+                if self.read(at as u16, n)?.iter().any(|b| *b != 0xff) {
+                    return Err("the flash page of the settings holds other data. Oxide does not erase it.".into());
+                }
+                at += n;
             }
-            self.request(CMD_DEVICE_PAGE_ERASE, 0, &[(address / SIL_PAGE) as u8])?;
+            // The 4-way interface counts SiLabs pages in 512 bytes on every chip; the bootloader erases the page
+            // that holds the address.
+            self.request(CMD_DEVICE_PAGE_ERASE, 0, &[(address / 512) as u8])?;
         }
         self.request(CMD_DEVICE_WRITE, address, &job.new)?;
         let back = self.read(address, size)?;
@@ -555,28 +593,34 @@ pub fn am32_settings(b: &[u8]) -> Vec<Setting> {
         .collect()
 }
 
-/// True when the settings block has a startup tune (AM32).
+/// The bytes of the startup tune (AM32, Bluejay 0.12 and later). Both use the Bluejay melody format.
+fn tune_range(settings: &[u8]) -> Option<std::ops::Range<usize>> {
+    match family(settings)? {
+        Family::Am32 => Some(TUNE),
+        Family::Bluejay if settings[2] >= BLUEJAY_MELODY_LAYOUT => Some(BLUEJAY_TUNE),
+        _ => None,
+    }
+}
+
+/// True when the settings block has a startup tune.
 pub fn tunes(settings: &[u8]) -> bool {
-    family(settings) == Some(Family::Am32)
+    tune_range(settings).is_some()
 }
 
 /// True when the firmware plays the tune of the settings, not its default beeps.
 pub fn has_tune(settings: &[u8]) -> bool {
-    tunes(settings) && settings[TUNE.start] != 0xff
+    tune_range(settings).is_some_and(|r| settings[r.start] != 0xff)
 }
 
 pub fn tune(settings: &[u8]) -> &[u8] {
-    match tunes(settings) {
-        true => &settings[TUNE],
-        false => &[],
-    }
+    tune_range(settings).map_or(&[], |r| &settings[r])
 }
 
 /// `settings` with the startup tune `bytes`.
 pub fn with_tune(settings: &[u8], bytes: &[u8; crate::tune::LEN]) -> Vec<u8> {
     let mut new = settings.to_vec();
-    if tunes(settings) {
-        new[TUNE].copy_from_slice(bytes);
+    if let Some(r) = tune_range(settings) {
+        new[r].copy_from_slice(bytes);
     }
     new
 }
@@ -587,6 +631,8 @@ pub enum Kind {
     Switch,
     /// The value is the index of the option.
     Choice(&'static [&'static str]),
+    /// Options with their raw values.
+    Values(&'static [(u8, &'static str)]),
     /// Shown as raw * scale + add.
     Number {
         min: u8,
@@ -601,7 +647,7 @@ pub enum Kind {
     },
 }
 
-/// A setting that Oxide changes, with the raw values that the AM32 or BLHeli_S configurator writes.
+/// A setting that Oxide changes, with the raw values that the configurator of the firmware writes.
 #[derive(Clone, Copy, Debug)]
 pub struct Field {
     pub offset: usize,
@@ -609,9 +655,13 @@ pub struct Field {
     pub kind: Kind,
     /// The raw value of the first option of a choice.
     pub first: u8,
+    /// The settings layouts that have the field: AM32 byte 1, Bluejay byte 2.
     min_layout: u8,
-    /// Major * 100 + minor.
+    max_layout: u8,
+    /// Major * 100 + minor, AM32 only.
     min_firmware: u16,
+    /// Other conditions on the block, for example the hardware of the layout.
+    only: fn(&[u8]) -> bool,
 }
 
 const fn field(offset: usize, label: &'static str, kind: Kind) -> Field {
@@ -621,7 +671,9 @@ const fn field(offset: usize, label: &'static str, kind: Kind) -> Field {
         kind,
         first: 0,
         min_layout: 0,
+        max_layout: u8::MAX,
         min_firmware: 0,
+        only: |_| true,
     }
 }
 
@@ -631,6 +683,10 @@ const fn switch(offset: usize, label: &'static str) -> Field {
 
 const fn choice(offset: usize, label: &'static str, options: &'static [&'static str]) -> Field {
     field(offset, label, Kind::Choice(options))
+}
+
+const fn values(offset: usize, label: &'static str, options: &'static [(u8, &'static str)]) -> Field {
+    field(offset, label, Kind::Values(options))
 }
 
 const fn num(offset: usize, label: &'static str, min: u8, max: u8, unit: &'static str) -> Field {
@@ -683,15 +739,30 @@ impl Field {
         self
     }
 
+    const fn layouts(mut self, from: u8, to: u8) -> Self {
+        (self.min_layout, self.max_layout) = (from, to);
+        self
+    }
+
+    const fn only(mut self, when: fn(&[u8]) -> bool) -> Self {
+        self.only = when;
+        self
+    }
+
     fn applies(&self, settings: &[u8]) -> bool {
-        family(settings) != Some(Family::Am32)
-            || settings[1] >= self.min_layout && firmware(settings) >= self.min_firmware
+        (self.only)(settings)
+            && match family(settings) {
+                Some(Family::Am32) => settings[1] >= self.min_layout && firmware(settings) >= self.min_firmware,
+                Some(Family::Bluejay) => (self.min_layout..=self.max_layout).contains(&settings[2]),
+                _ => true,
+            }
     }
 
     pub fn valid(&self, v: u8) -> bool {
         match self.kind {
             Kind::Switch => v <= 1,
             Kind::Choice(options) => v >= self.first && usize::from(v - self.first) < options.len(),
+            Kind::Values(options) => options.iter().any(|(raw, _)| *raw == v),
             Kind::Number { min, max, step, .. } => (min..=max).contains(&v) && (v - min).is_multiple_of(step),
         }
     }
@@ -703,6 +774,10 @@ impl Field {
                 .checked_sub(self.first)
                 .and_then(|i| options.get(usize::from(i)))
                 .map_or(v.to_string(), |o| o.to_string()),
+            Kind::Values(options) => options
+                .iter()
+                .find(|(raw, _)| *raw == v)
+                .map_or(v.to_string(), |(_, o)| o.to_string()),
             // The firmware also turns the function off for values out of range, as the AM32 configurator shows.
             Kind::Number {
                 off: Some(o), min, max, ..
@@ -737,12 +812,35 @@ const BLHELI_S_PER_ESC: &[Field] = &[choice(
 )
 .from(1)];
 
-pub fn per_esc(settings: &[u8]) -> &'static [Field] {
-    match family(settings) {
+/// Bluejay has the direction of BLHeli_S. Only some layouts have an LED (the configurator checks the first letter
+/// of the layout name).
+const BLUEJAY_PER_ESC: &[Field] = &[
+    BLHELI_S_PER_ESC[0],
+    values(
+        0x28,
+        "LED",
+        &[
+            (0x00, "Off"),
+            (0x03, "Blue"),
+            (0x0c, "Green"),
+            (0x30, "Red"),
+            (0x0f, "Cyan"),
+            (0x33, "Magenta"),
+            (0x3c, "Yellow"),
+            (0x3f, "White"),
+        ],
+    )
+    .only(|b| b"EJMQU".contains(&b[0x41])),
+];
+
+pub fn per_esc(settings: &[u8]) -> impl Iterator<Item = &'static Field> + '_ {
+    let fields = match family(settings) {
         Some(Family::Am32) => AM32_PER_ESC,
         Some(Family::BlheliS) => BLHELI_S_PER_ESC,
+        Some(Family::Bluejay) => BLUEJAY_PER_ESC,
         None => &[],
-    }
+    };
+    fields.iter().filter(|f| f.applies(settings))
 }
 
 /// The settings in the groups of the configurator of the firmware. An edit applies to all selected ESCs.
@@ -750,9 +848,91 @@ pub fn groups(settings: &[u8]) -> Groups {
     match family(settings) {
         Some(Family::Am32) => AM32_GROUPS,
         Some(Family::BlheliS) => BLHELI_S_GROUPS,
+        Some(Family::Bluejay) => BLUEJAY_GROUPS,
         None => &[],
     }
 }
+
+/// Bluejay settings layouts 204 to 209, with the values of the ESC configurator (src/sources/Bluejay/settings.js).
+const BLUEJAY_GROUPS: Groups = &[
+    (
+        "Motor",
+        &[
+            num(0x04, "Minimum startup power", 0, 255, "").scaled(1000.0 / 2047.0, 1000.0, 0),
+            num(0x07, "Maximum startup power", 1, 75, "").scaled(4.0, 1000.0, 0),
+            choice(
+                0x09,
+                "Rampup power",
+                &[
+                    "Off",
+                    "1x (more protection)",
+                    "2x",
+                    "3x",
+                    "4x",
+                    "5x",
+                    "6x",
+                    "7x",
+                    "8x",
+                    "9x",
+                    "10x",
+                    "11x",
+                    "12x",
+                    "13x (less protection)",
+                ],
+            ),
+            choice(
+                0x15,
+                "Motor timing",
+                &[
+                    "0° (low)",
+                    "7.5° (medium low)",
+                    "15° (medium)",
+                    "22.5° (medium high)",
+                    "30° (high)",
+                ],
+            )
+            .from(1),
+            choice(0x1f, "Demag compensation", &["Off", "Low", "High"]).from(1),
+            switch(0x06, "Dithering").layouts(0, 207),
+            values(
+                0x0a,
+                "PWM frequency",
+                &[(24, "24 kHz"), (48, "48 kHz"), (96, "96 kHz"), (0, "Dynamic")],
+            )
+            .layouts(209, u8::MAX),
+            num(0x2c, "Dynamic PWM: 96 to 48 kHz threshold", 0, 255, "").layouts(209, u8::MAX),
+            num(0x2b, "Dynamic PWM: 48 to 24 kHz threshold", 0, 255, "").layouts(209, u8::MAX),
+        ],
+    ),
+    (
+        "Safety",
+        &[
+            choice(0x29, "Power rating", &["1S", "2S+"])
+                .from(1)
+                .layouts(206, u8::MAX),
+            choice(
+                0x23,
+                "Temperature protection",
+                &[
+                    "Off", "80 °C", "90 °C", "100 °C", "110 °C", "120 °C", "130 °C", "140 °C",
+                ],
+            ),
+            switch(0x2a, "Force EDT arm").layouts(207, u8::MAX),
+        ],
+    ),
+    (
+        "Brake",
+        &[switch(0x27, "Brake on stop"), num(0x10, "Braking strength", 0, 255, "")],
+    ),
+    (
+        "Beeps",
+        &[
+            num(0x1b, "Beep strength", 0, 255, ""),
+            num(0x1c, "Beacon strength", 0, 255, ""),
+            choice(0x1d, "Beacon delay", &["1 min", "2 min", "5 min", "10 min", "Infinite"]).from(1),
+        ],
+    ),
+];
 
 /// BLHeli_S 16.x, settings layout 33, with the values of the BLHeli_S configurators. Oxide leaves the throttle
 /// range (PPM minimum, centre and maximum) to the stick calibration.
@@ -911,15 +1091,18 @@ pub fn fields(settings: &[u8]) -> impl Iterator<Item = &'static Field> + '_ {
     groups(settings)
         .iter()
         .flat_map(|(_, f)| f.iter())
-        .chain(per_esc(settings))
         .filter(|f| f.applies(settings))
+        .chain(per_esc(settings))
 }
 
 /// True when the firmware ignores the setting at `offset` because of other settings in the block. The AM32
 /// configurator disables these controls.
 pub fn ignored(offset: usize, b: &[u8]) -> bool {
-    if family(b) != Some(Family::Am32) {
-        return false;
+    match family(b) {
+        // The thresholds apply only to the dynamic PWM frequency.
+        Some(Family::Bluejay) => return matches!(offset, 0x2b | 0x2c) && b[0x0a] != 0,
+        Some(Family::Am32) => {}
+        _ => return false,
     }
     let car_reverse = b[0x26] != 0;
     match offset {
@@ -951,6 +1134,13 @@ pub fn editable(settings: &[u8]) -> Result<(), String> {
             return Err("Oxide changes only BLHeli_S 16, settings layout 33.".into());
         }
         Some(Family::BlheliS) => return Ok(()),
+        Some(Family::Bluejay) if boot == 0xff => {
+            return Err("The ESC has empty settings. Power the ESC off and on, then read again.".into());
+        }
+        Some(Family::Bluejay) if !BLUEJAY_LAYOUTS.contains(&revision) => {
+            return Err("Oxide changes only Bluejay 0.15 to 0.22 (settings layout 204 to 209).".into());
+        }
+        Some(Family::Bluejay) => return Ok(()),
         Some(Family::Am32) => {}
     }
     if boot != 1 {
@@ -984,10 +1174,7 @@ impl Job {
         if new.len() != esc.settings.len() {
             return Err("The settings block is short.".into());
         }
-        let tune = match tunes(&esc.settings) {
-            true => TUNE,
-            false => 0..0,
-        };
+        let tune = tune_range(&esc.settings).unwrap_or(0..0);
         let changed = esc.settings.iter().zip(&new).enumerate().filter(|(_, (a, b))| a != b);
         for (i, (_, v)) in changed.filter(|(i, _)| !tune.contains(i)) {
             let f = fields(&esc.settings)
@@ -996,6 +1183,10 @@ impl Job {
             if !f.valid(*v) {
                 return Err(format!("{}: the value {v} is not valid.", f.label));
             }
+        }
+        // The configurator keeps the change to 48 kHz at or below the change to 24 kHz.
+        if family(&new) == Some(Family::Bluejay) && new[2] >= 209 && new[0x0a] == 0 && new[0x2c] > new[0x2b] {
+            return Err("Dynamic PWM: the change to 48 kHz must not be above the change to 24 kHz.".into());
         }
         Ok(Job::new(esc, new))
     }
@@ -1019,6 +1210,7 @@ impl Job {
             ),
             // Revision, layout and the layout and MCU names.
             Some(Family::BlheliS) => ("BLHeli_S", (0..3).chain(0x40..0x60).collect()),
+            Some(Family::Bluejay) => ("Bluejay", (0..3).chain(0x40..0x60).collect()),
             None => return Err("Oxide does not know the settings of this ESC.".into()),
         };
         if file.len() != size {
@@ -1242,11 +1434,17 @@ mod tests {
                 let at = address as usize;
                 let answer = match cmd {
                     CMD_INTERFACE_TEST_ALIVE => reply(cmd, 0, &[0]),
+                    // An EFM8BB51 when the flash is larger than the 8 KB of an EFM8BB21.
+                    CMD_DEVICE_INIT_FLASH if silabs && flash.len() > 0x2000 => {
+                        reply(cmd, 0, &[0xb5, 0xe8, 0x64, MODE_SIL_BLB])
+                    }
                     CMD_DEVICE_INIT_FLASH if silabs => reply(cmd, 0, &[0xb2, 0xe8, 0x64, MODE_SIL_BLB]),
                     CMD_DEVICE_INIT_FLASH => reply(cmd, 0, &[0x06, 0x1f, 0x02, MODE_ARM_BLB]),
+                    // Like ArduPilot: the address is the parameter * 512. The chip erases its page there.
                     CMD_DEVICE_PAGE_ERASE if silabs => {
-                        let page = usize::from(params[0]) * usize::from(SIL_PAGE);
-                        flash[page..page + usize::from(SIL_PAGE)].fill(0xff);
+                        let size = if flash.len() > 0x2000 { 2048 } else { 512 };
+                        let page = usize::from(params[0]) * 512 / size * size;
+                        flash[page..page + size].fill(0xff);
                         reply(cmd, 0, &[0])
                     }
                     // SiLabs flash: programming clears bits only, so a write needs the erase first.
@@ -1439,15 +1637,197 @@ mod tests {
         assert!(!ignored(0x26, &b), "AM32 rules do not apply");
     }
 
+    /// Bluejay 0.21 (layout 208) with the defaults of the ESC configurator. Not read from an ESC: replace it with a
+    /// real block after the hardware test.
+    fn bluejay_block() -> Vec<u8> {
+        let mut b = vec![0xffu8; BLUEJAY_SIZE];
+        for (at, v) in [
+            (0x00, 0),
+            (0x01, 21),
+            (0x02, 208),
+            (0x04, 51),
+            (0x07, 5),
+            (0x09, 9),
+            (0x0b, 1),
+            (0x0d, 0x55),
+            (0x0e, 0xaa),
+            (0x10, 255),
+            (0x15, 4),
+            (0x1b, 40),
+            (0x1c, 80),
+            (0x1d, 4),
+            (0x1f, 2),
+            (0x23, 0),
+            (0x27, 0),
+            (0x28, 0),
+            (0x29, 2),
+            (0x2a, 0),
+        ] {
+            b[at] = v;
+        }
+        b[0x40..0x50].copy_from_slice(b"#S_H_90#        ");
+        b[0x50..0x60].copy_from_slice(b"#BLHELI$EFM8B21#");
+        b[0x60..0x70].copy_from_slice(b"Bluejay         ");
+        let melody = [
+            2, 58, 4, 32, 52, 66, 13, 0, 69, 45, 13, 0, 52, 66, 13, 0, 78, 39, 211, 0, 69, 45, 208, 25, 52, 25, 0,
+        ];
+        b[0x70..0xf0].fill(0);
+        b[0x70..0x70 + melody.len()].copy_from_slice(&melody);
+        b
+    }
+
     #[test]
-    fn bluejay_is_shown_by_name_and_is_read_only() {
-        let mut b = blheli_s_block();
-        b[..3].copy_from_slice(&[0, 21, 208]);
+    fn bluejay_settings_as_the_configurator_shows_them() {
+        let b = bluejay_block();
+        assert_eq!(family(&b), Some(Family::Bluejay));
+        assert!(editable(&b).is_ok());
         assert_eq!(
             version_text(&b),
             Some(("Bluejay 0.21".into(), "Settings layout 208".into()))
         );
-        assert!(editable(&b).is_err());
+        let shown: Vec<(&str, String)> = fields(&b).map(|f| (f.label, f.text(b[f.offset]))).collect();
+        for want in [
+            ("Minimum startup power", "1025"),
+            ("Maximum startup power", "1020"),
+            ("Rampup power", "9x"),
+            ("Motor timing", "22.5° (medium high)"),
+            ("Demag compensation", "Low"),
+            ("Power rating", "2S+"),
+            ("Temperature protection", "Off"),
+            ("Force EDT arm", "Off"),
+            ("Brake on stop", "Off"),
+            ("Braking strength", "255"),
+            ("Beep strength", "40"),
+            ("Beacon delay", "10 min"),
+            ("Direction", "Normal"),
+        ] {
+            assert!(
+                shown.contains(&(want.0, want.1.to_string())),
+                "{want:?} not in {shown:?}"
+            );
+        }
+        assert!(!shown.iter().any(|(l, _)| *l == "Dithering"), "removed in layout 208");
+        assert!(has_tune(&b) && tune(&b) == &b[0x70..0xf0]);
+
+        let mut old = b.clone();
+        old[2] = 206;
+        let labels: Vec<&str> = fields(&old).map(|f| f.label).collect();
+        assert!(labels.contains(&"Dithering") && !labels.contains(&"Force EDT arm"));
+        old[2] = 203;
+        assert!(editable(&old).is_err(), "Bluejay 0.12");
+        assert!(tunes(&old), "a melody since layout 203");
+        let mut blheli = blheli_s_block();
+        blheli[2] = 208;
+        assert_eq!(family(&blheli), Some(Family::BlheliS), "a short block is not Bluejay");
+        assert!(editable(&blheli).is_err());
+    }
+
+    #[test]
+    fn bluejay_0_22_pwm_frequency_and_led() {
+        let mut b = bluejay_block();
+        b[1] = 22;
+        b[2] = 209;
+        (b[0x0a], b[0x2b], b[0x2c]) = (24, 170, 85);
+        let esc = EscInfo {
+            index: 0,
+            signature: 0xe8b2,
+            file_name: Some("S_H_90".into()),
+            settings: b.clone(),
+        };
+        let edit = |changes: &[(usize, u8)]| {
+            let mut new = b.clone();
+            changes.iter().for_each(|(at, v)| new[*at] = *v);
+            Job::edit(&esc, new)
+        };
+        let pwm = fields(&b)
+            .find(|f| f.offset == 0x0a)
+            .expect("PWM frequency in layout 209");
+        assert_eq!(pwm.text(24), "24 kHz");
+        assert_eq!(pwm.text(0), "Dynamic");
+        assert!(edit(&[(0x0a, 96)]).is_ok());
+        assert!(edit(&[(0x0a, 50)]).is_err(), "no 50 kHz");
+        assert!(ignored(0x2b, &b), "thresholds only for dynamic PWM");
+        let mut dynamic = b.clone();
+        dynamic[0x0a] = 0;
+        assert!(!ignored(0x2c, &dynamic));
+        assert!(edit(&[(0x0a, 0), (0x2c, 100)]).is_ok());
+        assert!(edit(&[(0x0a, 0), (0x2c, 200)]).is_err(), "96 to 48 above 48 to 24");
+
+        assert!(!per_esc(&b).any(|f| f.offset == 0x28), "no LED on an S layout");
+        assert!(edit(&[(0x28, 0x03)]).is_err());
+        let mut led = b.clone();
+        led[0x41] = b'J';
+        let blue = fields(&led).find(|f| f.offset == 0x28).expect("LED on a J layout");
+        assert_eq!(blue.text(0x03), "Blue");
+        assert!(!blue.valid(0x04));
+
+        b[2] = 208;
+        assert!(!fields(&b).any(|f| f.offset == 0x0a), "fixed PWM before layout 209");
+    }
+
+    /// The EFM8BB51 keeps the settings at 0x3000 in a 2048-byte page, but the 4-way erase counts 512-byte units.
+    #[cfg(unix)]
+    #[test]
+    fn a_bluejay_write_on_an_efm8bb51_erases_only_the_settings_page() {
+        let mut flash: Vec<u8> = (0..0xf800).map(|i| (i % 251) as u8).collect();
+        flash[0x3000..0x3800].fill(0xff);
+        flash[0x3000..0x3000 + BLUEJAY_SIZE].copy_from_slice(&bluejay_block());
+        let (escs, _) = with_fake_fc(flash.clone(), false, true, |port| {
+            Session::open(port, &|_| {}).unwrap().read_all(|_| {})
+        });
+        let esc = escs[0].clone().unwrap();
+        assert_eq!((esc.signature, esc.settings.clone()), (0xe8b5, bluejay_block()));
+        let mut new = esc.settings.clone();
+        new[0x1b] = 100;
+        let job = Job::edit(&esc, new.clone()).unwrap();
+        let (results, after) = with_fake_fc(flash.clone(), false, true, |port| {
+            Session::open(port, &|_| {}).unwrap().write_all(&[job], |_| {})
+        });
+        assert_eq!(results[0].1.as_ref().unwrap(), &new);
+        let after = after.unwrap();
+        assert_eq!(after[..0x3000], flash[..0x3000], "the firmware stays");
+        assert_eq!(&after[0x3000..0x3000 + BLUEJAY_SIZE], &new[..]);
+        assert_eq!(after[0x3000 + BLUEJAY_SIZE..], flash[0x3000 + BLUEJAY_SIZE..]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reads_and_writes_a_bluejay_esc_through_a_fake_flight_controller() {
+        let mut flash: Vec<u8> = (0..0x2000).map(|i| (i % 251) as u8).collect();
+        flash[0x1a00..0x1c00].fill(0xff);
+        flash[0x1a00..0x1a00 + BLUEJAY_SIZE].copy_from_slice(&bluejay_block());
+        let (escs, _) = with_fake_fc(flash.clone(), false, true, |port| {
+            Session::open(port, &|_| {}).unwrap().read_all(|_| {})
+        });
+        let esc = escs[0].clone().unwrap();
+        assert_eq!(esc.file_name.as_deref(), Some("S_H_90"));
+        assert_eq!(esc.settings, bluejay_block());
+
+        let mut new = with_tune(&esc.settings, &crate::tune::encode("x:d=4,o=5,b=120:c,e,g").unwrap());
+        new[0x1b] = 0; // beep strength 0 is valid on Bluejay
+        new[0x0b] = 2;
+        assert!(
+            Job::edit(&esc, {
+                let mut bad = new.clone();
+                bad[0x0a] = 48;
+                bad
+            })
+            .is_err(),
+            "the PWM frequency is not a setting that Oxide changes"
+        );
+        let job = Job::edit(&esc, new.clone()).unwrap();
+        let (results, after) = with_fake_fc(flash.clone(), false, true, |port| {
+            Session::open(port, &|_| {}).unwrap().write_all(&[job], |_| {})
+        });
+        assert_eq!(results[0].1.as_ref().unwrap(), &new);
+        let after = after.unwrap();
+        assert_eq!(&after[0x1a00..0x1a00 + BLUEJAY_SIZE], &new[..]);
+        assert_eq!(after[..0x1a00], flash[..0x1a00], "the firmware stays");
+        assert_eq!(
+            after[0x1aff..],
+            flash[0x1aff..],
+            "the rest of the page and the bootloader stay"
+        );
     }
 
     #[test]
@@ -1848,23 +2228,29 @@ mod hardware {
         mavlink_comes_back(link);
     }
 
-    /// Changes only the beep volume of one ESC: OXIDE_ESC (1, 2, ...) and OXIDE_ESC_VOLUME (0 to 11).
+    /// Changes only the beep volume of one ESC: OXIDE_ESC (1, 2, ...) and OXIDE_ESC_VOLUME (AM32 0 to 11, BLHeli_S
+    /// 1 to 255, Bluejay 0 to 255).
     #[test]
     #[ignore = "writes to an ESC"]
     fn write_beep_volume() {
-        const VOLUME: usize = 0x1e;
         let number = std::env::var("OXIDE_ESC").ok().and_then(|v| v.parse::<usize>().ok());
         let volume = std::env::var("OXIDE_ESC_VOLUME")
             .ok()
             .and_then(|v| v.parse::<u8>().ok());
-        let (Some(number @ 1..), Some(volume @ 0..=11)) = (number, volume) else {
-            panic!("set OXIDE_ESC (1, 2, ...) and OXIDE_ESC_VOLUME (0 to 11)");
+        let (Some(number @ 1..), Some(volume)) = (number, volume) else {
+            panic!("set OXIDE_ESC (1, 2, ...) and OXIDE_ESC_VOLUME (AM32 0 to 11, BLHeli_S and Bluejay 0 to 255)");
         };
         let link = link();
         let t = Instant::now();
         let mut session = Session::open(link.raw().unwrap(), &progress(t)).unwrap();
         let before = read(&mut session, t);
         let esc = before.get(number - 1).expect("no ESC with this number");
+        // The beep strength of BLHeli_S and Bluejay, the beep volume of AM32.
+        let volume_at = if family(&esc.settings) == Some(Family::Am32) {
+            0x1e
+        } else {
+            0x1b
+        };
         let dir = backup_dir().unwrap();
         std::fs::create_dir_all(&dir).unwrap();
         let all: Vec<_> = before.iter().cloned().map(Ok).collect();
@@ -1875,9 +2261,9 @@ mod hardware {
             file.display()
         );
 
-        println!("ESC {number} beep volume {} -> {volume}", esc.settings[VOLUME]);
+        println!("ESC {number} beep volume {} -> {volume}", esc.settings[volume_at]);
         let mut new = esc.settings.clone();
-        new[VOLUME] = volume;
+        new[volume_at] = volume;
         let job = Job::edit(esc, new).unwrap();
         println!(
             "backup: {}",
@@ -1885,7 +2271,7 @@ mod hardware {
         );
         for (i, written) in session.write_all(&[job], progress(t)) {
             let back = written.unwrap_or_else(|e| panic!("ESC {}: {e}", i + 1));
-            assert_eq!(back[VOLUME], volume, "read-back of ESC {}", i + 1);
+            assert_eq!(back[volume_at], volume, "read-back of ESC {}", i + 1);
         }
 
         std::thread::sleep(KEEP_ALIVE);
@@ -1895,8 +2281,8 @@ mod hardware {
             let changed: Vec<usize> = (0..a.settings.len())
                 .filter(|&k| a.settings[k] != b.settings[k])
                 .collect();
-            let expected = if a.index as usize == number - 1 && esc.settings[VOLUME] != volume {
-                vec![VOLUME]
+            let expected = if a.index as usize == number - 1 && esc.settings[volume_at] != volume {
+                vec![volume_at]
             } else {
                 vec![]
             };

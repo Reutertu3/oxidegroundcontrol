@@ -4,6 +4,16 @@ All important changes to OxideGroundControl are in this file. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version numbers follow
 [Semantic Versioning](https://semver.org/). The text follows ASD-STE100 (Simplified Technical English).
 
+## [0.3.1] - 2026-12-07
+
+### Added
+
+- **Setup, ESC:** Bluejay ESCs (settings layouts 204 to 209, Bluejay 0.15 to 0.22): read, edit and write the
+  settings of the ESC configurator, with the direction and the LED colour of each ESC, the PWM frequency of
+  Bluejay 0.22 (24, 48, 96 kHz or dynamic, with its two thresholds), and the startup melody in the tune editor. An
+  empty melody makes Bluejay play no melody. The settings address comes from the chip (EFM8BB51: 0x3000). Not
+  tested on hardware.
+
 ## [0.3.0] - 2026-12-07
 
 ### Added
@@ -578,6 +588,7 @@ The first release. The functions are not yet tested on real hardware. Refer to [
 - Under Wine, the Windows exe starts only with `WGPU_BACKEND=vulkan`.
 - More limits are in [TODO.md](https://github.com/Reutertu3/oxidegroundcontrol/blob/master/TODO.md), section 2.2.
 
+[0.3.1]: https://github.com/Reutertu3/oxidegroundcontrol/releases/tag/v0.3.1
 [0.3.0]: https://github.com/Reutertu3/oxidegroundcontrol/releases/tag/v0.3.0
 [0.2.7]: https://github.com/Reutertu3/oxidegroundcontrol/releases/tag/v0.2.7
 [0.2.6]: https://github.com/Reutertu3/oxidegroundcontrol/releases/tag/v0.2.6

@@ -68,7 +68,7 @@ impl App {
             theme::chip(ui, "EXPERIMENTAL", theme::caution());
         });
         ui.label(theme::caption(
-            "Reads and writes the settings of AM32 and BLHeli_S ESCs through the flight controller. ArduPilot only, by USB.",
+            "Reads and writes the settings of AM32, BLHeli_S and Bluejay ESCs through the flight controller. ArduPilot only, by USB.",
         ));
         let running = sh.esc.running.is_some();
         let system = s.vehicle.target.map(|t| t.system);
@@ -368,7 +368,7 @@ impl App {
     fn esc_tune_editor(&mut self, ui: &mut egui::Ui) {
         ui.label(theme::caption(
             "RTTTL text, for example Tune:d=8,o=5,b=140:c,e,g,2c6. Notes from D3 to D7. Empty text gives the default \
-             beeps. Each ESC plays its tune at the beep volume when it starts.",
+             beeps of AM32; Bluejay then plays no melody. Each ESC plays its tune at the beep volume when it starts.",
         ));
         let editable: Vec<usize> = (0..self.esc_edit.len())
             .filter(|i| esc::editable(&self.esc_edit[*i].base).is_ok() && esc::tunes(&self.esc_edit[*i].base))
@@ -585,6 +585,17 @@ fn control(ui: &mut egui::Ui, id: usize, f: &Field, v: &mut u8) -> bool {
                 });
             *v != before
         }
+        Kind::Values(options) => {
+            let before = *v;
+            egui::ComboBox::from_id_salt(("esc_field", id, f.offset))
+                .selected_text(f.text(*v))
+                .show_ui(ui, |ui| {
+                    for (raw, o) in options {
+                        ui.selectable_value(v, *raw, *o);
+                    }
+                });
+            *v != before
+        }
         Kind::Number { min, max, step, .. } => {
             ui.horizontal(|ui| {
                 // A value out of range stays as read until the user moves the slider.
@@ -621,11 +632,11 @@ fn save_configuration(escs: &[Result<EscInfo, String>], file: &[u8]) -> Result<(
         .map_or(0, |d| d.as_secs());
     let mut dialog = rfd::FileDialog::new()
         .set_title("Save ESC configuration")
-        .add_filter("AM32 settings", &["bin"])
+        .add_filter("ESC settings", &["bin"])
         .set_file_name(format!(
             "{}x_{}_{secs}.bin",
             escs.len(),
-            target.as_deref().unwrap_or("AM32")
+            target.as_deref().unwrap_or("ESC")
         ));
     if let Some(dir) = esc::backup_dir() {
         let _ = std::fs::create_dir_all(&dir);

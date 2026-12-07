@@ -126,15 +126,29 @@ WARNING: Remove all propellers before the motor test.
 12. Setup, Outputs, with the propellers removed: on PX4 and on ArduPilot, change the function of one output,
     reboot, and make sure that the Motors tab then drives that output.
 
-### 1.6.1 ESC (experimental, AM32 and BLHeli_S)
+### 1.6.1 ESC (experimental, AM32, BLHeli_S and Bluejay)
 
 BLHeli_S: on 2026-12-07 the read operated on the JHEMCU H743HD with four C_H_15 ESCs (EFM8BB21, BLHeli_S 16.7,
 settings layout 33), also in the ESC tab. The beep strength of all four ESCs changed from 40 to 1 with a test
 script that does the same steps as `Session::write_esc` (page erase, write, read-back). Still to do for BLHeli_S:
 write from the user interface, power-cycle and listen; the throttle range (PPM minimum, centre and maximum) is not
-in the editor; Bluejay (settings layout 200 and later) is read-only. If Oxide closes while the ESCs are connected,
+in the editor. If Oxide closes while the ESCs are connected,
 Oxide ends the ESC session before it closes the link (tested: MAVLink comes back after 4.4 s). If Oxide is killed,
 ArduPilot stays in the pass-through: a power cycle or a new session (`hardware::read_escs`) gives MAVLink back.
+
+Bluejay: not tested on hardware. The settings (layouts 204 to 209, Bluejay 0.15 to 0.22) and the 0xFF-byte block
+come from the ESC configurator (stylesuxx/esc-configurator, `src/sources/Bluejay`). The test block `bluejay_block` in
+`src/esc.rs` holds the configurator defaults, not data from an ESC. Hardware steps:
+
+1. `cargo test hardware::read_escs -- --ignored --nocapture`: make sure that the version, the layout name and the
+   values agree with the ESC configurator. Replace `bluejay_block` with the block that the test reads.
+2. Change the beep strength of one ESC with `hardware::write_beep_volume`, then write the old value back.
+3. Write a startup tune from the user interface, power-cycle the ESC and listen.
+4. On an EFM8BB51 ESC: the settings are at 0x3000 with a 2048-byte page. The 4-way erase counts 512-byte units
+   (ArduPilot: address = page << 9), thus Oxide sends 24. Make sure that the read works before a write.
+
+5. Layout 209 (Bluejay 0.22): set the PWM frequency to dynamic, change the two thresholds, and make sure that the
+   ESC configurator shows the same values. On an ESC with an LED (layout names E, J, M, Q, U), set a colour.
 
 AM32:
 

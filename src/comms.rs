@@ -70,6 +70,37 @@ pub enum LinkState {
     Failed(String),
 }
 
+/// Sequence gaps in this time after a port opens are not loss: a device such as a DroneBridge ground unit sends the
+/// old data in its buffer first, and the jump from that data to the live data is not a lost message.
+const SEQUENCE_WARMUP: Duration = Duration::from_secs(2);
+
+/// Lost messages from gaps in the MAVLink sequence number of each source.
+struct Sequence {
+    last: HashMap<(u32, u8), u8>,
+    opened: Instant,
+}
+
+impl Sequence {
+    fn new(opened: Instant) -> Self {
+        Sequence {
+            last: HashMap::new(),
+            opened,
+        }
+    }
+
+    fn lost(&mut self, header: &MavHeader, now: Instant) -> u64 {
+        let prev = self
+            .last
+            .insert((header.system_id, header.component_id), header.sequence);
+        match prev {
+            Some(prev) if now - self.opened >= SEQUENCE_WARMUP => {
+                u64::from(header.sequence.wrapping_sub(prev).wrapping_sub(1))
+            }
+            _ => 0,
+        }
+    }
+}
+
 /// The link history keeps this many samples, one each second.
 pub const HISTORY: usize = 300;
 
@@ -317,14 +348,12 @@ fn run(
             info: info.clone(),
             tap: tap.clone(),
         });
-        let mut last_seq: HashMap<(u32, u8), u8> = HashMap::new();
+        let mut seq = Sequence::new(Instant::now());
         while !stop.load(Ordering::Relaxed) {
             match reader.read_any_message::<MavMessage>() {
                 Ok((header, msg)) => {
                     let mut i = info.lock().unwrap();
-                    if let Some(prev) = last_seq.insert((header.system_id, header.component_id), header.sequence) {
-                        i.lost_msgs += header.sequence.wrapping_sub(prev).wrapping_sub(1) as u64;
-                    }
+                    i.lost_msgs += seq.lost(&header, Instant::now());
                     i.rx_msgs += 1;
                     i.last_rx = Some(Instant::now());
                     drop(i);
@@ -707,6 +736,26 @@ pub fn diagnostics() -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sequence_gaps_after_the_warmup_are_loss() {
+        let t0 = Instant::now();
+        let mut seq = Sequence::new(t0);
+        let h = |system_id, sequence| MavHeader {
+            system_id,
+            component_id: 1,
+            sequence,
+        };
+        // Old buffered data, then the live data: the jump is not loss.
+        assert_eq!(seq.lost(&h(1, 10), t0), 0);
+        assert_eq!(seq.lost(&h(1, 150), t0 + Duration::from_millis(300)), 0);
+        let live = t0 + SEQUENCE_WARMUP;
+        assert_eq!(seq.lost(&h(1, 151), live), 0);
+        assert_eq!(seq.lost(&h(1, 154), live), 2);
+        // Each source has its own sequence, and the number wraps at 255.
+        assert_eq!(seq.lost(&h(2, 255), live), 0);
+        assert_eq!(seq.lost(&h(2, 1), live), 1);
+    }
 
     #[test]
     fn link_samples_give_rates_and_recent_loss() {

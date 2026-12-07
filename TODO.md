@@ -89,6 +89,12 @@ For each calibration, make sure that:
 4. Make sure that the PX4 airframe IDs 8001, 13000 and 50000 are correct for the current PX4 release.
 5. Change the ArduPilot frame class and frame type. Reboot. Make sure that the vehicle uses the new frame.
 6. Change each safety parameter. Make sure that the vehicle accepts the value.
+7. Connect an ExpressLRS receiver (CRSF) to ArduPilot. Set `RSSI_TYPE` to 3. Make sure that the RC link readout
+   shows the RSSI in percent, and that its colour agrees with the ribbon in the RC link window.
+8. Set bit 11 of `RC_OPTIONS`. Make sure that the RC link window shows "Link quality".
+9. Change the packet rate on the transmitter. Make sure that the RC link window shows the new packet and telemetry
+   rates.
+10. Switch off the transmitter. Make sure that the RC link readout shows Failsafe in red.
 
 ### 1.5 Firmware flashing
 
@@ -287,9 +293,6 @@ against a simulated u-blox receiver on a pseudo-terminal only.
     own (CP210x, CH340 or ESP32 USB), so Oxide cannot select it automatically. Possible method: a "DTR low" option
     for each serial link. Linux sets DTR for a short time on each open; the ELRS documentation tells that Linux
     operates without a change.
-  - Link quality on the ELRS link itself: the receiver sends its RADIO_STATUS only to the flight controller. With
-    `RSSI_TYPE` = 5, ArduPilot puts the link quality in `RC_CHANNELS.rssi`. Show it as the radio readout when there is
-    no RADIO_STATUS.
   - A preset "ExpressLRS TX (460800)" in Add a link.
 - Corridor and structure scans in the Plan view. A `.plan` file keeps a survey or a corridor scan of
   QGroundControl only as its waypoints, and a survey made here is not kept as an editable area. Concave survey

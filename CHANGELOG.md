@@ -6,6 +6,22 @@ All important changes to OxideGroundControl are in this file. The format follows
 
 ## [Unreleased]
 
+## [0.3.4] - 2026-12-07
+
+### Added
+
+- **Telemetry radio:** The signal, remote signal, SNR and remote SNR values have the colour of their quality: green
+  for good, yellow for weak, red for bad. A ribbon next to each value shows the three ranges and a mark at the value.
+  The tooltip of the ribbon gives the limits. The limits are different for DroneBridge, SiK and ExpressLRS.
+- **RC link:** A new readout in the top bar and a window, from the RC_CHANNELS RSSI and the RC receiver state of
+  SYS_STATUS. The readout shows Failsafe when the autopilot is in RC failsafe. The window shows the RSSI or the
+  link quality with its quality ribbon, the channel count, the RSSI source, a graph of the last 5 minutes and, for
+  CRSF and ExpressLRS, the packet and telemetry rates from the ArduPilot message after an RF mode change.
+
+### Changed
+
+- **Top bar:** The telemetry radio readout has the caption Telemetry, not Radio. It has the colour of the signal.
+
 ### Fixed
 
 - **Setup, Motors:** A second slider or Test button could start another motor while one turned. ArduCopter then
@@ -648,6 +664,7 @@ The first release. The functions are not yet tested on real hardware. Refer to [
 - Under Wine, the Windows exe starts only with `WGPU_BACKEND=vulkan`.
 - More limits are in [TODO.md](https://github.com/Reutertu3/oxidegroundcontrol/blob/master/TODO.md), section 2.2.
 
+[0.3.4]: https://github.com/Reutertu3/oxidegroundcontrol/releases/tag/v0.3.4
 [0.3.3]: https://github.com/Reutertu3/oxidegroundcontrol/releases/tag/v0.3.3
 [0.3.2]: https://github.com/Reutertu3/oxidegroundcontrol/releases/tag/v0.3.2
 [0.3.1]: https://github.com/Reutertu3/oxidegroundcontrol/releases/tag/v0.3.1

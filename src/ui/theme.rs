@@ -151,6 +151,8 @@ pub const GPS_GRAPH_MIN: f32 = 100.0;
 /// The Telemetry radio window, and the height of its three graphs together.
 pub const RADIO_WIDTH: f32 = 640.0;
 pub const RADIO_GRAPH_HEIGHT: f32 = 240.0;
+/// The quality ribbon beside a signal value: bad, weak and good bands, and a marker at the value.
+pub const RADIO_RIBBON: egui::Vec2 = egui::vec2(64.0, 4.0);
 /// Setup, ESC: the card of one ESC and the slider of a setting.
 pub const ESC_CARD: f32 = 150.0;
 pub const SETTING_SLIDER: f32 = 180.0;

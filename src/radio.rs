@@ -117,6 +117,62 @@ impl Scale {
         }
     }
 
+    /// The quality limits of the `rssi` value. ESP32 Wi-Fi and ESP-NOW: the noise floor is near -97 dBm, so the
+    /// limits are 20 and 10 dB above it. SiK: sensitivity near -117 dBm. ExpressLRS: link quality.
+    pub fn signal_band(self) -> Band {
+        match self {
+            Scale::Dbm => Band {
+                min: -100.0,
+                weak: -87.0,
+                good: -77.0,
+                max: -30.0,
+                unit: "dBm",
+            },
+            Scale::Sik => Band {
+                min: -120.0,
+                weak: -105.0,
+                good: -95.0,
+                max: -40.0,
+                unit: "dBm",
+            },
+            Scale::Percent => Band {
+                min: 0.0,
+                weak: 25.0,
+                good: 50.0,
+                max: 100.0,
+                unit: "%",
+            },
+            Scale::Elrs => Band {
+                min: 0.0,
+                weak: 50.0,
+                good: 70.0,
+                max: 100.0,
+                unit: "%",
+            },
+        }
+    }
+
+    /// The quality limits of the `remrssi` value. ExpressLRS: the RSSI that the sensitivity of the fast packet rates
+    /// (about -100 dBm) still receives.
+    pub fn remote_band(self) -> Band {
+        match self {
+            Scale::Elrs => Band {
+                min: -120.0,
+                weak: -100.0,
+                good: -90.0,
+                max: -40.0,
+                unit: "dBm",
+            },
+            _ => self.signal_band(),
+        }
+    }
+
+    /// The quality limits of the SNR. The SNR of ExpressLRS depends on the packet rate: its link quality tells the
+    /// state.
+    pub fn snr_band(self) -> Option<Band> {
+        (self != Scale::Elrs).then_some(SNR_BAND)
+    }
+
     /// Signal to noise ratio in dB at this unit.
     pub fn snr(self, st: &RADIO_STATUS_DATA) -> Option<f32> {
         match self {
@@ -168,6 +224,45 @@ impl std::fmt::Display for Version {
     }
 }
 
+/// The quality limits of a value (higher is better): bad below `weak`, weak below `good`. `min` and `max` are the ends
+/// of its ribbon. The limits are rules of thumb for the receiver sensitivity of each radio.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Band {
+    pub min: f32,
+    pub weak: f32,
+    pub good: f32,
+    pub max: f32,
+    pub unit: &'static str,
+}
+
+impl Band {
+    pub fn quality(&self, v: f32) -> Quality {
+        match v {
+            v if v >= self.good => Quality::Good,
+            v if v >= self.weak => Quality::Weak,
+            _ => Quality::Bad,
+        }
+    }
+
+    /// The limits in words, for the tooltip of the ribbon.
+    pub fn text(&self) -> String {
+        let u = self.unit;
+        format!(
+            "Good: {} {u} or more. Weak: {} to {} {u}. Bad: below {} {u}.",
+            self.good, self.weak, self.good, self.weak
+        )
+    }
+}
+
+/// Signal minus noise: below 10 dB, packets get lost.
+pub const SNR_BAND: Band = Band {
+    min: 0.0,
+    weak: 10.0,
+    good: 20.0,
+    max: 40.0,
+    unit: "dB",
+};
+
 /// Signal quality from the signal to noise ratio (dB), or from the signal in percent.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Quality {
@@ -177,22 +272,6 @@ pub enum Quality {
 }
 
 impl Quality {
-    pub fn of_snr(db: f32) -> Quality {
-        match db {
-            d if d >= 20.0 => Quality::Good,
-            d if d >= 10.0 => Quality::Weak,
-            _ => Quality::Bad,
-        }
-    }
-
-    pub fn of_percent(pct: f32) -> Quality {
-        match pct {
-            p if p >= 50.0 => Quality::Good,
-            p if p >= 25.0 => Quality::Weak,
-            _ => Quality::Bad,
-        }
-    }
-
     pub fn of_loss(pct: f32) -> Quality {
         match pct {
             p if p <= 2.0 => Quality::Good,
@@ -256,16 +335,6 @@ impl Radio {
             _ if !self.heartbeat => Scale::Elrs,
             Some(p) if p.value == 0.0 => Scale::Percent,
             _ => Scale::Dbm,
-        }
-    }
-
-    /// The quality of the signal that this unit receives: from the SNR, else from the percent value.
-    pub fn quality(&self, st: &RADIO_STATUS_DATA) -> Quality {
-        let scale = self.scale();
-        match scale.snr(st) {
-            _ if scale.signal_unit() == "%" => Quality::of_percent(scale.signal(st.rssi)),
-            Some(db) => Quality::of_snr(db),
-            None => Quality::Good,
         }
     }
 
@@ -577,9 +646,24 @@ mod tests {
         assert_eq!(Scale::Elrs.remote(elrs.remrssi), -62.0);
         assert_eq!(Scale::Elrs.snr(&elrs), Some(-3.0));
         assert_eq!(Scale::Elrs.remote_snr(&elrs), None);
-        assert_eq!(Quality::of_snr(62.0), Quality::Good);
-        assert_eq!(Quality::of_snr(15.0), Quality::Weak);
+        assert_eq!(SNR_BAND.quality(62.0), Quality::Good);
+        assert_eq!(SNR_BAND.quality(15.0), Quality::Weak);
+        assert_eq!(SNR_BAND.quality(10.0), Quality::Weak, "the limit is in the better band");
+        assert_eq!(SNR_BAND.quality(9.9), Quality::Bad);
         assert_eq!(Quality::of_loss(12.0), Quality::Bad);
+        // -35 dBm at an ESP32 is good; ExpressLRS at 60 % link quality is weak.
+        assert_eq!(Scale::Dbm.signal_band().quality(-35.0), Quality::Good);
+        assert_eq!(Scale::Elrs.signal_band().quality(60.0), Quality::Weak);
+        assert_eq!(Scale::Elrs.snr_band(), None);
+        for scale in [Scale::Dbm, Scale::Percent, Scale::Sik, Scale::Elrs] {
+            for b in [scale.signal_band(), scale.remote_band()] {
+                assert!(b.min < b.weak && b.weak < b.good && b.good < b.max, "{scale:?} {b:?}");
+            }
+        }
+        assert_eq!(
+            SNR_BAND.text(),
+            "Good: 20 dB or more. Weak: 10 to 20 dB. Bad: below 10 dB."
+        );
     }
 
     #[test]
@@ -629,14 +713,6 @@ mod tests {
         );
         r.heartbeat = true;
         assert_eq!(r.scale(), Scale::Dbm, "DroneBridge before its settings are read");
-        assert_eq!(
-            r.quality(&RADIO_STATUS_DATA {
-                rssi: 221,
-                noise: 159,
-                ..Default::default()
-            }),
-            Quality::Good
-        );
     }
 
     /// A PARAM_VALUE as the ground unit sent it: the type bytes, and old bytes of the union above them.

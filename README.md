@@ -68,7 +68,7 @@ Push a heading to open or close its section.
   </tr>
 </table>
 
-Click the GPS, Battery or Radio readout in the top bar to open its window.
+Click the GPS, Battery, Telemetry or RC link readout in the top bar to open its window.
 
 </details>
 

@@ -10,6 +10,7 @@ mod osd;
 mod params;
 mod plan;
 mod radio;
+mod rc_link;
 mod rtk;
 mod settings;
 mod setup;
@@ -217,6 +218,7 @@ pub struct App {
     show_gps: bool,
     show_battery: bool,
     show_radio: bool,
+    show_rc: bool,
     /// Show the voltage of one cell, not of the pack.
     cell_voltage: bool,
     /// Cells of the battery; 0: from the autopilot, else estimated.
@@ -377,6 +379,7 @@ impl App {
             show_gps: false,
             show_battery: false,
             show_radio: false,
+            show_rc: false,
             cell_voltage: settings.cell_voltage,
             battery_cells: settings.battery_cells,
             links_tab: Default::default(),
@@ -691,6 +694,7 @@ impl App {
 
     fn bar_readouts(&mut self, ui: &mut egui::Ui, s: &Shared, vc: &VehicleCtx) {
         self.bar_radio(ui, s);
+        self.bar_rc(ui, vc);
         let v = &vc.vehicle;
         if v.target.is_some() {
             ui.separator();
@@ -995,6 +999,9 @@ impl eframe::App for App {
         }
         if self.show_radio {
             self.radio_window(&ctx, &s);
+        }
+        if self.show_rc {
+            self.rc_window(&ctx, vc);
         }
         if self.show_inspector {
             self.inspector_window(&ctx, &s);

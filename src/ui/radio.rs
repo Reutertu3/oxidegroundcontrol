@@ -8,7 +8,7 @@ use eframe::egui::{self, Align2, Color32, RichText};
 use super::{App, theme};
 use crate::comms::{HISTORY, LinkInfo};
 use crate::manager::{Command, Shared};
-use crate::radio::{self, Kind, Quality, Radio, Scale, Setting};
+use crate::radio::{self, Band, Kind, Quality, Radio, Scale, Setting};
 
 /// The loss readouts use the last this many seconds.
 pub const LOSS_WINDOW: usize = 10;
@@ -77,17 +77,20 @@ impl App {
         };
         let now = Instant::now();
         let (signal, color) = match r.current(now) {
-            Some(st) => (
-                format!("{:.0} {}", r.scale().signal(st.rssi), r.scale().signal_unit()),
-                quality_color(r.quality(st)),
-            ),
+            Some(st) => {
+                let (scale, signal) = (r.scale(), r.scale().signal(st.rssi));
+                (
+                    format!("{signal:.0} {}", scale.signal_unit()),
+                    window_color(scale.signal_band().quality(signal)),
+                )
+            }
             None => ("—".to_string(), theme::muted()),
         };
         let loss = link_of(sh, r).and_then(|l| l.recent_loss_pct(LOSS_WINDOW));
         ui.separator();
         ui.spacing_mut().item_spacing.x = theme::SPACE_4;
         let clicked = theme::clickable_readouts(ui, self.show_radio, "Show the telemetry radio", |ui| {
-            theme::readout(ui, "Radio", theme::data(signal).color(color));
+            theme::readout(ui, "Telemetry", theme::data(signal).color(color));
             theme::readout(
                 ui,
                 "Link loss",
@@ -317,9 +320,18 @@ fn link_of<'a>(sh: &'a Shared, r: &Radio) -> Option<&'a LinkInfo> {
     sh.links.iter().find(|l| l.id == r.link).map(|l| &l.info)
 }
 
+/// The colour of a value in the top bar: a good value has the normal text colour, as the GPS and battery readouts.
 fn quality_color(q: Quality) -> Color32 {
     match q {
         Quality::Good => theme::text(),
+        q => window_color(q),
+    }
+}
+
+/// The colour of a qualified value in the Telemetry radio window, the same as its band in the ribbon.
+pub(super) fn window_color(q: Quality) -> Color32 {
+    match q {
+        Quality::Good => theme::engaged(),
         Quality::Weak => theme::caution(),
         Quality::Bad => theme::warning(),
     }
@@ -331,11 +343,15 @@ fn signal(ui: &mut egui::Ui, r: &Radio, link: Option<&LinkInfo>, graph_height: f
     let scale = r.scale();
     let st = r.current(now);
     let value = |v: Option<f32>, unit: &str| v.map_or("—".into(), |v| format!("{v:.0} {unit}"));
-    let snr = |db: Option<f32>| match db {
-        // The SNR of ExpressLRS depends on the packet rate; its link quality tells the state.
-        Some(db) if scale == Scale::Elrs => theme::data(format!("{db:.0} dB")),
-        Some(db) => theme::data(format!("{db:.0} dB")).color(quality_color(Quality::of_snr(db))),
-        None => theme::data("—").color(theme::muted()),
+    // A value with its band: coloured as its band, with a ribbon.
+    let qualified = |v: Option<f32>, unit: &str, band: Option<Band>| {
+        let text = theme::data(value(v, unit));
+        let text = match (v, band) {
+            (Some(v), Some(b)) => text.color(window_color(b.quality(v))),
+            (None, _) => text.color(theme::muted()),
+            _ => text,
+        };
+        (text, band.map(|b| (b, v)))
     };
     let (signal_name, remote_name) = scale.names();
     let rate = link.and_then(LinkInfo::rate);
@@ -347,35 +363,45 @@ fn signal(ui: &mut egui::Ui, r: &Radio, link: Option<&LinkInfo>, graph_height: f
         Scale::Elrs => "The uplink link quality at the ExpressLRS receiver: the share of the packets that arrive.",
         _ => "The signal strength that this unit receives.",
     };
-    let left: [(&str, RichText, &str); 6] = [
-        (
+    let row = |name, (text, ribbon), help| (name, text, help, ribbon);
+    let plain = |name, text, help| (name, text, help, None);
+    let left: [(&str, RichText, &str, Ribbon); 6] = [
+        row(
             signal_name,
-            theme::data(value(st.map(|s| scale.signal(s.rssi)), scale.signal_unit())),
+            qualified(
+                st.map(|s| scale.signal(s.rssi)),
+                scale.signal_unit(),
+                Some(scale.signal_band()),
+            ),
             signal_help,
         ),
-        (
+        row(
             remote_name,
-            theme::data(value(st.map(|s| scale.remote(s.remrssi)), scale.remote_unit())),
+            qualified(
+                st.map(|s| scale.remote(s.remrssi)),
+                scale.remote_unit(),
+                Some(scale.remote_band()),
+            ),
             "The signal strength that the other unit receives.",
         ),
-        (
+        plain(
             "Noise",
             theme::data(value(st.and_then(|s| scale.noise(s.noise)), "dBm")),
             "The background noise at this unit.",
         ),
-        (
+        plain(
             "Remote noise",
             theme::data(value(st.and_then(|s| scale.noise(s.remnoise)), "dBm")),
             "The background noise at the other unit.",
         ),
-        (
+        row(
             "SNR",
-            snr(st.and_then(|s| scale.snr(s))),
+            qualified(st.and_then(|s| scale.snr(s)), "dB", scale.snr_band()),
             "Signal minus noise at this unit. Below 20 dB the link is weak, below 10 dB packets get lost.",
         ),
-        (
+        row(
             "Remote SNR",
-            snr(st.and_then(|s| scale.remote_snr(s))),
+            qualified(st.and_then(|s| scale.remote_snr(s)), "dB", scale.snr_band()),
             "Signal minus noise at the other unit.",
         ),
     ];
@@ -388,7 +414,7 @@ fn signal(ui: &mut egui::Ui, r: &Radio, link: Option<&LinkInfo>, graph_height: f
         (
             "Loss, last 10 s",
             match recent {
-                Some(pct) => theme::data(format!("{pct:.1} %")).color(quality_color(Quality::of_loss(pct))),
+                Some(pct) => theme::data(format!("{pct:.1} %")).color(window_color(Quality::of_loss(pct))),
                 None => theme::data("—").color(theme::muted()),
             },
             "Messages lost on the link, from gaps in the MAVLink sequence numbers.",
@@ -415,16 +441,24 @@ fn signal(ui: &mut egui::Ui, r: &Radio, link: Option<&LinkInfo>, graph_height: f
         ),
     ];
     egui::Grid::new("radio_signal")
-        .num_columns(4)
-        .spacing([theme::SPACE_6, theme::SPACE_1])
-        .min_col_width(110.0)
+        .num_columns(5)
+        .spacing([theme::SPACE_4, theme::SPACE_1])
+        .min_col_width(100.0)
         .show(ui, |ui| {
-            for (l, r) in left.into_iter().zip(right) {
-                for (caption, value, help) in [l, r] {
-                    ui.add(egui::Label::new(theme::caption(caption)).selectable(false))
-                        .on_hover_text(help);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.label(value));
+            let cell = |ui: &mut egui::Ui, caption: &str, value: RichText, help: &str| {
+                ui.add(egui::Label::new(theme::caption(caption)).selectable(false))
+                    .on_hover_text(help);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.label(value));
+            };
+            for ((caption, value, help, band), (r_caption, r_value, r_help)) in left.into_iter().zip(right) {
+                cell(ui, caption, value, help);
+                match band {
+                    Some((band, v)) => ribbon(ui, band, v),
+                    None => {
+                        ui.label("");
+                    }
                 }
+                cell(ui, r_caption, r_value, r_help);
                 ui.end_row();
             }
         });
@@ -493,20 +527,28 @@ fn signal(ui: &mut egui::Ui, r: &Radio, link: Option<&LinkInfo>, graph_height: f
     )));
 }
 
-struct Line<'a> {
+pub(super) struct Line<'a> {
     name: &'a str,
     color: Color32,
     points: Vec<(Instant, f32)>,
 }
 
 impl<'a> Line<'a> {
-    fn new(name: &'a str, color: Color32, points: Vec<(Instant, f32)>) -> Self {
+    pub(super) fn new(name: &'a str, color: Color32, points: Vec<(Instant, f32)>) -> Self {
         Line { name, color, points }
     }
 }
 
 /// A strip graph of the last `HISTORY` seconds with its own vertical scale and a legend on the left.
-fn graph(ui: &mut egui::Ui, now: Instant, height: f32, unit: &str, lines: &[Line], from_zero: bool, empty: &str) {
+pub(super) fn graph(
+    ui: &mut egui::Ui,
+    now: Instant,
+    height: f32,
+    unit: &str,
+    lines: &[Line],
+    from_zero: bool,
+    empty: &str,
+) {
     let size = egui::vec2(ui.available_width(), height);
     let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
     let painter = ui.painter_at(rect);
@@ -577,4 +619,32 @@ fn nice_range(lo: f32, hi: f32) -> (f32, f32) {
     let lo = (lo / step).floor() * step;
     let hi = ((hi / step).ceil() * step).max(lo + step);
     (lo, hi)
+}
+
+/// The bad, weak and good bands of a value as a thin bar, with a marker at the value. The tooltip gives the limits.
+/// A band and the value to mark on it, if a row has a ribbon.
+type Ribbon = Option<(Band, Option<f32>)>;
+
+pub(super) fn ribbon(ui: &mut egui::Ui, band: Band, value: Option<f32>) {
+    let size = egui::vec2(theme::RADIO_RIBBON.x, theme::CHIP_HEIGHT);
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let bar = egui::Rect::from_center_size(rect.center(), theme::RADIO_RIBBON);
+    let x = |v: f32| bar.left() + ((v - band.min) / (band.max - band.min)).clamp(0.0, 1.0) * bar.width();
+    // Without a value the bands are dim: there is nothing to qualify.
+    let alpha = if value.is_some() { 1.0 } else { 0.35 };
+    let painter = ui.painter();
+    for (from, to, color) in [
+        (band.min, band.weak, theme::warning()),
+        (band.weak, band.good, theme::caution()),
+        (band.good, band.max, theme::engaged()),
+    ] {
+        let segment = egui::Rect::from_x_y_ranges(x(from)..=x(to), bar.y_range());
+        painter.rect_filled(segment, 0.0, color.gamma_multiply(alpha));
+    }
+    if let Some(v) = value {
+        let marker = egui::Rect::from_center_size(egui::pos2(x(v), bar.center().y), egui::vec2(2.0, 12.0));
+        painter.rect_filled(marker.expand(1.0), 0.0, theme::surface().to_opaque());
+        painter.rect_filled(marker, 0.0, theme::text());
+    }
+    response.on_hover_text(band.text());
 }

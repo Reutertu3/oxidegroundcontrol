@@ -7,6 +7,8 @@ use mavlink::dialects::ardupilotmega::{self as apm, MavMessage};
 const TRAIL_MAX: usize = 2000;
 const MESSAGES_MAX: usize = 500;
 const LINK_TIMEOUT: Duration = Duration::from_secs(3);
+const RC_RECEIVER: u32 = apm::MavSysStatusSensor::MAV_SYS_STATUS_SENSOR_RC_RECEIVER.bits();
+const RC_SAMPLE: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Firmware {
@@ -83,6 +85,12 @@ pub struct Vehicle {
     pub gps_log: VecDeque<GpsSample>,
     /// Raw RC input in microseconds, one entry per received channel.
     pub rc: Vec<u16>,
+    /// RC_CHANNELS.rssi in percent and when it came. None when the autopilot has no RSSI source (255).
+    pub rc_rssi: Option<(f32, Instant)>,
+    /// The RC signal in percent, one sample each second, for the last `comms::HISTORY` seconds.
+    pub rc_log: VecDeque<(Instant, f32)>,
+    /// The CRSF packet rates, from the ArduPilot message after an RF mode change.
+    pub rc_rate: Option<RcRate>,
     pub trail: VecDeque<(f64, f64)>,
     pub messages: VecDeque<Message>,
     pub rates: RateTrace,
@@ -100,6 +108,27 @@ pub struct Vehicle {
     pub board: Option<(String, String)>,
     /// The output protocols of the ArduPilot banner, as "DS300:1-4 PWM:5-13".
     pub outputs: Option<String>,
+}
+
+/// The rates of a CRSF link (ExpressLRS, TBS Crossfire or Tracer), from the ArduPilot message
+/// "ELRS: Link rate 500Hz, Telemetry rate 48Hz".
+#[derive(Clone, Debug, PartialEq)]
+pub struct RcRate {
+    pub protocol: String,
+    pub link_hz: u16,
+    pub telemetry_hz: u16,
+}
+
+impl RcRate {
+    fn parse(text: &str) -> Option<RcRate> {
+        let (protocol, rest) = text.split_once(": Link rate ")?;
+        let (link, telemetry) = rest.split_once("Hz, Telemetry rate ")?;
+        Some(RcRate {
+            protocol: protocol.to_string(),
+            link_hz: link.parse().ok()?,
+            telemetry_hz: telemetry.strip_suffix("Hz")?.parse().ok()?,
+        })
+    }
 }
 
 /// The details of AUTOPILOT_VERSION.
@@ -481,6 +510,19 @@ impl Vehicle {
         }
     }
 
+    /// The RC receiver state from SYS_STATUS: Some(healthy) after the first RC input, false in RC failsafe.
+    pub fn rc_receiver(&self) -> Option<bool> {
+        let (present, _, healthy) = self.sensors?;
+        (present & RC_RECEIVER != 0).then_some(healthy & RC_RECEIVER != 0)
+    }
+
+    /// The RC signal in percent, while RC_CHANNELS comes.
+    pub fn rc_signal(&self, now: Instant) -> Option<f32> {
+        self.rc_rssi
+            .filter(|(_, at)| now.saturating_duration_since(*at) < LINK_TIMEOUT)
+            .map(|(pct, _)| pct)
+    }
+
     fn log_gps(&mut self, now: Instant) {
         if self
             .gps_log
@@ -620,6 +662,8 @@ impl Vehicle {
                 } else if gnss_text(&mut self.gnss, &text) {
                 } else if let Some(out) = text.strip_prefix("RCOut: ") {
                     self.outputs = Some(out.to_string());
+                } else if let Some(rate) = RcRate::parse(&text) {
+                    self.rc_rate = Some(rate);
                 }
             }
             self.log(t.severity, text);
@@ -787,6 +831,19 @@ impl Vehicle {
                     r.chan18_raw,
                 ];
                 self.rc = all[..(r.chancount as usize).min(all.len())].to_vec();
+                let now = Instant::now();
+                self.rc_rssi = (r.rssi != u8::MAX).then_some((f32::from(r.rssi) / 2.54, now));
+                if let Some((pct, _)) = self.rc_rssi
+                    && self
+                        .rc_log
+                        .back()
+                        .is_none_or(|(at, _)| now.duration_since(*at) >= RC_SAMPLE)
+                {
+                    if self.rc_log.len() == crate::comms::HISTORY {
+                        self.rc_log.pop_front();
+                    }
+                    self.rc_log.push_back((now, pct));
+                }
             }
             MavMessage::HOME_POSITION(h) => {
                 self.home = Some((h.latitude as f64 / 1e7, h.longitude as f64 / 1e7));
@@ -846,6 +903,64 @@ mod tests {
             }),
         );
         assert_eq!(v.version, Some((4, 7, 3)));
+    }
+
+    #[test]
+    fn rc_signal_and_receiver_state() {
+        let mut v = Vehicle::default();
+        let h = header(1, 1);
+        v.apply(
+            &h,
+            &heartbeat(
+                apm::MavAutopilot::MAV_AUTOPILOT_ARDUPILOTMEGA,
+                apm::MavType::MAV_TYPE_QUADROTOR,
+                0,
+            ),
+        );
+        let rc = |rssi| {
+            MavMessage::RC_CHANNELS(apm::RC_CHANNELS_DATA {
+                chancount: 16,
+                rssi,
+                ..Default::default()
+            })
+        };
+        v.apply(&h, &rc(u8::MAX));
+        assert_eq!(v.rc_signal(Instant::now()), None, "255: no RSSI source");
+        assert!(v.rc_log.is_empty());
+        v.apply(&h, &rc(254));
+        assert_eq!(v.rc_signal(Instant::now()), Some(100.0));
+        v.apply(&h, &rc(127));
+        assert_eq!(v.rc_log.len(), 1, "one sample each second");
+        assert_eq!(v.rc_signal(Instant::now()), Some(50.0));
+        assert_eq!(
+            v.rc_signal(Instant::now() + Duration::from_secs(4)),
+            None,
+            "RC_CHANNELS stopped"
+        );
+
+        assert_eq!(v.rc_receiver(), None);
+        let status = |healthy: u32| {
+            MavMessage::SYS_STATUS(apm::SYS_STATUS_DATA {
+                onboard_control_sensors_present: apm::MavSysStatusSensor::from_bits_truncate(RC_RECEIVER),
+                onboard_control_sensors_health: apm::MavSysStatusSensor::from_bits_truncate(healthy),
+                ..Default::default()
+            })
+        };
+        v.apply(&h, &status(0));
+        assert_eq!(v.rc_receiver(), Some(false), "RC failsafe");
+        v.apply(&h, &status(RC_RECEIVER));
+        assert_eq!(v.rc_receiver(), Some(true));
+
+        assert_eq!(
+            RcRate::parse("ELRS: Link rate 500Hz, Telemetry rate 48Hz"),
+            Some(RcRate {
+                protocol: "ELRS".into(),
+                link_hz: 500,
+                telemetry_hz: 48,
+            })
+        );
+        assert_eq!(RcRate::parse("CRSF: RSSI now displays normally"), None);
+        assert_eq!(RcRate::parse("ELRS: Link rate fastHz, Telemetry rate 48Hz"), None);
     }
 
     fn header(system_id: u32, component_id: u8) -> MavHeader {

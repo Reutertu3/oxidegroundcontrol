@@ -6,6 +6,8 @@ All important changes to OxideGroundControl are in this file. The format follows
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-07
+
 ### Added
 
 - **Setup, ESC:** Each ESC setting has a tooltip on its name, on its "(?)" mark and on its control. The tooltip
@@ -619,6 +621,7 @@ The first release. The functions are not yet tested on real hardware. Refer to [
 - Under Wine, the Windows exe starts only with `WGPU_BACKEND=vulkan`.
 - More limits are in [TODO.md](https://github.com/Reutertu3/oxidegroundcontrol/blob/master/TODO.md), section 2.2.
 
+[0.3.2]: https://github.com/Reutertu3/oxidegroundcontrol/releases/tag/v0.3.2
 [0.3.1]: https://github.com/Reutertu3/oxidegroundcontrol/releases/tag/v0.3.1
 [0.3.0]: https://github.com/Reutertu3/oxidegroundcontrol/releases/tag/v0.3.0
 [0.2.7]: https://github.com/Reutertu3/oxidegroundcontrol/releases/tag/v0.2.7

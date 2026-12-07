@@ -22,8 +22,14 @@ tests and a simulated bootloader.
 8. DroneBridge for ESP32 (Connections, Telemetry radios): the read of the ground unit on USB and of the air unit over
    ESP-NOW operated on 2026-12-07 with DroneBridge 2.2.0. The write of RADIO_RSSI_DBM to the two units operated
    (`manager::tests::dronebridge_write_on_hardware`): confirmed, read back, and the air unit changed the RADIO_STATUS
-   format at once. Still to do: power-cycle a unit after a write and read it again. DroneBridge 2.2.0 answers a parameter read by index without the name, thus Oxide asks for the
-   whole list again when values are missing.
+   format at once. DroneBridge 2.2.0 answers a parameter read by index without the name, thus Oxide asks for the
+   whole list again when values are missing. The signal values (RADIO_STATUS in dBm), the link loss and the graphs
+   operated with the same units on 2026-12-07. Still to do:
+   - Power-cycle a unit after a write and read it again.
+   - Move the air unit away until the link is weak. Make sure that SNR and loss change to caution, then warning.
+   - Do a test with a SiK radio: it must show from its RADIO_STATUS alone, in the SiK scale.
+9. Setup, ESC: connect the flight controller through a telemetry radio. Make sure that Connect stays disabled
+   (operated on 2026-12-07 with a DroneBridge ground unit on USB).
 
 ### 1.2 Flight control (PX4 SITL, ArduPilot SITL and a real vehicle)
 

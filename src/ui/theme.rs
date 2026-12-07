@@ -137,7 +137,7 @@ pub const MOTOR_DIAGRAM: f32 = 240.0;
 pub const MOTOR_SLIDER: f32 = 180.0;
 /// Setup, Parameters and Settings: the width of the centred panel. All tabs have it; wider content scrolls.
 pub const PANEL_WIDTH: f32 = 1040.0;
-/// The Links and RTK corrections window. All tabs have this width.
+/// The Connections window. All tabs have this width.
 pub const LINKS_WIDTH: f32 = 860.0;
 /// The Vehicle GPS window.
 pub const GPS_WIDTH: f32 = 640.0;
@@ -148,6 +148,9 @@ pub const BATTERY_GRAPH_HEIGHT: f32 = 220.0;
 pub const GPS_GRAPH_HEIGHT: f32 = 160.0;
 /// The GPS graph gets lower on a low screen, to this height.
 pub const GPS_GRAPH_MIN: f32 = 100.0;
+/// The Telemetry radio window, and the height of its three graphs together.
+pub const RADIO_WIDTH: f32 = 640.0;
+pub const RADIO_GRAPH_HEIGHT: f32 = 240.0;
 /// Setup, ESC: the card of one ESC and the slider of a setting.
 pub const ESC_CARD: f32 = 150.0;
 pub const SETTING_SLIDER: f32 = 180.0;

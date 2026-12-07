@@ -47,7 +47,7 @@
 | **OSD** | ArduPilot OSD layout editor as in Mission Planner: a preview of each screen on its character grid (analogue PAL or NTSC 30 × 16, digital SD 30 × 16 or HD 50 × 18 and 60 × 22), drag and drop, and the item list. |
 | **ESC** <sup>experimental</sup> | AM32, BLHeli_S and Bluejay ESC settings through the ArduPilot pass-through, by USB, laid out as their configurators. Oxide saves a backup before each write and reads each ESC back. AM32 and Bluejay startup tune presets with one voice for each ESC and a preview on the speakers. |
 | **Parameters** | Complete download with retry, groups by function or the full list, and search. Units, descriptions, value lists and bitmasks: for ArduPilot from the ArduPilot documentation, for PX4 from the vehicle or its web address. Changes wait until you write them. A loaded `.param` file shows its differences from the vehicle first. |
-| **Connections** | USB and SiK/RFD radios connect automatically and reconnect after a fault. Serial, UDP and TCP links. Many vehicles at a time: a vehicle that loses its link stays marked on the map. The settings of DroneBridge for ESP32 units (ground and air) through MAVLink. |
+| **Connections** | USB and SiK/RFD radios connect automatically and reconnect after a fault. Serial, UDP and TCP links. Many vehicles at a time: a vehicle that loses its link stays marked on the map. The settings of DroneBridge for ESP32 units (ground and air) through MAVLink. Link and radio statistics: packets, loss, signal, noise and SNR, with graphs and a top-bar readout. |
 | **RTK** | NTRIP client with a mountpoint list and GGA for VRS casters, and a u-blox base station with survey-in or a fixed position. Data rate and total data of the corrections. A note tells when the corrections cannot give an RTK fix, for example with a receiver without RTK. |
 | **Tools** | MAVLink inspector, ADS-B traffic, offline satellite maps. |
 | **Settings** | Bright and dark theme, units, video source, map imagery, autoconnect and flight defaults. Spoken announcements (speech-dispatcher or eSpeak NG on Linux, the Windows speech engine, `say` on macOS). |
@@ -65,7 +65,7 @@
   </tr>
   <tr>
     <td><img src="docs/screenshots/params.jpg" alt="Parameters in groups by function"><br><sub><b>Parameters</b>: groups by function, with descriptions</sub></td>
-    <td><img src="docs/screenshots/links.jpg" alt="Links and RTK corrections"><br><sub><b>Connections</b>: links, NTRIP and the RTK base station</sub></td>
+    <td><img src="docs/screenshots/links.jpg" alt="Connections"><br><sub><b>Connections</b>: links, NTRIP and the RTK base station</sub></td>
   </tr>
   <tr>
     <td><img src="docs/screenshots/inspector.jpg" alt="MAVLink inspector"><br><sub><b>MAVLink inspector</b>: all messages with their rates</sub></td>
@@ -107,7 +107,7 @@ The vehicles did not fly in these tests. Test a function with motors only with t
 | ESC (AM32) | Read of four ESCs; write of one setting with read-back; the ESCs use the new settings after a power cycle | ✅ |
 | ESC (BLHeli_S) | Read of four ESCs in the ESC tab; write of the beep strength to all four (page erase, read-back) | ✅ |
 | ESC startup tunes | Decode of the tunes on the ESCs | ✅ |
-| DroneBridge | Telemetry over ESP-NOW; read of the settings of the ground unit on USB and of the air unit over the radio | ✅ |
+| DroneBridge | Telemetry over ESP-NOW; read and write of the settings of the ground unit on USB and of the air unit over the radio; signal, SNR and loss from RADIO_STATUS | ✅ |
 | OSD | Read of an HD MSP DisplayPort layout (50 × 18) into the editor | ✅ |
 | NTRIP | Mountpoint list of a public caster; RTCM messages of a real network as test data | ✅ |
 | RTK fix with an RTK receiver | | ⏳ Not tested |

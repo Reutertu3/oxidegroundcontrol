@@ -216,6 +216,7 @@ pub struct App {
     /// The Vehicle GPS window.
     show_gps: bool,
     show_battery: bool,
+    show_radio: bool,
     /// Show the voltage of one cell, not of the pack.
     cell_voltage: bool,
     /// Cells of the battery; 0: from the autopilot, else estimated.
@@ -371,6 +372,7 @@ impl App {
             show_links: false,
             show_gps: false,
             show_battery: false,
+            show_radio: false,
             cell_voltage: settings.cell_voltage,
             battery_cells: settings.battery_cells,
             links_tab: Default::default(),
@@ -470,7 +472,7 @@ impl App {
                 w[0] = group(ui, &mut |ui| self.bar_views(ui));
                 if rows == BarRows::One {
                     w[1] = group(ui, &mut |ui| self.bar_status(ui, s, vc));
-                    w[2] = group(ui, &mut |ui| self.bar_readouts(ui, vc));
+                    w[2] = group(ui, &mut |ui| self.bar_readouts(ui, s, vc));
                 }
                 if rows != BarRows::Narrow {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -491,7 +493,7 @@ impl App {
                     };
                     w[1] = group(ui, &mut |ui| self.bar_status(ui, s, vc));
                     fit(ui, self.bar_widths[2]);
-                    w[2] = group(ui, &mut |ui| self.bar_readouts(ui, vc));
+                    w[2] = group(ui, &mut |ui| self.bar_readouts(ui, s, vc));
                     if rows == BarRows::Narrow {
                         fit(ui, self.bar_widths[3]);
                         w[3] = group(ui, &mut |ui| self.bar_controls(ui, s));
@@ -681,7 +683,8 @@ impl App {
         }
     }
 
-    fn bar_readouts(&mut self, ui: &mut egui::Ui, vc: &VehicleCtx) {
+    fn bar_readouts(&mut self, ui: &mut egui::Ui, s: &Shared, vc: &VehicleCtx) {
+        self.bar_radio(ui, s);
         let v = &vc.vehicle;
         if v.target.is_some() {
             ui.separator();
@@ -983,6 +986,9 @@ impl eframe::App for App {
         }
         if self.show_battery {
             self.battery_window(&ctx, &vc.vehicle);
+        }
+        if self.show_radio {
+            self.radio_window(&ctx, &s);
         }
         if self.show_inspector {
             self.inspector_window(&ctx, &s);

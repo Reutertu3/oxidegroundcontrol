@@ -5,7 +5,7 @@ token name in `src/ui/theme.rs`. When a value is missing, add it here and in `th
 
 The text follows ASD-STE100 (Simplified Technical English).
 
-Updated: 2026-12-06
+Updated: 2026-12-07
 
 ## Direction
 
@@ -176,7 +176,17 @@ No pill shapes. Inner radius is never larger than the outer radius.
   edge, and an "F1" or "F2" marker at their start.
 - Setup, Parameters and Settings: one centred panel, maximum `PANEL_WIDTH` (1040) wide. The map behind it is
   dimmed. The width does not change with the tab: content that is wider scrolls in the panel.
-- Links and RTK corrections: a window of `LINKS_WIDTH` (860) for all tabs.
+- Connections: a window of `LINKS_WIDTH` (860) for all tabs. Vehicle links is a table: link, state, packets,
+  loss, received and sent. The numbers are right-aligned and are values for each second; the loss is for the last
+  10 s, with the total in the tooltip. Telemetry radios: the unit dropdown, then the Signal section, then the
+  Settings section.
+- Telemetry radio: a window of `RADIO_WIDTH` (640), from a click on the Radio and Link loss readouts in the top bar.
+  The readouts show only when there is a telemetry radio. The readouts are in two pairs of columns, as in the GPS
+  window. Below them are three strip graphs of the last 5 minutes, `RADIO_GRAPH_HEIGHT` (240) high together, each
+  with its own scale on the right and its legend on the left: signal (`text`), remote signal (`command`) and noise
+  (`muted`); packets (`text`); loss (`caution`). A line has a gap where samples are missing. Signal quality: SNR
+  20 dB or more is `text`, 10 dB or more `caution`, below `warning`. Loss: 2 % or less is `text`, 10 % or less
+  `caution`, more `warning`. The Signal section of the Telemetry radios tab is the same.
 - Windows (Links, Vehicle GPS, Battery, MAVLink inspector, Offline maps) use the `Foreground` order: the Messages
   and Video panels of the Fly view must not cover them. A window with a fixed height starts below the top bar
   (`content_top` + `SPACE_6`) and gets lower on a low screen.
@@ -220,4 +230,4 @@ No pill shapes. Inner radius is never larger than the outer radius.
 | Press feedback is a colour change only | All egui widgets | egui does not support scale or spring on standard widgets | Platform limit |
 | Capitals on annunciators | Top bar state chip | Cockpit annunciator convention | Direction |
 | Panel fill at 92 % opacity | Floating panels | Map context stays visible at the edges. Text contrast is measured on the opaque value. | Direction |
-| Opaque fill | "Links and RTK corrections" window | The window opens above the Setup and Parameters panels. Their text must not show through. | Legibility |
+| Opaque fill | "Connections" window | The window opens above the Setup and Parameters panels. Their text must not show through. | Legibility |

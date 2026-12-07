@@ -7,7 +7,10 @@
 //! addresses, ESP-NOW key) are not in the parameter protocol. The names, ranges and values follow
 //! `main/db_parameters.c` of DroneBridge/ESP32.
 
-use std::time::Instant;
+use std::collections::VecDeque;
+use std::time::{Duration, Instant};
+
+use mavlink::dialects::ardupilotmega::RADIO_STATUS_DATA;
 
 use crate::params::ParamStore;
 
@@ -17,11 +20,96 @@ pub const COMPONENT: u8 = 68;
 pub const MODE_ESPNOW_AIR: f64 = 4.0;
 pub const MODE_ESPNOW_GND: f64 = 5.0;
 
+/// A RADIO_STATUS that is older than this is not current.
+pub const STATUS_TIMEOUT: Duration = Duration::from_secs(3);
+
 pub struct Radio {
     /// The link that the unit uses. Its messages reach Oxide only there.
     pub link: u32,
     pub params: ParamStore,
     pub last_seen: Instant,
+    /// A HEARTBEAT came: the settings were asked for.
+    pub heartbeat: bool,
+    /// The last RADIO_STATUS of the unit, with its time.
+    pub status: Option<(Instant, RADIO_STATUS_DATA)>,
+    /// At most one sample each second, the newest last.
+    pub history: VecDeque<Sample>,
+}
+
+/// One RADIO_STATUS. The signal values are raw: their scale is in `Radio::scale`.
+#[derive(Clone, Copy, Debug)]
+pub struct Sample {
+    pub at: Instant,
+    pub rssi: u8,
+    pub remrssi: u8,
+    pub noise: u8,
+    /// Receive errors per second since the last sample.
+    pub errors: f32,
+}
+
+/// The scale of the signal values in RADIO_STATUS.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Scale {
+    /// DroneBridge with RADIO_RSSI_DBM on: the byte is a signed dBm value.
+    Dbm,
+    /// DroneBridge with RADIO_RSSI_DBM off: 0 to 100 %.
+    Percent,
+    /// SiK radios: dBm = value / 1.9 - 127.
+    Sik,
+}
+
+impl Scale {
+    /// The value in dBm, or in % for `Percent`.
+    pub fn value(self, raw: u8) -> f32 {
+        match self {
+            Scale::Dbm => f32::from(raw as i8),
+            Scale::Percent => f32::from(raw),
+            Scale::Sik => f32::from(raw) / 1.9 - 127.0,
+        }
+    }
+
+    pub fn unit(self) -> &'static str {
+        if self == Scale::Percent { "%" } else { "dBm" }
+    }
+
+    /// Signal minus noise in dB. There is no noise value in the percent scale.
+    pub fn snr(self, signal: u8, noise: u8) -> Option<f32> {
+        (self != Scale::Percent && noise != 0).then(|| self.value(signal) - self.value(noise))
+    }
+}
+
+/// Signal quality from the signal to noise ratio (dB), or from the signal in percent.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Quality {
+    Good,
+    Weak,
+    Bad,
+}
+
+impl Quality {
+    pub fn of_snr(db: f32) -> Quality {
+        match db {
+            d if d >= 20.0 => Quality::Good,
+            d if d >= 10.0 => Quality::Weak,
+            _ => Quality::Bad,
+        }
+    }
+
+    pub fn of_percent(pct: f32) -> Quality {
+        match pct {
+            p if p >= 50.0 => Quality::Good,
+            p if p >= 25.0 => Quality::Weak,
+            _ => Quality::Bad,
+        }
+    }
+
+    pub fn of_loss(pct: f32) -> Quality {
+        match pct {
+            p if p <= 2.0 => Quality::Good,
+            p if p <= 10.0 => Quality::Weak,
+            _ => Quality::Bad,
+        }
+    }
 }
 
 impl Radio {
@@ -30,6 +118,59 @@ impl Radio {
             link,
             params: ParamStore::new(true, true),
             last_seen: now,
+            heartbeat: false,
+            status: None,
+            history: VecDeque::new(),
+        }
+    }
+
+    /// Keeps a RADIO_STATUS of the unit.
+    pub fn on_status(&mut self, st: &RADIO_STATUS_DATA, now: Instant) {
+        if let Some((then, last)) = &self.status
+            && now - *then >= Duration::from_millis(900)
+        {
+            let errors = f32::from(st.rxerrors.wrapping_sub(last.rxerrors)) / (now - *then).as_secs_f32();
+            if self.history.len() == crate::comms::HISTORY {
+                self.history.pop_front();
+            }
+            self.history.push_back(Sample {
+                at: now,
+                rssi: st.rssi,
+                remrssi: st.remrssi,
+                noise: st.noise,
+                errors,
+            });
+        } else if self.status.is_some() {
+            // Faster than one each second: the sample waits for the next status.
+            return;
+        }
+        self.status = Some((now, st.clone()));
+    }
+
+    /// The last RADIO_STATUS, while it is current.
+    pub fn current(&self, now: Instant) -> Option<&RADIO_STATUS_DATA> {
+        self.status
+            .as_ref()
+            .filter(|(at, _)| now - *at < STATUS_TIMEOUT)
+            .map(|(_, st)| st)
+    }
+
+    pub fn scale(&self) -> Scale {
+        // A SiK radio sends no HEARTBEAT. DroneBridge sends dBm until its settings tell otherwise.
+        match self.params.params.get("RADIO_RSSI_DBM") {
+            _ if !self.heartbeat => Scale::Sik,
+            Some(p) if p.value == 0.0 => Scale::Percent,
+            _ => Scale::Dbm,
+        }
+    }
+
+    /// The quality of the signal that this unit receives.
+    pub fn quality(&self, st: &RADIO_STATUS_DATA) -> Quality {
+        let scale = self.scale();
+        match scale.snr(st.rssi, st.noise) {
+            Some(db) => Quality::of_snr(db),
+            None if scale == Scale::Percent => Quality::of_percent(scale.value(st.rssi)),
+            None => Quality::Good,
         }
     }
 
@@ -305,6 +446,45 @@ mod tests {
     use mavlink::dialects::ardupilotmega::{self as apm, MavParamType};
 
     use super::*;
+
+    #[test]
+    fn signal_scales() {
+        // The air unit in dBm mode: 221 is -35 dBm, 159 is -97 dBm.
+        assert_eq!(Scale::Dbm.value(221), -35.0);
+        assert_eq!(Scale::Dbm.snr(221, 159), Some(62.0));
+        assert_eq!(Scale::Percent.value(100), 100.0);
+        assert_eq!(Scale::Percent.snr(100, 50), None);
+        assert!((Scale::Sik.value(190) - -27.0).abs() < 0.01);
+        assert_eq!(Scale::Sik.snr(190, 0), None, "no noise value");
+        assert_eq!(Quality::of_snr(62.0), Quality::Good);
+        assert_eq!(Quality::of_snr(15.0), Quality::Weak);
+        assert_eq!(Quality::of_loss(12.0), Quality::Bad);
+    }
+
+    #[test]
+    fn radio_status_gives_one_sample_each_second() {
+        let t0 = Instant::now();
+        let mut r = Radio::new(1, t0);
+        let st = |rxerrors| RADIO_STATUS_DATA {
+            rssi: 221,
+            noise: 159,
+            rxerrors,
+            ..Default::default()
+        };
+        r.on_status(&st(65530), t0);
+        assert!(r.history.is_empty());
+        r.on_status(&st(65531), t0 + Duration::from_millis(300));
+        assert!(r.history.is_empty(), "faster than one each second");
+        // The counter wraps at 65535.
+        r.on_status(&st(4), t0 + Duration::from_secs(2));
+        assert_eq!(r.history.len(), 1);
+        assert_eq!(r.history[0].errors, 5.0);
+        assert!(r.current(t0 + Duration::from_secs(4)).is_some());
+        assert!(r.current(t0 + Duration::from_secs(6)).is_none());
+        assert_eq!(r.scale(), Scale::Sik, "no HEARTBEAT: a SiK radio");
+        r.heartbeat = true;
+        assert_eq!(r.scale(), Scale::Dbm, "DroneBridge before its settings are read");
+    }
 
     /// A PARAM_VALUE as the ground unit sent it: the type bytes, and old bytes of the union above them.
     fn value(name: &str, bits: u32, ptype: MavParamType, index: u16) -> apm::PARAM_VALUE_DATA {

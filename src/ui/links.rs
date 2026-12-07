@@ -93,14 +93,18 @@ impl App {
         let text = format!("Connections ({vehicles})");
         let warn = !s.warnings.is_empty();
         let label = RichText::new(format!("{}{text}", if warn { "⚠ " } else { "" })).color(color);
-        if ui.button(label).on_hover_text("Links and RTK corrections").clicked() {
+        if ui
+            .button(label)
+            .on_hover_text("Links, telemetry radios and RTK corrections")
+            .clicked()
+        {
             self.show_links = !self.show_links;
         }
     }
 
     pub(super) fn links_window(&mut self, ctx: &egui::Context, s: &Shared, v: &crate::vehicle::Vehicle) {
         let mut open = self.show_links;
-        egui::Window::new("Links and RTK corrections")
+        egui::Window::new("Connections")
             .open(&mut open)
             // Above the Messages and Video panels of the Fly view.
             .order(egui::Order::Foreground)
@@ -169,67 +173,8 @@ impl App {
         if s.links.is_empty() {
             ui.label(theme::caption("No links. Add one below."));
         }
-        for l in &s.links {
-            let live = l.info.last_rx.is_some_and(|t| t.elapsed() < RECEIVING_WINDOW);
-            let (state, color) = match &l.info.state {
-                LinkState::Open if live => ("Receiving", theme::engaged()),
-                LinkState::Open => ("Open, no data", theme::caution()),
-                LinkState::Connecting => ("Connecting", theme::muted()),
-                LinkState::Failed(_) => ("Retrying", theme::warning()),
-            };
-            ui.horizontal(|ui| {
-                let name = l.kind.describe();
-                let shown = if name.chars().count() > 34 {
-                    format!(
-                        "…{}",
-                        name.chars()
-                            .rev()
-                            .take(33)
-                            .collect::<Vec<_>>()
-                            .into_iter()
-                            .rev()
-                            .collect::<String>()
-                    )
-                } else {
-                    name.clone()
-                };
-                let left = egui::Layout::left_to_right(egui::Align::Center);
-                ui.allocate_ui_with_layout(egui::vec2(NAME_WIDTH, theme::CONTROL_HEIGHT), left, |ui| {
-                    ui.set_min_width(NAME_WIDTH);
-                    ui.label(RichText::new(shown).monospace()).on_hover_text(name);
-                    if l.auto {
-                        ui.label(theme::caption("auto"));
-                    }
-                });
-                theme::chip(ui, state, color);
-                ui.label(
-                    theme::data(format!(
-                        "↓ {:>8}  ↑ {:>8}  loss {:>4.1} %",
-                        human_bytes(l.info.rx_bytes),
-                        human_bytes(l.info.tx_bytes),
-                        l.info.loss_pct()
-                    ))
-                    .size(theme::TYPE_CAPTION)
-                    .color(theme::muted()),
-                );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let (close, hint) = if l.auto {
-                        ("Ignore", "Leave this device alone until it is unplugged")
-                    } else {
-                        ("Disconnect", "Close and forget")
-                    };
-                    if ui.button(close).on_hover_text(hint).clicked() {
-                        self.manager.send(Command::RemoveLink(l.id));
-                    }
-                });
-            });
-            if let LinkState::Failed(why) = &l.info.state {
-                ui.label(
-                    RichText::new(format!("⚠ {why}"))
-                        .size(theme::TYPE_CAPTION)
-                        .color(theme::warning()),
-                );
-            }
+        if !s.links.is_empty() {
+            self.links_table(ui, s);
         }
         ui.separator();
 
@@ -294,6 +239,101 @@ impl App {
                 ui.label(theme::caption(why));
             }
         });
+    }
+}
+
+impl App {
+    /// One row for each link: its state, its traffic each second and the loss in the last seconds.
+    fn links_table(&mut self, ui: &mut egui::Ui, s: &Shared) {
+        let right = |ui: &mut egui::Ui, text: RichText| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.label(text))
+                .inner
+        };
+        let mut failures = Vec::new();
+        egui::Grid::new("links_table")
+            .num_columns(7)
+            .spacing([theme::SPACE_4, theme::SPACE_2])
+            .min_row_height(theme::CONTROL_HEIGHT)
+            .show(ui, |ui| {
+                ui.label(theme::caption("Link"));
+                ui.label(theme::caption("State"));
+                for (head, help) in [
+                    ("Packets", "MAVLink messages that come in each second."),
+                    (
+                        "Loss",
+                        "Messages lost in the last 10 s, from gaps in the MAVLink sequence numbers. Hover a value for \
+                         the loss since the link opened.",
+                    ),
+                    ("Received", "Bytes from the link each second."),
+                    ("Sent", "Bytes to the link each second."),
+                ] {
+                    right(ui, theme::caption(head)).on_hover_text(help);
+                }
+                ui.end_row();
+                for l in &s.links {
+                    let live = l.info.last_rx.is_some_and(|t| t.elapsed() < RECEIVING_WINDOW);
+                    let (state, color) = match &l.info.state {
+                        LinkState::Open if live => ("Receiving", theme::engaged()),
+                        LinkState::Open => ("Open, no data", theme::caution()),
+                        LinkState::Connecting => ("Connecting", theme::muted()),
+                        LinkState::Failed(why) => {
+                            failures.push(format!("{}: {why}", l.kind.describe()));
+                            ("Retrying", theme::warning())
+                        }
+                    };
+                    let name = l.kind.describe();
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(NAME_WIDTH, theme::CONTROL_HEIGHT),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            ui.set_min_width(NAME_WIDTH);
+                            ui.add(egui::Label::new(RichText::new(&name).monospace()).truncate())
+                                .on_hover_text(&name);
+                            if l.auto {
+                                ui.label(theme::caption("auto"));
+                            }
+                        },
+                    );
+                    theme::chip(ui, state, color);
+                    let rate = l.info.rate();
+                    right(
+                        ui,
+                        theme::data(rate.map_or("—".into(), |r| format!("{:.0} /s", r.msgs))),
+                    );
+                    let loss = l.info.recent_loss_pct(super::radio::LOSS_WINDOW);
+                    right(
+                        ui,
+                        match loss {
+                            Some(pct) if pct > 10.0 => theme::data(format!("{pct:.1} %")).color(theme::warning()),
+                            Some(pct) if pct > 2.0 => theme::data(format!("{pct:.1} %")).color(theme::caution()),
+                            Some(pct) => theme::data(format!("{pct:.1} %")),
+                            None => theme::data("—").color(theme::muted()),
+                        },
+                    )
+                    .on_hover_text(format!("Since the link opened: {:.1} %", l.info.loss_pct()));
+                    let bytes = |v: Option<f32>| v.map_or("—".into(), |v| format!("{}/s", human_bytes(v as u64)));
+                    right(ui, theme::data(bytes(rate.map(|r| r.rx_bytes))))
+                        .on_hover_text(format!("Total {}", human_bytes(l.info.rx_bytes)));
+                    right(ui, theme::data(bytes(rate.map(|r| r.tx_bytes))))
+                        .on_hover_text(format!("Total {}", human_bytes(l.info.tx_bytes)));
+                    let (close, hint) = if l.auto {
+                        ("Ignore", "Leave this device alone until it is unplugged")
+                    } else {
+                        ("Disconnect", "Close and forget")
+                    };
+                    if ui.button(close).on_hover_text(hint).clicked() {
+                        self.manager.send(Command::RemoveLink(l.id));
+                    }
+                    ui.end_row();
+                }
+            });
+        for why in failures {
+            ui.label(
+                RichText::new(format!("⚠ {why}"))
+                    .size(theme::TYPE_CAPTION)
+                    .color(theme::warning()),
+            );
+        }
     }
 }
 

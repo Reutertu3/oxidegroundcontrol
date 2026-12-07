@@ -1,6 +1,6 @@
 //! Byte transports (UDP, TCP, serial) that survive unplugging, timeouts and restarts.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -70,6 +70,9 @@ pub enum LinkState {
     Failed(String),
 }
 
+/// The link history keeps this many samples, one each second.
+pub const HISTORY: usize = 300;
+
 #[derive(Clone, Debug, Default)]
 pub struct LinkInfo {
     pub state: LinkState,
@@ -78,17 +81,77 @@ pub struct LinkInfo {
     pub rx_msgs: u64,
     pub lost_msgs: u64,
     pub last_rx: Option<Instant>,
+    /// One sample each second, the newest last.
+    pub history: VecDeque<LinkSample>,
+    /// The counters at the last sample.
+    counted: Option<(Instant, [u64; 4])>,
+}
+
+/// The traffic of a link in the second before `at`, per second.
+#[derive(Clone, Copy, Debug)]
+pub struct LinkSample {
+    pub at: Instant,
+    pub msgs: f32,
+    pub lost: f32,
+    pub rx_bytes: f32,
+    pub tx_bytes: f32,
 }
 
 impl LinkInfo {
-    /// Share of messages lost, from MAVLink sequence gaps.
+    /// Share of messages lost since the link opened, from MAVLink sequence gaps.
     pub fn loss_pct(&self) -> f32 {
-        let total = self.rx_msgs + self.lost_msgs;
-        if total == 0 {
-            0.0
-        } else {
-            self.lost_msgs as f32 * 100.0 / total as f32
+        loss(self.rx_msgs as f32, self.lost_msgs as f32)
+    }
+
+    /// Adds a sample when a second or more went by since the last one.
+    pub fn sample(&mut self, now: Instant) {
+        let counters = [self.rx_msgs, self.lost_msgs, self.rx_bytes, self.tx_bytes];
+        let Some((then, before)) = self.counted else {
+            self.counted = Some((now, counters));
+            return;
+        };
+        let secs = (now - then).as_secs_f32();
+        if secs < 1.0 {
+            return;
         }
+        let rate = |i: usize| counters[i].saturating_sub(before[i]) as f32 / secs;
+        if self.history.len() == HISTORY {
+            self.history.pop_front();
+        }
+        self.history.push_back(LinkSample {
+            at: now,
+            msgs: rate(0),
+            lost: rate(1),
+            rx_bytes: rate(2),
+            tx_bytes: rate(3),
+        });
+        self.counted = Some((now, counters));
+    }
+
+    /// The newest sample, while the link is sampled.
+    pub fn rate(&self) -> Option<&LinkSample> {
+        self.history.back()
+    }
+
+    /// Share of messages lost in the last `samples` seconds.
+    pub fn recent_loss_pct(&self, samples: usize) -> Option<f32> {
+        let recent = self.history.iter().rev().take(samples);
+        let (got, lost) = recent.fold((0.0, 0.0), |(g, l), s| (g + s.msgs, l + s.lost));
+        (got + lost > 0.0).then(|| loss(got, lost))
+    }
+}
+
+impl LinkSample {
+    pub fn loss_pct(&self) -> f32 {
+        loss(self.msgs, self.lost)
+    }
+}
+
+fn loss(got: f32, lost: f32) -> f32 {
+    if got + lost == 0.0 {
+        0.0
+    } else {
+        lost * 100.0 / (got + lost)
     }
 }
 
@@ -644,6 +707,29 @@ pub fn diagnostics() -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn link_samples_give_rates_and_recent_loss() {
+        let t0 = Instant::now();
+        let mut i = LinkInfo::default();
+        i.sample(t0);
+        assert!(i.rate().is_none());
+        (i.rx_msgs, i.lost_msgs, i.rx_bytes) = (90, 10, 2000);
+        i.sample(t0 + Duration::from_millis(500));
+        assert!(i.rate().is_none(), "no sample before a second");
+        i.sample(t0 + Duration::from_secs(2));
+        let r = i.rate().unwrap();
+        assert_eq!((r.msgs, r.lost, r.rx_bytes), (45.0, 5.0, 1000.0));
+        assert_eq!(r.loss_pct(), 10.0);
+        i.sample(t0 + Duration::from_secs(3));
+        // The last second had no traffic: no loss, and the loss of the two seconds is the loss of the first.
+        assert_eq!(i.recent_loss_pct(1), None);
+        assert_eq!(i.recent_loss_pct(10), Some(10.0));
+        for n in 4..400 {
+            i.sample(t0 + Duration::from_secs(n));
+        }
+        assert_eq!(i.history.len(), HISTORY);
+    }
 
     #[test]
     fn a_device_on_a_new_port_name_is_found_by_its_usb_identity() {

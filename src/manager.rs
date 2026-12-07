@@ -219,6 +219,17 @@ pub struct Shared {
     pub radios: BTreeMap<u8, crate::radio::Radio>,
 }
 
+impl Shared {
+    /// The link is the USB port of a flight controller, not a telemetry radio or a network link. Only there the
+    /// bootloader comes up on the same cable after a reboot, and only there the ESC pass-through is fast and safe.
+    pub fn on_usb(&self, link: u32) -> bool {
+        self.links.iter().find(|l| l.id == link).is_some_and(|l| match &l.kind {
+            LinkKind::Serial { port, .. } => self.ports.iter().any(|p| &p.name == port && p.flight_controller),
+            _ => false,
+        })
+    }
+}
+
 pub struct Inspected {
     pub count: u64,
     /// Messages per second over the last complete window.
@@ -463,12 +474,16 @@ impl Worker {
         if self.esc.is_some() {
             return self.esc_fail("The ESCs are connected already.");
         }
-        let link = self.shared.lock().unwrap().vehicles.get(&system).map(|v| v.link);
+        let (link, usb) = {
+            let s = self.shared.lock().unwrap();
+            let link = s.vehicles.get(&system).map(|v| v.link);
+            (link, link.is_some_and(|l| s.on_usb(l)))
+        };
         let Some(link) = self.links.iter().find(|l| Some(l.id) == link) else {
             return self.esc_fail("The vehicle has no link.");
         };
-        if !matches!(link.kind, LinkKind::Serial { .. }) {
-            return self.esc_fail("Connect the vehicle by USB.");
+        if !usb {
+            return self.esc_fail("Connect the flight controller by USB. A telemetry radio is too slow and not safe for ESC pass-through.");
         }
         let Some(port) = link.raw() else {
             return self.esc_fail("An ESC session already uses the link.");
@@ -805,7 +820,7 @@ impl Worker {
                 self.send(out);
             }
         }
-        self.sync_links();
+        self.sync_links(Instant::now());
     }
 
     fn manage_ports(&mut self, now: Instant) {
@@ -905,15 +920,19 @@ impl Worker {
         }
     }
 
-    fn sync_links(&self) {
+    fn sync_links(&self, now: Instant) {
         let views = self
             .links
             .iter()
-            .map(|l| LinkView {
-                id: l.id,
-                kind: l.kind.clone(),
-                auto: l.auto,
-                info: l.info.lock().unwrap().clone(),
+            .map(|l| {
+                let mut info = l.info.lock().unwrap();
+                info.sample(now);
+                LinkView {
+                    id: l.id,
+                    kind: l.kind.clone(),
+                    auto: l.auto,
+                    info: info.clone(),
+                }
             })
             .collect();
         self.shared.lock().unwrap().links = views;
@@ -922,7 +941,7 @@ impl Worker {
     fn tick(&mut self) {
         let now = Instant::now();
         self.manage_ports(now);
-        self.sync_links();
+        self.sync_links(now);
 
         let mut out = Vec::new();
         if self.last_heartbeat.is_none_or(|t| now - t >= HEARTBEAT_PERIOD) {
@@ -1008,17 +1027,26 @@ fn radio_target(system: u8) -> Target {
 fn on_radio(s: &mut Shared, link: u32, system: u8, msg: &MavMessage, now: Instant) -> Vec<MavMessage> {
     match msg {
         MavMessage::HEARTBEAT(hb) if hb.autopilot == apm::MavAutopilot::MAV_AUTOPILOT_INVALID => {
-            let new = !s.radios.contains_key(&system);
             let r = s
                 .radios
                 .entry(system)
                 .or_insert_with(|| crate::radio::Radio::new(link, now));
             r.last_seen = now;
             r.link = link;
-            if new {
+            if !std::mem::replace(&mut r.heartbeat, true) {
                 // A radio that does not know the parameter protocol only gets the retries of the list.
                 return r.params.request_all(radio_target(system), false, now);
             }
+        }
+        // SiK radios send only RADIO_STATUS, no HEARTBEAT.
+        MavMessage::RADIO_STATUS(st) => {
+            let r = s
+                .radios
+                .entry(system)
+                .or_insert_with(|| crate::radio::Radio::new(link, now));
+            r.last_seen = now;
+            r.link = link;
+            r.on_status(st, now);
         }
         // DroneBridge 2.2 answers a read by index with an empty name.
         MavMessage::PARAM_VALUE(p) if !p.param_id.to_str().unwrap_or_default().is_empty() => {
@@ -1564,5 +1592,102 @@ mod tests {
             assert!(Instant::now() < deadline, "the radio parameter did not arrive");
             std::thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    /// Changes RADIO_RSSI_DBM of each DroneBridge unit on OXIDE_RADIO_PORT and writes the old value back.
+    #[test]
+    #[ignore = "writes to DroneBridge units"]
+    fn dronebridge_write_on_hardware() {
+        let port = std::env::var("OXIDE_RADIO_PORT").expect("set OXIDE_RADIO_PORT, for example /dev/ttyACM0");
+        let manager = Manager::start(
+            egui::Context::default(),
+            LinkSettings {
+                autoconnect_usb: false,
+                udp_listen: false,
+                manual: vec![LinkKind::Serial { port, baud: 115200 }],
+            },
+        );
+        let t = Instant::now();
+        let wait = |what: &str, secs: u64, done: &dyn Fn(&Shared) -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(secs);
+            while !done(&manager.shared.lock().unwrap()) {
+                assert!(Instant::now() < deadline, "{what}: timeout");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        };
+        let loaded = |system: u8| {
+            move |s: &Shared| {
+                s.radios
+                    .get(&system)
+                    .is_some_and(|r| r.is_dronebridge() && !r.params.loading())
+            }
+        };
+        let value = |system: u8| manager.shared.lock().unwrap().radios[&system].params.params["RADIO_RSSI_DBM"].value;
+        let rssi = |system: u8| {
+            let s = manager.shared.lock().unwrap();
+            match s
+                .inspector
+                .get(&(system, crate::radio::COMPONENT, "RADIO_STATUS"))
+                .map(|i| &i.msg)
+            {
+                Some(MavMessage::RADIO_STATUS(r)) => Some((r.rssi, r.remrssi)),
+                _ => None,
+            }
+        };
+        const NAME: &str = "RADIO_RSSI_DBM";
+        wait("the ground and the air unit", 20, &|s: &Shared| {
+            s.radios
+                .values()
+                .filter(|r| r.is_dronebridge() && !r.params.loading())
+                .count()
+                >= 2
+        });
+        let mut units: Vec<(u8, f64)> = manager
+            .shared
+            .lock()
+            .unwrap()
+            .radios
+            .iter()
+            .map(|(id, r)| (*id, r.mode().unwrap_or(0.0)))
+            .collect();
+        units.sort_by_key(|(_, mode)| *mode != crate::radio::MODE_ESPNOW_GND);
+        for (system, mode) in units {
+            let role = crate::radio::role(Some(mode));
+            let old = value(system);
+            let new = 1.0 - old;
+            println!(
+                "[{:5.1}s] {role} (system {system}): {NAME} {old}, RADIO_STATUS {:?}",
+                t.elapsed().as_secs_f32(),
+                rssi(system)
+            );
+            for (to, step) in [(new, "write"), (old, "write back")] {
+                manager.send(Command::RadioSet(system, NAME.into(), to));
+                wait(step, 15, &|s: &Shared| {
+                    !matches!(
+                        s.radios[&system].params.write_state(NAME),
+                        None | Some(crate::params::WriteState::Pending)
+                    )
+                });
+                let state = manager.shared.lock().unwrap().radios[&system].params.write_state(NAME);
+                assert_eq!(state, Some(crate::params::WriteState::Written), "{step} of {role}");
+                std::thread::sleep(Duration::from_secs(3));
+                println!(
+                    "[{:5.1}s]   {step} {to}: confirmed, RADIO_STATUS {:?}",
+                    t.elapsed().as_secs_f32(),
+                    rssi(system)
+                );
+                manager.send(Command::RadioRead(system));
+                // The manager clears the list when it sends the request.
+                std::thread::sleep(Duration::from_millis(300));
+                wait("read again", 20, &loaded(system));
+                assert_eq!(value(system), to, "read-back of {role}");
+                println!(
+                    "[{:5.1}s]   read again: {NAME} {}",
+                    t.elapsed().as_secs_f32(),
+                    value(system)
+                );
+            }
+        }
+        manager.shutdown(Duration::from_secs(5));
     }
 }

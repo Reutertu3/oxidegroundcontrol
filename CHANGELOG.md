@@ -14,10 +14,21 @@ All important changes to OxideGroundControl are in this file. The format follows
 - **Connections, Telemetry radios:** Read and write the settings of DroneBridge for ESP32 units through MAVLink
   (component 68): mode, Wi-Fi channel, antenna, serial port, packet size and others, with a tooltip for each setting.
   A dropdown selects the unit: the ground unit and the air unit over the radio. A setting that can stop the link
-  needs a second push of Write. Tested: the read of a ground and an air unit with DroneBridge 2.2.0.
+  needs a second push of Write. Tested: the read and write of a ground and an air unit with DroneBridge 2.2.0.
+- **Telemetry radio:** Signal, remote signal, noise, SNR and receive errors from RADIO_STATUS (DroneBridge in dBm or
+  percent, SiK radios), and the packet rate, loss and data rate of the link. Graphs show the signal, the packets
+  and the loss of the last 5 minutes. The Radio and Link loss readouts in the top bar open the Telemetry radio
+  window. The same values are in Connections, Telemetry radios. A SiK radio shows from its RADIO_STATUS alone.
+
+### Changed
+
+- **Connections:** The window has the title "Connections", as its button. Vehicle links is a table with the packets,
+  the loss of the last 10 s and the data rate of each link each second. The totals are in the tooltips.
 
 ### Fixed
 
+- **Setup, ESC:** Connect is possible only when the vehicle link is the USB port of the flight controller. Before,
+  any serial link was accepted, also a telemetry radio such as a DroneBridge ground unit on USB.
 - **Parameters:** A PARAM_VALUE from another component of the vehicle system, for example a DroneBridge air unit,
   went into the parameter list of the autopilot. Oxide now uses only the parameters of the autopilot component.
 

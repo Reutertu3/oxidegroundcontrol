@@ -4,7 +4,6 @@
 use eframe::egui::{self, RichText};
 
 use super::{App, theme};
-use crate::comms::LinkKind;
 use crate::esc::{self, EscInfo, Field, Job, Kind};
 use crate::manager::{Command, Shared, VehicleCtx};
 use crate::vehicle::Firmware;
@@ -213,10 +212,7 @@ impl App {
             ui.label(theme::caption("PX4 has no ESC pass-through."));
             return None;
         }
-        let usb = sh
-            .links
-            .iter()
-            .any(|l| l.id == s.link && matches!(l.kind, LinkKind::Serial { .. }));
+        let usb = sh.on_usb(s.link);
         let param = |n: &str| s.params.params.get(n).map(|p| p.value);
         let enabled =
             param("SERVO_BLH_AUTO").is_some_and(|v| v != 0.0) || param("SERVO_BLH_MASK").is_some_and(|v| v != 0.0);
@@ -244,7 +240,10 @@ impl App {
             return None;
         }
         let problems = [
-            (!usb, "Connect the vehicle by USB."),
+            (
+                !usb,
+                "Connect the flight controller by USB. The ESC pass-through does not work through a telemetry radio.",
+            ),
             (
                 !enabled,
                 "Set the pass-through to the motors, write it and reboot the vehicle.",

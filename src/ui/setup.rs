@@ -1648,7 +1648,7 @@ impl App {
             let plug = ui
                 .add_enabled(ready, flash)
                 .on_hover_text("Unplug the board first, press Flash, then plug it in");
-            let usb = on_usb(sh, s.link);
+            let usb = sh.on_usb(s.link);
             let reboot = ui
                 .add_enabled(
                     ready && usb && s.vehicle.connected() && !s.vehicle.armed,
@@ -1884,14 +1884,6 @@ impl App {
     }
 }
 
-/// The link is a USB port of a flight controller. Only there the bootloader comes up on the same cable after the reboot.
-fn on_usb(sh: &Shared, link: u32) -> bool {
-    sh.links.iter().find(|l| l.id == link).is_some_and(|l| match &l.kind {
-        crate::comms::LinkKind::Serial { port, .. } => sh.ports.iter().any(|p| &p.name == port && p.flight_controller),
-        _ => false,
-    })
-}
-
 fn ardupilot_modes(s: &VehicleCtx) -> Vec<(f64, &'static str)> {
     s.vehicle.modes().iter().map(|(n, m)| (*m as f64, *n)).collect()
 }
@@ -1931,10 +1923,10 @@ mod tests {
             ports: vec![port("/dev/ttyACM0", true), port("/dev/ttyUSB0", false)],
             ..Default::default()
         };
-        assert!(on_usb(&sh, 1));
-        assert!(!on_usb(&sh, 2), "a telemetry radio");
-        assert!(!on_usb(&sh, 3), "UDP");
-        assert!(!on_usb(&sh, 4), "no link");
+        assert!(sh.on_usb(1));
+        assert!(!sh.on_usb(2), "a telemetry radio");
+        assert!(!sh.on_usb(3), "UDP");
+        assert!(!sh.on_usb(4), "no link");
     }
 
     #[test]

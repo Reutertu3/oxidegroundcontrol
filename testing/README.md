@@ -11,6 +11,7 @@ ASD-STE100 (Simplified Technical English).
 | [vehicle_report.py](vehicle_report.py) | Read-only report of a connected vehicle | No |
 | `cargo test hardware::read_escs -- --ignored` | Reads the ESCs through the flight controller | No |
 | `cargo test hardware::write_beep_volume -- --ignored` | Changes the beep volume of one ESC | Yes: one byte |
+| `OXIDE_RADIO_PORT=/dev/ttyACM0 cargo test dronebridge_write_on_hardware -- --ignored` | Changes RADIO_RSSI_DBM of each DroneBridge unit and writes the old value back | Yes, then back |
 
 ## Safety rules
 
@@ -134,7 +135,7 @@ Do the other hardware steps in [TODO.md](../TODO.md), section 1.6.1.
 
 ### NTRIP checks
 
-1. Connect to the caster in Links and RTK corrections, NTRIP tab.
+1. Connect to the caster in Connections, NTRIP tab.
 2. A virtual reference station (VRS) sends data only after a GGA position. Without a vehicle position, set the
    fallback position.
 3. Make sure that the station lines and the satellite chart show, and that the map shows the symbols R, P, G (and C

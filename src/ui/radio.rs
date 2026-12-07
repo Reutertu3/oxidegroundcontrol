@@ -1,29 +1,32 @@
 //! Connections, Telemetry radios: the settings of the DroneBridge units on all links.
 
 use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
 
-use eframe::egui::{self, RichText};
+use eframe::egui::{self, Align2, Color32, RichText};
 
 use super::{App, theme};
+use crate::comms::{HISTORY, LinkInfo};
 use crate::manager::{Command, Shared};
-use crate::radio::{self, Kind, Radio, Setting};
+use crate::radio::{self, Kind, Quality, Radio, Scale, Setting};
+
+/// The loss readouts use the last this many seconds.
+pub const LOSS_WINDOW: usize = 10;
+/// A graph line has a gap where two samples are further apart than this.
+const GAP: Duration = Duration::from_secs(3);
 
 /// Changed values that are not written yet, by system ID and parameter name.
 pub type RadioEdits = BTreeMap<(u8, &'static str), f64>;
 
 impl App {
     pub(super) fn radios_section(&mut self, ui: &mut egui::Ui, sh: &Shared) {
-        ui.label(theme::caption(
-            "Settings of DroneBridge for ESP32 units, through MAVLink. The Wi-Fi name, password, IP addresses and \
-             ESP-NOW key are only in the DroneBridge web interface.",
-        ));
         // The ground unit first: a change there does not cut the way to the air unit.
         let mut units: Vec<(u8, &Radio)> = sh.radios.iter().map(|(id, r)| (*id, r)).collect();
         units.sort_by_key(|(id, r)| (r.mode() != Some(radio::MODE_ESPNOW_GND), *id));
         let Some(first) = units.first().map(|(id, _)| *id) else {
-            ui.add_space(theme::SPACE_2);
             ui.label(theme::caption(
-                "No telemetry radio. A DroneBridge unit shows here when its serial protocol is MAVLink.",
+                "No telemetry radio. A DroneBridge unit shows here when its serial protocol is MAVLink, a SiK radio \
+                 when it sends RADIO_STATUS.",
             ));
             return;
         };
@@ -51,7 +54,82 @@ impl App {
                 });
         });
         ui.add_space(theme::SPACE_2);
-        self.radio_unit(ui, shown, &sh.radios[&shown]);
+        let r = &sh.radios[&shown];
+        theme::section(ui, "Signal");
+        signal(ui, r, link_of(sh, r), theme::RADIO_GRAPH_HEIGHT);
+        theme::section(ui, "Settings");
+        ui.label(theme::caption(
+            "Settings of DroneBridge for ESP32 units, through MAVLink. The Wi-Fi name, password, IP addresses and \
+             ESP-NOW key are only in the DroneBridge web interface.",
+        ));
+        self.radio_unit(ui, shown, r);
+    }
+
+    /// Readouts in the top bar for the telemetry radio, when there is one.
+    pub(super) fn bar_radio(&mut self, ui: &mut egui::Ui, sh: &Shared) {
+        let Some((_, r)) = primary(sh) else {
+            return;
+        };
+        let now = Instant::now();
+        let (signal, color) = match r.current(now) {
+            Some(st) => (
+                format!("{:.0} {}", r.scale().value(st.rssi), r.scale().unit()),
+                quality_color(r.quality(st)),
+            ),
+            None => ("—".to_string(), theme::muted()),
+        };
+        let loss = link_of(sh, r).and_then(|l| l.recent_loss_pct(LOSS_WINDOW));
+        ui.separator();
+        ui.spacing_mut().item_spacing.x = theme::SPACE_4;
+        let clicked = theme::clickable_readouts(ui, self.show_radio, "Show the telemetry radio", |ui| {
+            theme::readout(ui, "Radio", theme::data(signal).color(color));
+            theme::readout(
+                ui,
+                "Link loss",
+                match loss {
+                    Some(pct) => theme::data(format!("{pct:.1} %")).color(quality_color(Quality::of_loss(pct))),
+                    None => theme::data("—").color(theme::muted()),
+                },
+            );
+        });
+        if clicked {
+            self.show_radio = !self.show_radio;
+        }
+        ui.spacing_mut().item_spacing.x = theme::SPACE_2;
+    }
+
+    /// The signal of the telemetry radio in a window, from a click on its readouts in the top bar.
+    pub(super) fn radio_window(&mut self, ctx: &egui::Context, sh: &Shared) {
+        let mut open = self.show_radio;
+        egui::Window::new("Telemetry radio")
+            .open(&mut open)
+            // Above the Messages and Video panels of the Fly view.
+            .order(egui::Order::Foreground)
+            .anchor(Align2::CENTER_TOP, [0.0, theme::content_top(ctx) + theme::SPACE_6])
+            .resizable(false)
+            .collapsible(false)
+            .frame(theme::panel().fill(theme::surface().to_opaque()))
+            .show(ctx, |ui| {
+                ui.set_width(theme::RADIO_WIDTH);
+                let Some((id, r)) = primary(sh) else {
+                    ui.label(theme::caption("No telemetry radio."));
+                    return;
+                };
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(format!("{} (system {id})", radio::role(r.mode()))).strong());
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button("Settings").clicked() {
+                            self.radio_shown = Some(id);
+                            self.links_tab = super::links::LinksTab::Radios;
+                            self.show_links = true;
+                        }
+                    });
+                });
+                ui.add_space(theme::SPACE_2);
+                signal(ui, r, link_of(sh, r), theme::RADIO_GRAPH_HEIGHT);
+            });
+        self.show_radio = open;
+        ctx.request_repaint_after(Duration::from_secs(1));
     }
 
     fn radio_unit(&mut self, ui: &mut egui::Ui, system: u8, r: &Radio) {
@@ -208,4 +286,266 @@ fn control(ui: &mut egui::Ui, system: u8, s: &Setting, v: &mut f64) -> bool {
     };
     r.on_hover_text(s.help);
     *v != before && s.valid(*v)
+}
+
+/// The radio for the top bar: the unit that reports its signal, else the first unit.
+fn primary(sh: &Shared) -> Option<(u8, &Radio)> {
+    let now = Instant::now();
+    sh.radios
+        .iter()
+        .find(|(_, r)| r.current(now).is_some())
+        .or_else(|| sh.radios.iter().next())
+        .map(|(id, r)| (*id, r))
+}
+
+fn link_of<'a>(sh: &'a Shared, r: &Radio) -> Option<&'a LinkInfo> {
+    sh.links.iter().find(|l| l.id == r.link).map(|l| &l.info)
+}
+
+fn quality_color(q: Quality) -> Color32 {
+    match q {
+        Quality::Good => theme::text(),
+        Quality::Weak => theme::caution(),
+        Quality::Bad => theme::warning(),
+    }
+}
+
+/// The signal of a unit and the traffic of its link: readouts, then graphs over the last 5 minutes.
+fn signal(ui: &mut egui::Ui, r: &Radio, link: Option<&LinkInfo>, graph_height: f32) {
+    let now = Instant::now();
+    let scale = r.scale();
+    let st = r.current(now);
+    let level = |raw: Option<u8>| match raw {
+        Some(raw) => format!("{:.0} {}", scale.value(raw), scale.unit()),
+        None => "—".into(),
+    };
+    let snr = |signal: Option<u8>, noise: Option<u8>| match signal.zip(noise).and_then(|(s, n)| scale.snr(s, n)) {
+        Some(db) => theme::data(format!("{db:.0} dB")).color(quality_color(Quality::of_snr(db))),
+        None => theme::data("—").color(theme::muted()),
+    };
+    let rate = link.and_then(LinkInfo::rate);
+    let per_s = |v: Option<f32>, unit: &str| v.map_or("—".into(), |v| format!("{v:.0} {unit}"));
+    let bytes = |v: Option<f32>| v.map_or("—".into(), |v| format!("{}/s", super::links::human_bytes(v as u64)));
+    let recent = link.and_then(|l| l.recent_loss_pct(LOSS_WINDOW));
+
+    let left: [(&str, RichText, &str); 6] = [
+        (
+            "Signal",
+            theme::data(level(st.map(|s| s.rssi))),
+            "The signal strength that this unit receives.",
+        ),
+        (
+            "Remote signal",
+            theme::data(level(st.map(|s| s.remrssi))),
+            "The signal strength that the other unit receives.",
+        ),
+        (
+            "Noise",
+            theme::data(if scale == Scale::Percent {
+                "—".into()
+            } else {
+                level(st.map(|s| s.noise))
+            }),
+            "The background noise at this unit.",
+        ),
+        (
+            "Remote noise",
+            theme::data(if scale == Scale::Percent {
+                "—".into()
+            } else {
+                level(st.map(|s| s.remnoise))
+            }),
+            "The background noise at the other unit.",
+        ),
+        (
+            "SNR",
+            snr(st.map(|s| s.rssi), st.map(|s| s.noise)),
+            "Signal minus noise at this unit. Below 20 dB the link is weak, below 10 dB packets get lost.",
+        ),
+        (
+            "Remote SNR",
+            snr(st.map(|s| s.remrssi), st.map(|s| s.remnoise)),
+            "Signal minus noise at the other unit.",
+        ),
+    ];
+    let right: [(&str, RichText, &str); 6] = [
+        (
+            "Packets",
+            theme::data(per_s(rate.map(|r| r.msgs), "/s")),
+            "MAVLink messages that come in on the link each second.",
+        ),
+        (
+            "Loss, last 10 s",
+            match recent {
+                Some(pct) => theme::data(format!("{pct:.1} %")).color(quality_color(Quality::of_loss(pct))),
+                None => theme::data("—").color(theme::muted()),
+            },
+            "Messages lost on the link, from gaps in the MAVLink sequence numbers.",
+        ),
+        (
+            "Loss since connected",
+            theme::data(link.map_or("—".into(), |l| format!("{:.1} %", l.loss_pct()))),
+            "Messages lost since the link opened.",
+        ),
+        (
+            "Receive errors",
+            theme::data(per_s(r.history.back().filter(|_| st.is_some()).map(|s| s.errors), "/s")),
+            "Packets that the radio received with errors, from RADIO_STATUS.",
+        ),
+        (
+            "Received",
+            theme::data(bytes(rate.map(|r| r.rx_bytes))),
+            "Bytes from the link each second.",
+        ),
+        (
+            "Sent",
+            theme::data(bytes(rate.map(|r| r.tx_bytes))),
+            "Bytes to the link each second.",
+        ),
+    ];
+    egui::Grid::new("radio_signal")
+        .num_columns(4)
+        .spacing([theme::SPACE_6, theme::SPACE_1])
+        .min_col_width(110.0)
+        .show(ui, |ui| {
+            for (l, r) in left.into_iter().zip(right) {
+                for (caption, value, help) in [l, r] {
+                    ui.add(egui::Label::new(theme::caption(caption)).selectable(false))
+                        .on_hover_text(help);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.label(value));
+                }
+                ui.end_row();
+            }
+        });
+    if r.status.is_none() {
+        ui.add_space(theme::SPACE_1);
+        ui.label(theme::caption(
+            "This unit sends no RADIO_STATUS, so there are no signal values. A DroneBridge air unit sends them.",
+        ));
+    }
+
+    ui.add_space(theme::SPACE_4);
+    let history = |f: fn(&radio::Sample) -> u8| -> Vec<(Instant, f32)> {
+        r.history.iter().map(|s| (s.at, scale.value(f(s)))).collect()
+    };
+    let mut lines = vec![
+        Line::new("Signal", theme::text(), history(|s| s.rssi)),
+        Line::new("Remote signal", theme::command(), history(|s| s.remrssi)),
+    ];
+    if scale != Scale::Percent {
+        lines.push(Line::new("Noise", theme::muted(), history(|s| s.noise)));
+    }
+    let strip = graph_height / 3.0;
+    graph(ui, now, strip, scale.unit(), &lines, false, "No RADIO_STATUS yet.");
+    let traffic = |f: fn(&crate::comms::LinkSample) -> f32| -> Vec<(Instant, f32)> {
+        link.map_or(Vec::new(), |l| l.history.iter().map(|s| (s.at, f(s))).collect())
+    };
+    graph(
+        ui,
+        now,
+        strip,
+        "/s",
+        &[Line::new("Packets", theme::text(), traffic(|s| s.msgs))],
+        true,
+        "No link data yet.",
+    );
+    graph(
+        ui,
+        now,
+        strip,
+        "%",
+        &[Line::new("Loss", theme::caution(), traffic(|s| s.loss_pct()))],
+        true,
+        "No link data yet.",
+    );
+    ui.label(theme::caption(format!(
+        "Last {} min, one sample each second.",
+        HISTORY / 60
+    )));
+}
+
+struct Line<'a> {
+    name: &'a str,
+    color: Color32,
+    points: Vec<(Instant, f32)>,
+}
+
+impl<'a> Line<'a> {
+    fn new(name: &'a str, color: Color32, points: Vec<(Instant, f32)>) -> Self {
+        Line { name, color, points }
+    }
+}
+
+/// A strip graph of the last `HISTORY` seconds with its own vertical scale and a legend on the left.
+fn graph(ui: &mut egui::Ui, now: Instant, height: f32, unit: &str, lines: &[Line], from_zero: bool, empty: &str) {
+    let size = egui::vec2(ui.available_width(), height);
+    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, theme::RADIUS_CONTROL, ui.visuals().extreme_bg_color);
+    let font = egui::FontId::proportional(theme::TYPE_CAPTION);
+    let values = || lines.iter().flat_map(|l| l.points.iter().map(|(_, v)| *v));
+    let (Some(lo), Some(hi)) = (values().reduce(f32::min), values().reduce(f32::max)) else {
+        painter.text(rect.center(), Align2::CENTER_CENTER, empty, font, theme::muted());
+        return;
+    };
+    let (lo, hi) = nice_range(if from_zero { 0.0 } else { lo }, hi);
+    let legend = 130.0;
+    let plot = egui::Rect::from_min_max(
+        rect.min + egui::vec2(legend, theme::SPACE_2),
+        rect.max - egui::vec2(theme::SPACE_6 * 2.0, theme::SPACE_2),
+    );
+    let span = HISTORY as f32;
+    let x = |at: Instant| plot.right() - now.saturating_duration_since(at).as_secs_f32() / span * plot.width();
+    let y = |v: f32| plot.bottom() - ((v - lo) / (hi - lo)).clamp(0.0, 1.0) * plot.height();
+    for (v, align) in [(hi, Align2::RIGHT_TOP), (lo, Align2::RIGHT_BOTTOM)] {
+        painter.hline(plot.x_range(), y(v), egui::Stroke::new(1.0, theme::hairline()));
+        painter.text(
+            egui::pos2(rect.right() - theme::SPACE_1, y(v)),
+            align,
+            format!("{v:.0}"),
+            font.clone(),
+            theme::muted(),
+        );
+    }
+    painter.text(
+        egui::pos2(rect.right() - theme::SPACE_1, plot.center().y),
+        Align2::RIGHT_CENTER,
+        unit,
+        font.clone(),
+        theme::muted(),
+    );
+    for (i, l) in lines.iter().enumerate() {
+        painter.text(
+            egui::pos2(
+                rect.left() + theme::SPACE_2,
+                rect.top() + theme::SPACE_1 + i as f32 * theme::TYPE_CAPTION * 1.3,
+            ),
+            Align2::LEFT_TOP,
+            format!("━ {}", l.name),
+            font.clone(),
+            l.color,
+        );
+        let mut run: Vec<egui::Pos2> = Vec::new();
+        let mut last: Option<Instant> = None;
+        for (at, v) in &l.points {
+            if last.is_some_and(|t| *at - t > GAP) {
+                painter.add(egui::Shape::line(
+                    std::mem::take(&mut run),
+                    egui::Stroke::new(1.5, l.color),
+                ));
+            }
+            run.push(egui::pos2(x(*at), y(*v)));
+            last = Some(*at);
+        }
+        painter.add(egui::Shape::line(run, egui::Stroke::new(1.5, l.color)));
+    }
+    ui.add_space(theme::SPACE_1);
+}
+
+/// A range with round ends that holds `lo..=hi`, at least 10 wide.
+fn nice_range(lo: f32, hi: f32) -> (f32, f32) {
+    let step = if hi - lo > 100.0 { 50.0 } else { 10.0 };
+    let lo = (lo / step).floor() * step;
+    let hi = ((hi / step).ceil() * step).max(lo + step);
+    (lo, hi)
 }

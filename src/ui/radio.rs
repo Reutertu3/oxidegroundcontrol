@@ -52,16 +52,21 @@ impl App {
                         }
                     }
                 });
+            ui.add_space(theme::SPACE_4);
+            ui.selectable_value(&mut self.radio_settings, false, "Signal");
+            ui.selectable_value(&mut self.radio_settings, true, "Settings");
         });
         ui.add_space(theme::SPACE_2);
         let r = &sh.radios[&shown];
-        theme::section(ui, "Signal");
-        signal(ui, r, link_of(sh, r), theme::RADIO_GRAPH_HEIGHT);
-        theme::section(ui, "Settings");
+        if !self.radio_settings {
+            signal(ui, r, link_of(sh, r), theme::RADIO_GRAPH_HEIGHT);
+            return;
+        }
         ui.label(theme::caption(
             "Settings of DroneBridge for ESP32 units, through MAVLink. The Wi-Fi name, password, IP addresses and \
              ESP-NOW key are only in the DroneBridge web interface.",
         ));
+        ui.add_space(theme::SPACE_2);
         self.radio_unit(ui, shown, r);
     }
 
@@ -120,6 +125,7 @@ impl App {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.button("Settings").clicked() {
                             self.radio_shown = Some(id);
+                            self.radio_settings = true;
                             self.links_tab = super::links::LinksTab::Radios;
                             self.show_links = true;
                         }
@@ -428,6 +434,7 @@ fn signal(ui: &mut egui::Ui, r: &Radio, link: Option<&LinkInfo>, graph_height: f
     let history = |f: fn(&radio::Sample) -> u8| -> Vec<(Instant, f32)> {
         r.history.iter().map(|s| (s.at, scale.value(f(s)))).collect()
     };
+    let strip = graph_height / 3.0;
     let mut lines = vec![
         Line::new("Signal", theme::text(), history(|s| s.rssi)),
         Line::new("Remote signal", theme::command(), history(|s| s.remrssi)),
@@ -435,8 +442,9 @@ fn signal(ui: &mut egui::Ui, r: &Radio, link: Option<&LinkInfo>, graph_height: f
     if scale != Scale::Percent {
         lines.push(Line::new("Noise", theme::muted(), history(|s| s.noise)));
     }
-    let strip = graph_height / 3.0;
-    graph(ui, now, strip, scale.unit(), &lines, false, "No RADIO_STATUS yet.");
+    if r.status.is_some() {
+        graph(ui, now, strip, scale.unit(), &lines, false, "");
+    }
     let traffic = |f: fn(&crate::comms::LinkSample) -> f32| -> Vec<(Instant, f32)> {
         link.map_or(Vec::new(), |l| l.history.iter().map(|s| (s.at, f(s))).collect())
     };

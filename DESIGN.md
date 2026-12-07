@@ -178,15 +178,16 @@ No pill shapes. Inner radius is never larger than the outer radius.
   dimmed. The width does not change with the tab: content that is wider scrolls in the panel.
 - Connections: a window of `LINKS_WIDTH` (860) for all tabs. Vehicle links is a table: link, state, packets,
   loss, received and sent. The numbers are right-aligned and are values for each second; the loss is for the last
-  10 s, with the total in the tooltip. Telemetry radios: the unit dropdown, then the Signal section, then the
-  Settings section.
+  10 s, with the total in the tooltip. Telemetry radios: the unit dropdown and the Signal and Settings buttons in
+  one row, then the signal or the settings of the unit. The Settings button of the Telemetry radio window opens the
+  settings of its unit.
 - Telemetry radio: a window of `RADIO_WIDTH` (640), from a click on the Radio and Link loss readouts in the top bar.
   The readouts show only when there is a telemetry radio. The readouts are in two pairs of columns, as in the GPS
   window. Below them are three strip graphs of the last 5 minutes, `RADIO_GRAPH_HEIGHT` (240) high together, each
   with its own scale on the right and its legend on the left: signal (`text`), remote signal (`command`) and noise
-  (`muted`); packets (`text`); loss (`caution`). A line has a gap where samples are missing. Signal quality: SNR
+  (`muted`), only for a unit that sends RADIO_STATUS; packets (`text`); loss (`caution`). A line has a gap where samples are missing. Signal quality: SNR
   20 dB or more is `text`, 10 dB or more `caution`, below `warning`. Loss: 2 % or less is `text`, 10 % or less
-  `caution`, more `warning`. The Signal section of the Telemetry radios tab is the same.
+  `caution`, more `warning`. The signal view of the Telemetry radios tab is the same.
 - Windows (Links, Vehicle GPS, Battery, MAVLink inspector, Offline maps) use the `Foreground` order: the Messages
   and Video panels of the Fly view must not cover them. A window with a fixed height starts below the top bar
   (`content_top` + `SPACE_6`) and gets lower on a low screen.

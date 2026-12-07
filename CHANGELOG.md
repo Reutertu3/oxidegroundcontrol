@@ -6,6 +6,11 @@ All important changes to OxideGroundControl are in this file. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **Connections, Telemetry radios:** Signal and Settings buttons beside the unit dropdown show the signal or the
+  settings of the unit, so that each fits in the window. A unit without RADIO_STATUS shows no empty signal graph.
+
 ## [0.3.2] - 2026-12-07
 
 ### Added

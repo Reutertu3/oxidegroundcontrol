@@ -262,6 +262,8 @@ pub struct App {
     /// Connections, Telemetry radios: the shown unit, values that are not written yet, and the unit whose risky
     /// write waits for a second push.
     radio_shown: Option<u8>,
+    /// Connections, Telemetry radios: the settings of the unit, else its signal.
+    radio_settings: bool,
     radio_edits: radio::RadioEdits,
     radio_confirm: Option<u8>,
     /// The tune preview that plays, and why the last preview, load or save failed (empty: cancelled).
@@ -405,6 +407,7 @@ impl App {
             esc_tunes: false,
             esc_same_tune: false,
             radio_shown: None,
+            radio_settings: false,
             radio_edits: Default::default(),
             radio_confirm: None,
             tune_preview: None,

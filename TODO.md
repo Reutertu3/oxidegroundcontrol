@@ -126,7 +126,17 @@ WARNING: Remove all propellers before the motor test.
 12. Setup, Outputs, with the propellers removed: on PX4 and on ArduPilot, change the function of one output,
     reboot, and make sure that the Motors tab then drives that output.
 
-### 1.6.1 ESC (experimental, AM32)
+### 1.6.1 ESC (experimental, AM32 and BLHeli_S)
+
+BLHeli_S: on 2026-12-07 the read operated on the JHEMCU H743HD with four C_H_15 ESCs (EFM8BB21, BLHeli_S 16.7,
+settings layout 33), also in the ESC tab. The beep strength of all four ESCs changed from 40 to 1 with a test
+script that does the same steps as `Session::write_esc` (page erase, write, read-back). Still to do for BLHeli_S:
+write from the user interface, power-cycle and listen; the throttle range (PPM minimum, centre and maximum) is not
+in the editor; Bluejay (settings layout 200 and later) is read-only. If Oxide closes while the ESCs are connected,
+Oxide ends the ESC session before it closes the link (tested: MAVLink comes back after 4.4 s). If Oxide is killed,
+ArduPilot stays in the pass-through: a power cycle or a new session (`hardware::read_escs`) gives MAVLink back.
+
+AM32:
 
 The read operates on a MicoAir743 v2 with a Sequre Blueson A2 (AT32F421, SEQURE_4IN1_F421, AM32 2.20, settings
 version 3): four ESCs in about 2 s, and the telemetry comes back. Two ArduPilot behaviours that `src/esc.rs`

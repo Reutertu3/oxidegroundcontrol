@@ -45,7 +45,7 @@
 | **Setup** | Sensor and radio calibration, flight modes, frame, power and safety. The ArduPilot compass calibration saves the offsets only after you accept the result. Motor test, output assignment and tuning with live rate graphs. Gamepad and logs. |
 | **Firmware** | The installed firmware and the Stable and Beta versions on the release server for the board of the vehicle. Download and flash PX4 and ArduPilot over USB. |
 | **OSD** | ArduPilot OSD layout editor as in Mission Planner: a preview of each screen on its character grid (analogue PAL or NTSC 30 × 16, digital SD 30 × 16 or HD 50 × 18 and 60 × 22), drag and drop, and the item list. |
-| **ESC** <sup>experimental</sup> | AM32 ESC settings through the ArduPilot pass-through, by USB, laid out as the AM32 configurator. Oxide saves a backup before each write and reads each ESC back. Startup tune presets with one voice for each ESC and a preview on the speakers. |
+| **ESC** <sup>experimental</sup> | AM32 and BLHeli_S ESC settings through the ArduPilot pass-through, by USB, laid out as their configurators. Oxide saves a backup before each write and reads each ESC back. AM32 startup tune presets with one voice for each ESC and a preview on the speakers. |
 | **Parameters** | Complete download with retry, groups by function or the full list, and search. Units, descriptions, value lists and bitmasks: for ArduPilot from the ArduPilot documentation, for PX4 from the vehicle or its web address. Changes wait until you write them. A loaded `.param` file shows its differences from the vehicle first. |
 | **Connections** | USB and SiK/RFD radios connect automatically and reconnect after a fault. Serial, UDP and TCP links. Many vehicles at a time: a vehicle that loses its link stays marked on the map. |
 | **RTK** | NTRIP client with a mountpoint list and GGA for VRS casters, and a u-blox base station with survey-in or a fixed position. Data rate and total data of the corrections. A note tells when the corrections cannot give an RTK fix, for example with a receiver without RTK. |
@@ -79,9 +79,10 @@
 
 | Part | Model | Firmware |
 | --- | --- | --- |
-| Flight controller | JHEMCU H743HD (STM32H743), on USB | ArduCopter 4.6.2 |
+| Flight controller | JHEMCU H743HD (STM32H743), on USB | ArduCopter 4.6.2, then 4.7.3 |
 | Flight controller | MicoAir743 v2 (STM32H743), on USB | ArduPilot 4.7 |
 | ESC | Sequre Blueson A2 4-in-1 (AT32F421), on the MicoAir743 | AM32 2.20 |
+| ESC | Four C_H_15 ESCs (EFM8BB21), on the JHEMCU H743HD | BLHeli_S 16.7 |
 | GNSS | u-blox receiver without RTK | |
 | Video | Digital system with an HD MSP DisplayPort OSD (OpenIPC) | |
 | Corrections | Public CORS caster (SAPOS NRW) | |
@@ -103,6 +104,7 @@ The vehicles did not fly in these tests. Test a function with motors only with t
 | Firmware | Board name, installed version, versions on the release server | ✅ |
 | Firmware flash | "Reboot vehicle and flash" of ArduCopter Stable on the JHEMCU H743HD: 4.6.2 to 4.7.3 in 25 s, checksum correct, parameters kept | ✅ |
 | ESC (AM32) | Read of four ESCs; write of one setting with read-back; the ESCs use the new settings after a power cycle | ✅ |
+| ESC (BLHeli_S) | Read of four ESCs in the ESC tab; write of the beep strength to all four (page erase, read-back) | ✅ |
 | ESC startup tunes | Decode of the tunes on the ESCs | ✅ |
 | OSD | Read of an HD MSP DisplayPort layout (50 × 18) into the editor | ✅ |
 | NTRIP | Mountpoint list of a public caster; RTCM messages of a real network as test data | ✅ |

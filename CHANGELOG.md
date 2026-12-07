@@ -4,7 +4,23 @@ All important changes to OxideGroundControl are in this file. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version numbers follow
 [Semantic Versioning](https://semver.org/). The text follows ASD-STE100 (Simplified Technical English).
 
-## [Unreleased]
+## [0.3.0] - 2026-12-07
+
+### Added
+
+- **Setup, ESC:** BLHeli_S ESCs (SiLabs EFM8, settings layout 33): read, edit and write the settings of the
+  BLHeli_S configurators, with the direction of each ESC. A write erases only the settings page, and only when the
+  rest of the page is empty. Tested on four C_H_15 ESCs with BLHeli_S 16.7. Bluejay ESCs show
+  with their name and are read-only.
+
+### Fixed
+
+- **Setup, ESC:** When Oxide closed while the ESCs were connected, the flight controller stayed in the
+  pass-through and sent no MAVLink until a power cycle. Oxide now ends the ESC session before it closes the link,
+  also when you disconnect the link or start a firmware flash.
+- **Setup, ESC:** An edit of more than one ESC with AM32 and BLHeli_S at the same time could write a value to a
+  different setting, because the two firmwares use the same offsets for different settings. Oxide now shows only
+  the settings that have the same offset and name on all selected ESCs.
 
 ## [0.2.7] - 2026-12-07
 
@@ -562,6 +578,7 @@ The first release. The functions are not yet tested on real hardware. Refer to [
 - Under Wine, the Windows exe starts only with `WGPU_BACKEND=vulkan`.
 - More limits are in [TODO.md](https://github.com/Reutertu3/oxidegroundcontrol/blob/master/TODO.md), section 2.2.
 
+[0.3.0]: https://github.com/Reutertu3/oxidegroundcontrol/releases/tag/v0.3.0
 [0.2.7]: https://github.com/Reutertu3/oxidegroundcontrol/releases/tag/v0.2.7
 [0.2.6]: https://github.com/Reutertu3/oxidegroundcontrol/releases/tag/v0.2.6
 [0.2.5]: https://github.com/Reutertu3/oxidegroundcontrol/releases/tag/v0.2.5

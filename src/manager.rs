@@ -315,6 +315,8 @@ struct Worker {
     rtcm_sequence: u8,
     /// The steps for the ESC session thread, while it runs.
     esc: Option<Sender<EscStep>>,
+    /// The link of the ESC session and its thread.
+    esc_thread: Option<(u32, std::thread::JoinHandle<()>)>,
 }
 
 enum EscStep {
@@ -368,6 +370,7 @@ impl Worker {
                     }
                 }
                 Ok(Event::Ui(Command::Shutdown(done))) => {
+                    self.end_esc(|_| true);
                     for link in self.links.drain(..) {
                         link.close();
                     }
@@ -403,6 +406,19 @@ impl Worker {
             last_buttons: 0,
             rtcm_sequence: 0,
             esc: None,
+            esc_thread: None,
+        }
+    }
+
+    /// Ends the ESC session if `on` is true for its link, and waits for its thread. The session must send the
+    /// exit of the pass-through while the link is open, else the flight controller stays in the pass-through and
+    /// sends no MAVLink until a power cycle.
+    fn end_esc(&mut self, on: impl Fn(u32) -> bool) {
+        if self.esc_thread.as_ref().is_some_and(|(link, _)| on(*link)) {
+            self.esc = None;
+            if let Some((_, t)) = self.esc_thread.take() {
+                let _ = t.join();
+            }
         }
     }
 
@@ -449,6 +465,7 @@ impl Worker {
         let Some(port) = link.raw() else {
             return self.esc_fail("An ESC session already uses the link.");
         };
+        let link = link.id;
         let (tx, rx) = mpsc::channel();
         self.esc = Some(tx);
         let (shared, ctx) = (self.shared.clone(), self.ctx.clone());
@@ -460,60 +477,63 @@ impl Worker {
             s.esc.running = Some("Starting".into());
             s.esc.outcome = None;
         });
-        std::thread::spawn(move || {
-            let progress = |step: String| update.clone()(&mut |s| s.esc.running = Some(step.clone()));
-            let mut lost = None;
-            match esc::Session::open(port, &progress) {
-                Err(e) => lost = Some(e),
-                Ok(mut session) => {
-                    update.clone()(&mut |s| s.esc.connected = Some(system));
-                    let mut step = Some(EscStep::Read);
-                    loop {
-                        match step.take() {
-                            Some(EscStep::Read) => {
-                                let mut escs = Some(session.read_all(progress));
-                                update.clone()(&mut |s| {
-                                    s.esc.escs = escs.take().unwrap_or_default();
-                                    s.esc.running = None;
-                                    s.esc.outcome = None;
-                                });
+        self.esc_thread = Some((
+            link,
+            std::thread::spawn(move || {
+                let progress = |step: String| update.clone()(&mut |s| s.esc.running = Some(step.clone()));
+                let mut lost = None;
+                match esc::Session::open(port, &progress) {
+                    Err(e) => lost = Some(e),
+                    Ok(mut session) => {
+                        update.clone()(&mut |s| s.esc.connected = Some(system));
+                        let mut step = Some(EscStep::Read);
+                        loop {
+                            match step.take() {
+                                Some(EscStep::Read) => {
+                                    let mut escs = Some(session.read_all(progress));
+                                    update.clone()(&mut |s| {
+                                        s.esc.escs = escs.take().unwrap_or_default();
+                                        s.esc.running = None;
+                                        s.esc.outcome = None;
+                                    });
+                                }
+                                Some(EscStep::Write(jobs, dir)) => {
+                                    let mut result = Some(session.write_all(&jobs, progress));
+                                    update.clone()(&mut |s| {
+                                        s.esc.running = None;
+                                        s.esc.outcome = result
+                                            .take()
+                                            .map(|r| write_outcome(&mut s.esc.escs, Ok(r), jobs.len(), &dir));
+                                    });
+                                }
+                                None => {}
                             }
-                            Some(EscStep::Write(jobs, dir)) => {
-                                let mut result = Some(session.write_all(&jobs, progress));
-                                update.clone()(&mut |s| {
-                                    s.esc.running = None;
-                                    s.esc.outcome = result
-                                        .take()
-                                        .map(|r| write_outcome(&mut s.esc.escs, Ok(r), jobs.len(), &dir));
-                                });
-                            }
-                            None => {}
-                        }
-                        match rx.recv_timeout(esc::KEEP_ALIVE) {
-                            Ok(next) => step = Some(next),
-                            Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                            Err(mpsc::RecvTimeoutError::Timeout) => {
-                                if let Err(e) = session.keep_alive() {
-                                    lost = Some(format!("The connection to the ESCs is lost: {e}."));
-                                    break;
+                            match rx.recv_timeout(esc::KEEP_ALIVE) {
+                                Ok(next) => step = Some(next),
+                                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                                Err(mpsc::RecvTimeoutError::Timeout) => {
+                                    if let Err(e) = session.keep_alive() {
+                                        lost = Some(format!("The connection to the ESCs is lost: {e}."));
+                                        break;
+                                    }
                                 }
                             }
                         }
                     }
                 }
-            }
-            update(&mut |s| {
-                s.esc.connected = None;
-                s.esc.running = None;
-                if let Some(e) = lost.take() {
-                    s.esc.outcome = Some(Err(e));
-                }
-                // MAVLink starts again now: the vehicle gets the full time to send a heartbeat before it expires.
-                if let Some(v) = s.vehicles.get_mut(&system) {
-                    v.vehicle.last_heartbeat = Some(Instant::now());
-                }
-            });
-        });
+                update(&mut |s| {
+                    s.esc.connected = None;
+                    s.esc.running = None;
+                    if let Some(e) = lost.take() {
+                        s.esc.outcome = Some(Err(e));
+                    }
+                    // MAVLink starts again now: the vehicle gets the full time to send a heartbeat before it expires.
+                    if let Some(v) = s.vehicles.get_mut(&system) {
+                        v.vehicle.last_heartbeat = Some(Instant::now());
+                    }
+                });
+            }),
+        ));
     }
 
     fn add_link(&mut self, kind: LinkKind, auto: bool) {
@@ -698,6 +718,7 @@ impl Worker {
             // `run` handles it before this.
             Command::Shutdown(_) => {}
             Command::RemoveLink(id) => {
+                self.end_esc(|link| link == id);
                 for l in self.links.iter().filter(|l| l.id == id && l.auto) {
                     if let LinkKind::Serial { port, .. } = &l.kind {
                         self.ignored_ports.insert(port.clone());
@@ -722,6 +743,8 @@ impl Worker {
                 self.shared.lock().unwrap().serial_paused = pause;
                 if pause {
                     let serial = |l: &LinkHandle| matches!(l.kind, LinkKind::Serial { .. });
+                    let esc_serial: Vec<u32> = self.links.iter().filter(|l| serial(l)).map(|l| l.id).collect();
+                    self.end_esc(|link| esc_serial.contains(&link));
                     let paused: Vec<_> = self
                         .links
                         .iter()

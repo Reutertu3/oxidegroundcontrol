@@ -992,7 +992,8 @@ impl eframe::App for App {
 
     /// Closes all links before the app ends, so that the serial ports are free for other programs at once.
     fn on_exit(&mut self) {
-        self.manager.shutdown(std::time::Duration::from_secs(2));
+        // A running ESC read or write ends before the pass-through closes.
+        self.manager.shutdown(std::time::Duration::from_secs(10));
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {

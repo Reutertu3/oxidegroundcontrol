@@ -1,4 +1,5 @@
-//! Setup, ESC: experimental AM32 settings through the ArduPilot pass-through, laid out as the AM32 configurator.
+//! Setup, ESC: experimental AM32 and BLHeli_S settings through the ArduPilot pass-through, laid out as their
+//! configurators.
 
 use eframe::egui::{self, RichText};
 
@@ -63,11 +64,11 @@ impl EscEdit {
 impl App {
     pub(super) fn esc_tab(&mut self, ui: &mut egui::Ui, sh: &Shared, s: &VehicleCtx) {
         ui.horizontal(|ui| {
-            ui.label(RichText::new("AM32 ESC settings").strong());
+            ui.label(RichText::new("ESC settings").strong());
             theme::chip(ui, "EXPERIMENTAL", theme::caution());
         });
         ui.label(theme::caption(
-            "Reads and writes the settings of AM32 ESCs through the flight controller. ArduPilot only, by USB.",
+            "Reads and writes the settings of AM32 and BLHeli_S ESCs through the flight controller. ArduPilot only, by USB.",
         ));
         let running = sh.esc.running.is_some();
         let system = s.vehicle.target.map(|t| t.system);
@@ -180,12 +181,15 @@ impl App {
             return;
         }
         ui.add_space(theme::SPACE_4);
-        ui.horizontal(|ui| {
-            ui.selectable_value(&mut self.esc_tunes, false, "Settings");
-            ui.selectable_value(&mut self.esc_tunes, true, "Startup tune");
-        });
-        ui.add_space(theme::SPACE_2);
-        if self.esc_tunes {
+        let tunes = escs.iter().any(|e| e.as_ref().is_ok_and(|e| esc::tunes(&e.settings)));
+        if tunes {
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut self.esc_tunes, false, "Settings");
+                ui.selectable_value(&mut self.esc_tunes, true, "Startup tune");
+            });
+            ui.add_space(theme::SPACE_2);
+        }
+        if self.esc_tunes && tunes {
             ui.add_enabled_ui(ready, |ui| self.esc_tune_editor(ui));
             return;
         }
@@ -301,16 +305,28 @@ impl App {
                             ui.add(
                                 egui::Label::new(theme::caption(info.file_name.clone().unwrap_or_default())).extend(),
                             );
-                            if let [_, layout, _, main, sub, ..] = info.settings[..] {
-                                ui.label(theme::data(format!("AM32 {main}.{sub:02}")));
-                                ui.label(theme::caption(format!("Settings version {layout}")));
+                            if let Some((firmware, layout)) = esc::version_text(&info.settings) {
+                                ui.label(theme::data(firmware));
+                                ui.label(theme::caption(layout));
                             }
                             match editable {
                                 Ok(()) => {
-                                    for f in &esc::PER_ESC {
-                                        let mut on = edit.block[f.offset] == 1;
-                                        if ui.checkbox(&mut on, f.label).changed() {
-                                            edit.block[f.offset] = u8::from(on);
+                                    for f in esc::per_esc(&info.settings) {
+                                        let mut v = edit.block[f.offset];
+                                        let changed = match f.kind {
+                                            Kind::Switch => {
+                                                let mut on = v == 1;
+                                                let c = ui.checkbox(&mut on, f.label).changed();
+                                                v = u8::from(on);
+                                                c
+                                            }
+                                            _ => {
+                                                ui.label(theme::caption(f.label));
+                                                control(ui, i, f, &mut v)
+                                            }
+                                        };
+                                        if changed {
+                                            edit.block[f.offset] = v;
                                         }
                                     }
                                 }
@@ -355,7 +371,7 @@ impl App {
              beeps. Each ESC plays its tune at the beep volume when it starts.",
         ));
         let editable: Vec<usize> = (0..self.esc_edit.len())
-            .filter(|i| esc::editable(&self.esc_edit[*i].base).is_ok())
+            .filter(|i| esc::editable(&self.esc_edit[*i].base).is_ok() && esc::tunes(&self.esc_edit[*i].base))
             .collect();
         let Some(&first) = editable.first() else {
             ui.label(theme::caption("Oxide changes no ESC of this vehicle."));
@@ -494,17 +510,18 @@ impl App {
         };
         let shown = self.esc_edit[first].block.clone();
         // Only the settings that all selected ESCs have, so that an edit cannot fail at the write.
-        let applies: Vec<usize> = esc::fields(&shown)
-            .map(|f| f.offset)
+        // AM32 and BLHeli_S use the same offsets for other settings, thus the label must be the same too.
+        let same = |a: &Field, b: &Field| a.offset == b.offset && a.label == b.label;
+        let applies: Vec<&Field> = esc::fields(&shown)
             .filter(|o| {
                 selected
                     .iter()
-                    .all(|i| esc::fields(&self.esc_edit[*i].block).any(|f| f.offset == *o))
+                    .all(|i| esc::fields(&self.esc_edit[*i].block).any(|f| same(f, o)))
             })
             .collect();
         ui.spacing_mut().slider_width = theme::SETTING_SLIDER;
-        for (title, fields) in esc::GROUPS {
-            let fields: Vec<&Field> = fields.iter().filter(|f| applies.contains(&f.offset)).collect();
+        for (title, fields) in esc::groups(&shown) {
+            let fields: Vec<&Field> = fields.iter().filter(|f| applies.iter().any(|a| same(a, f))).collect();
             if fields.is_empty() {
                 continue;
             }
@@ -522,7 +539,7 @@ impl App {
                         let label = RichText::new(f.label);
                         ui.label(if changed { label.color(theme::command()) } else { label });
                         let edited = ui
-                            .add_enabled_ui(!esc::ignored(f.offset, &shown), |ui| control(ui, f, &mut v))
+                            .add_enabled_ui(!esc::ignored(f.offset, &shown), |ui| control(ui, usize::MAX, f, &mut v))
                             .inner;
                         let differs: Vec<String> = selected
                             .iter()
@@ -546,8 +563,8 @@ impl App {
     }
 }
 
-/// The control of a setting. True when the user changed the value.
-fn control(ui: &mut egui::Ui, f: &Field, v: &mut u8) -> bool {
+/// The control of a setting. True when the user changed the value. `id` (the ESC card) keeps the controls apart.
+fn control(ui: &mut egui::Ui, id: usize, f: &Field, v: &mut u8) -> bool {
     match f.kind {
         Kind::Switch => {
             let mut on = *v == 1;
@@ -559,11 +576,11 @@ fn control(ui: &mut egui::Ui, f: &Field, v: &mut u8) -> bool {
         }
         Kind::Choice(options) => {
             let before = *v;
-            egui::ComboBox::from_id_salt(("esc_field", f.offset))
+            egui::ComboBox::from_id_salt(("esc_field", id, f.offset))
                 .selected_text(f.text(*v))
                 .show_ui(ui, |ui| {
                     for (i, o) in options.iter().enumerate() {
-                        ui.selectable_value(v, i as u8, *o);
+                        ui.selectable_value(v, f.first + i as u8, *o);
                     }
                 });
             *v != before
@@ -588,7 +605,7 @@ fn control(ui: &mut egui::Ui, f: &Field, v: &mut u8) -> bool {
 fn pick_backup(title: &str) -> Result<Vec<u8>, String> {
     let mut dialog = rfd::FileDialog::new()
         .set_title(title)
-        .add_filter("AM32 settings", &["bin"]);
+        .add_filter("ESC settings", &["bin"]);
     if let Some(dir) = esc::backup_dir() {
         dialog = dialog.set_directory(dir);
     }

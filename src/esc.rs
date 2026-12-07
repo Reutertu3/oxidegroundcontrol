@@ -1,4 +1,5 @@
-//! Experimental: AM32 ESC settings through the ArduPilot BLHeli pass-through (SERVO_BLH_*), on a USB link.
+//! Experimental: AM32 and BLHeli_S ESC settings through the ArduPilot BLHeli pass-through (SERVO_BLH_*), on a USB
+//! link.
 //!
 //! The flight controller switches its MAVLink port to the ESC protocols when it gets an MSP command. MSP
 //! SET_PASSTHROUGH starts the 4-way interface, which reaches the bootloader of each ESC on its motor signal wire.
@@ -6,7 +7,9 @@
 //!
 //! A write goes only to the settings block at the settings address of the chip. The AM32 bootloader erases the
 //! page before it programs the block, and it refuses addresses below the application, so the bootloader stays and
-//! a bad block can be written again. ArduPilot acknowledges every write, so only the read-back tells the result.
+//! a bad block can be written again. BLHeli_S keeps its settings at 0x1A00 of a SiLabs EFM8: the write erases that
+//! one 512-byte page first, and only when the rest of the page is empty. ArduPilot acknowledges every write, so only
+//! the read-back tells the result.
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -20,11 +23,22 @@ const FOUR_WAY_REPLY: u8 = 0x2e;
 const CMD_INTERFACE_TEST_ALIVE: u8 = 0x30;
 const CMD_INTERFACE_EXIT: u8 = 0x34;
 const CMD_DEVICE_INIT_FLASH: u8 = 0x37;
+const CMD_DEVICE_PAGE_ERASE: u8 = 0x39;
 const CMD_DEVICE_READ: u8 = 0x3a;
 const CMD_DEVICE_WRITE: u8 = 0x3b;
 const ACK_OK: u8 = 0;
 /// Interface mode of an ARM bootloader, which AM32 uses.
 const MODE_ARM_BLB: u8 = 4;
+/// Interface mode of a SiLabs bootloader, which BLHeli_S uses.
+const MODE_SIL_BLB: u8 = 1;
+
+/// The BLHeli_S settings (the "EEPROM") in the flash of the EFM8, as in the BLHeli_S configurators.
+const BLHELI_S_ADDRESS: u16 = 0x1a00;
+pub const BLHELI_S_SIZE: usize = 0x70;
+const SIL_PAGE: u16 = 512;
+const BLHELI_S_LAYOUT: u8 = 33;
+/// The MCU string of BLHeli_S, at 0x50 of its settings.
+const BLHELI_S_MCU: std::ops::Range<usize> = 0x50..0x58;
 
 /// The AM32 EEprom_t: 48 setting bytes, the 128-byte startup tune and a 16-byte CAN block. A write erases the
 /// page, so it must carry all of them.
@@ -141,11 +155,47 @@ pub fn settings_address(signature: u16) -> Option<u16> {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Family {
+    Am32,
+    BlheliS,
+}
+
+/// The firmware of a settings block as read.
+pub fn family(settings: &[u8]) -> Option<Family> {
+    match settings.len() {
+        SETTINGS_SIZE => Some(Family::Am32),
+        BLHELI_S_SIZE if settings[BLHELI_S_MCU] == *b"#BLHELI$" => Some(Family::BlheliS),
+        _ => None,
+    }
+}
+
+/// The firmware and the settings version, for the ESC card.
+pub fn version_text(settings: &[u8]) -> Option<(String, String)> {
+    let [a, b, c, d, e, ..] = *settings else {
+        return None;
+    };
+    match family(settings)? {
+        Family::Am32 => Some((format!("AM32 {d}.{e:02}"), format!("Settings version {b}"))),
+        // Bluejay keeps the BLHeli_S block, with main revision 0.
+        Family::BlheliS if a == 0 => Some((format!("Bluejay 0.{b}"), format!("Settings layout {c}"))),
+        Family::BlheliS => Some((format!("BLHeli_S {a}.{b}"), format!("Settings layout {c}"))),
+    }
+}
+
+/// The text of a 16-byte name field of BLHeli_S, for example "#C_H_15#" as C_H_15.
+fn blheli_name(b: &[u8]) -> Option<String> {
+    let name: String = String::from_utf8_lossy(b)
+        .trim_matches(|c: char| c == '#' || c.is_whitespace())
+        .into();
+    (!name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')).then_some(name)
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct EscInfo {
     pub index: u8,
     pub signature: u16,
-    /// AM32 target, for example SEQURE_4IN1_F421.
+    /// AM32 target, for example SEQURE_4IN1_F421, or BLHeli_S layout, for example C_H_15.
     pub file_name: Option<String>,
     pub settings: Vec<u8>,
 }
@@ -240,8 +290,8 @@ impl Session {
         Ok(r.params)
     }
 
-    /// Connects to the bootloader of an ESC. Returns the chip signature and the settings address.
-    fn init(&mut self, index: u8) -> Result<(u16, u16), String> {
+    /// Connects to the bootloader of an ESC. Returns the chip signature, the settings address and the size.
+    fn init(&mut self, index: u8) -> Result<(u16, u16, usize), String> {
         // After the start of the pass-through, an ESC can refuse for some hundred milliseconds before its bootloader
         // answers. A refused connect changes nothing on the ESC.
         let until = std::time::Instant::now() + INIT_PATIENCE;
@@ -257,39 +307,64 @@ impl Session {
             return Err("short answer from the bootloader".into());
         };
         let signature = u16::from_le_bytes([lo, hi]);
-        if mode != MODE_ARM_BLB {
-            return Err("not an ARM bootloader, so not AM32".into());
+        match mode {
+            MODE_ARM_BLB => {
+                let address =
+                    settings_address(signature).ok_or(format!("unknown chip (signature {signature:#06x})"))?;
+                Ok((signature, address, SETTINGS_SIZE))
+            }
+            MODE_SIL_BLB => Ok((signature, BLHELI_S_ADDRESS, BLHELI_S_SIZE)),
+            _ => Err(format!("bootloader mode {mode}: neither AM32 nor BLHeli_S")),
         }
-        let address = settings_address(signature).ok_or(format!("unknown chip (signature {signature:#06x})"))?;
-        Ok((signature, address))
     }
 
     fn read_esc(&mut self, index: u8) -> Result<EscInfo, String> {
-        let (signature, address) = self.init(index)?;
-        let name = self.read(address - FILE_NAME_OFFSET, 16)?;
-        let file_name = String::from_utf8(name.into_iter().take_while(|b| *b != 0).collect())
-            .ok()
-            .filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'));
+        let (signature, address, size) = self.init(index)?;
+        let settings = self.read(address, size)?;
+        let file_name = match size {
+            BLHELI_S_SIZE => blheli_name(&settings[0x40..0x50]),
+            _ => {
+                let name = self.read(address - FILE_NAME_OFFSET, 16)?;
+                String::from_utf8(name.into_iter().take_while(|b| *b != 0).collect())
+                    .ok()
+                    .filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
+            }
+        };
+        if size == BLHELI_S_SIZE && family(&settings).is_none() {
+            return Err("a SiLabs ESC without BLHeli_S settings".into());
+        }
         Ok(EscInfo {
             index,
             signature,
             file_name,
-            settings: self.read(address, SETTINGS_SIZE)?,
+            settings,
         })
     }
 
     /// Writes the settings block of a job and returns the block that the ESC then holds. This is the only write.
     fn write_esc(&mut self, job: &Job) -> Result<Vec<u8>, String> {
-        let (signature, address) = self.init(job.index)?;
-        if signature != job.signature {
+        let (signature, address, size) = self.init(job.index)?;
+        if signature != job.signature || size != job.new.len() {
             return Err("a different chip answered. Read the ESCs again.".into());
         }
-        if self.read(address, SETTINGS_SIZE)? != job.read {
+        if self.read(address, size)? != job.read {
             return Err("the settings changed after the read. Read the ESCs again.".into());
         }
+        let silabs = size == BLHELI_S_SIZE;
+        if silabs {
+            // The erase clears the whole page. The BLHeli_S configurators keep only the settings in it.
+            let rest = [
+                self.read(address + BLHELI_S_SIZE as u16, 256 - BLHELI_S_SIZE)?,
+                self.read(address + 256, 256)?,
+            ];
+            if rest.iter().flatten().any(|b| *b != 0xff) {
+                return Err("the flash page of the settings holds other data. Oxide does not erase it.".into());
+            }
+            self.request(CMD_DEVICE_PAGE_ERASE, 0, &[(address / SIL_PAGE) as u8])?;
+        }
         self.request(CMD_DEVICE_WRITE, address, &job.new)?;
-        let back = self.read(address, SETTINGS_SIZE)?;
-        if !same_block(&back, &job.new) {
+        let back = self.read(address, size)?;
+        if !(back == job.new || !silabs && same_block(&back, &job.new)) {
             return Err("the read-back is different from the written settings. Restore the backup.".into());
         }
         Ok(back)
@@ -374,6 +449,9 @@ fn on_off(v: u8) -> String {
 
 /// The settings of an AM32 settings block that the firmware reads, with their units.
 pub fn am32_settings(b: &[u8]) -> Vec<Setting> {
+    if family(b) != Some(Family::Am32) {
+        return Vec::new();
+    }
     let Some(b) = b.get(..48) else {
         return Vec::new();
     };
@@ -477,21 +555,28 @@ pub fn am32_settings(b: &[u8]) -> Vec<Setting> {
         .collect()
 }
 
-/// True when the startup tune has notes.
+/// True when the settings block has a startup tune (AM32).
+pub fn tunes(settings: &[u8]) -> bool {
+    family(settings) == Some(Family::Am32)
+}
+
 /// True when the firmware plays the tune of the settings, not its default beeps.
 pub fn has_tune(settings: &[u8]) -> bool {
-    settings.get(TUNE.start).is_some_and(|b| *b != 0xff)
+    tunes(settings) && settings[TUNE.start] != 0xff
 }
 
 pub fn tune(settings: &[u8]) -> &[u8] {
-    settings.get(TUNE).unwrap_or_default()
+    match tunes(settings) {
+        true => &settings[TUNE],
+        false => &[],
+    }
 }
 
 /// `settings` with the startup tune `bytes`.
 pub fn with_tune(settings: &[u8], bytes: &[u8; crate::tune::LEN]) -> Vec<u8> {
     let mut new = settings.to_vec();
-    if let Some(t) = new.get_mut(TUNE) {
-        t.copy_from_slice(bytes);
+    if tunes(settings) {
+        new[TUNE].copy_from_slice(bytes);
     }
     new
 }
@@ -516,12 +601,14 @@ pub enum Kind {
     },
 }
 
-/// A setting that Oxide changes, with the raw values that the AM32 configurator writes.
+/// A setting that Oxide changes, with the raw values that the AM32 or BLHeli_S configurator writes.
 #[derive(Clone, Copy, Debug)]
 pub struct Field {
     pub offset: usize,
     pub label: &'static str,
     pub kind: Kind,
+    /// The raw value of the first option of a choice.
+    pub first: u8,
     min_layout: u8,
     /// Major * 100 + minor.
     min_firmware: u16,
@@ -532,6 +619,7 @@ const fn field(offset: usize, label: &'static str, kind: Kind) -> Field {
         offset,
         label,
         kind,
+        first: 0,
         min_layout: 0,
         min_firmware: 0,
     }
@@ -584,19 +672,26 @@ impl Field {
         self
     }
 
+    /// A choice whose first option has the raw value `v`.
+    const fn from(mut self, v: u8) -> Self {
+        self.first = v;
+        self
+    }
+
     const fn since(mut self, layout: u8, firmware: u16) -> Self {
         (self.min_layout, self.min_firmware) = (layout, firmware);
         self
     }
 
     fn applies(&self, settings: &[u8]) -> bool {
-        settings[1] >= self.min_layout && firmware(settings) >= self.min_firmware
+        family(settings) != Some(Family::Am32)
+            || settings[1] >= self.min_layout && firmware(settings) >= self.min_firmware
     }
 
     pub fn valid(&self, v: u8) -> bool {
         match self.kind {
             Kind::Switch => v <= 1,
-            Kind::Choice(options) => usize::from(v) < options.len(),
+            Kind::Choice(options) => v >= self.first && usize::from(v - self.first) < options.len(),
             Kind::Number { min, max, step, .. } => (min..=max).contains(&v) && (v - min).is_multiple_of(step),
         }
     }
@@ -604,7 +699,10 @@ impl Field {
     pub fn text(&self, v: u8) -> String {
         match self.kind {
             Kind::Switch => on_off(v),
-            Kind::Choice(options) => options.get(usize::from(v)).map_or(v.to_string(), |o| o.to_string()),
+            Kind::Choice(options) => v
+                .checked_sub(self.first)
+                .and_then(|i| options.get(usize::from(i)))
+                .map_or(v.to_string(), |o| o.to_string()),
             // The firmware also turns the function off for values out of range, as the AM32 configurator shows.
             Kind::Number {
                 off: Some(o), min, max, ..
@@ -628,11 +726,78 @@ impl Field {
     }
 }
 
-/// The settings of each ESC on its own.
-pub const PER_ESC: [Field; 2] = [switch(0x11, "Reversed"), switch(0x12, "3D mode")];
+type Groups = &'static [(&'static str, &'static [Field])];
 
-/// The settings in the groups of the AM32 configurator. An edit applies to all selected ESCs.
-pub const GROUPS: &[(&str, &[Field])] = &[
+/// The settings of each ESC on its own.
+const AM32_PER_ESC: &[Field] = &[switch(0x11, "Reversed"), switch(0x12, "3D mode")];
+const BLHELI_S_PER_ESC: &[Field] = &[choice(
+    0x0b,
+    "Direction",
+    &["Normal", "Reversed", "Bidirectional", "Bidirectional reversed"],
+)
+.from(1)];
+
+pub fn per_esc(settings: &[u8]) -> &'static [Field] {
+    match family(settings) {
+        Some(Family::Am32) => AM32_PER_ESC,
+        Some(Family::BlheliS) => BLHELI_S_PER_ESC,
+        None => &[],
+    }
+}
+
+/// The settings in the groups of the configurator of the firmware. An edit applies to all selected ESCs.
+pub fn groups(settings: &[u8]) -> Groups {
+    match family(settings) {
+        Some(Family::Am32) => AM32_GROUPS,
+        Some(Family::BlheliS) => BLHELI_S_GROUPS,
+        None => &[],
+    }
+}
+
+/// BLHeli_S 16.x, settings layout 33, with the values of the BLHeli_S configurators. Oxide leaves the throttle
+/// range (PPM minimum, centre and maximum) to the stick calibration.
+const BLHELI_S_GROUPS: Groups = &[
+    (
+        "Motor",
+        &[
+            choice(
+                0x09,
+                "Startup power",
+                &[
+                    "0.031", "0.047", "0.063", "0.094", "0.125", "0.188", "0.25", "0.38", "0.50", "0.75", "1.00",
+                    "1.25", "1.50",
+                ],
+            )
+            .from(1),
+            choice(
+                0x15,
+                "Motor timing",
+                &["Low", "Medium low", "Medium", "Medium high", "High"],
+            )
+            .from(1),
+            choice(0x1f, "Demag compensation", &["Off", "Low", "High"]).from(1),
+            switch(0x24, "Low RPM power protection"),
+            switch(0x27, "Brake on stop"),
+            choice(
+                0x23,
+                "Temperature protection",
+                &[
+                    "Off", "80 °C", "90 °C", "100 °C", "110 °C", "120 °C", "130 °C", "140 °C",
+                ],
+            ),
+        ],
+    ),
+    (
+        "Beeps",
+        &[
+            num(0x1b, "Beep strength", 1, 255, ""),
+            num(0x1c, "Beacon strength", 1, 255, ""),
+            choice(0x1d, "Beacon delay", &["1 min", "2 min", "5 min", "10 min", "Infinite"]).from(1),
+        ],
+    ),
+];
+
+const AM32_GROUPS: Groups = &[
     (
         "Essentials",
         &[
@@ -743,16 +908,19 @@ fn firmware(settings: &[u8]) -> u16 {
 
 /// The settings that Oxide can change on this ESC.
 pub fn fields(settings: &[u8]) -> impl Iterator<Item = &'static Field> + '_ {
-    GROUPS
+    groups(settings)
         .iter()
         .flat_map(|(_, f)| f.iter())
-        .chain(&PER_ESC)
+        .chain(per_esc(settings))
         .filter(|f| f.applies(settings))
 }
 
 /// True when the firmware ignores the setting at `offset` because of other settings in the block. The AM32
 /// configurator disables these controls.
 pub fn ignored(offset: usize, b: &[u8]) -> bool {
+    if family(b) != Some(Family::Am32) {
+        return false;
+    }
     let car_reverse = b[0x26] != 0;
     match offset {
         0x17 => b[0x2f] == 1,
@@ -771,11 +939,19 @@ pub fn ignored(offset: usize, b: &[u8]) -> bool {
 
 /// Ok when Oxide can change the settings of this block.
 pub fn editable(settings: &[u8]) -> Result<(), String> {
-    let [boot, layout, _, main, sub, ..] = *settings else {
+    let [boot, layout, revision, main, sub, ..] = *settings else {
         return Err("The settings block is short.".into());
     };
-    if settings.len() != SETTINGS_SIZE {
-        return Err("The settings block is short.".into());
+    match family(settings) {
+        None => return Err("Oxide does not know this settings block.".into()),
+        Some(Family::BlheliS) if boot == 0xff => {
+            return Err("The ESC has empty settings. Power the ESC off and on, then read again.".into());
+        }
+        Some(Family::BlheliS) if boot != 16 || revision != BLHELI_S_LAYOUT => {
+            return Err("Oxide changes only BLHeli_S 16, settings layout 33.".into());
+        }
+        Some(Family::BlheliS) => return Ok(()),
+        Some(Family::Am32) => {}
     }
     if boot != 1 {
         return Err("The last firmware flash is not complete. Flash the AM32 firmware again.".into());
@@ -805,11 +981,15 @@ impl Job {
     /// the startup tune. The firmware reads any tune bytes safely.
     pub fn edit(esc: &EscInfo, new: Vec<u8>) -> Result<Job, String> {
         editable(&esc.settings)?;
-        if new.len() != SETTINGS_SIZE {
+        if new.len() != esc.settings.len() {
             return Err("The settings block is short.".into());
         }
+        let tune = match tunes(&esc.settings) {
+            true => TUNE,
+            false => 0..0,
+        };
         let changed = esc.settings.iter().zip(&new).enumerate().filter(|(_, (a, b))| a != b);
-        for (i, (_, v)) in changed.filter(|(i, _)| !TUNE.contains(i)) {
+        for (i, (_, v)) in changed.filter(|(i, _)| !tune.contains(i)) {
             let f = fields(&esc.settings)
                 .find(|f| f.offset == i)
                 .ok_or(format!("Byte {i} is not a setting that Oxide changes."))?;
@@ -823,25 +1003,32 @@ impl Job {
     /// A write of a backup file of this ESC, or of its block in a configuration file of all ESCs. The firmware
     /// version and the settings version must agree.
     pub fn restore(esc: &EscInfo, file: Vec<u8>) -> Result<Job, String> {
-        let file = match file.len() > SETTINGS_SIZE && file.len().is_multiple_of(SETTINGS_SIZE) {
+        let size = esc.settings.len();
+        let file = match file.len() > size && file.len().is_multiple_of(size) {
             true => file
-                .chunks(SETTINGS_SIZE)
+                .chunks(size)
                 .nth(esc.index as usize)
                 .ok_or(format!("The configuration file has no ESC {}.", esc.index + 1))?
                 .to_vec(),
             false => file,
         };
-        if file.len() != SETTINGS_SIZE || esc.settings.len() != SETTINGS_SIZE {
-            return Err(format!(
-                "The file is not an AM32 settings backup of {SETTINGS_SIZE} bytes."
-            ));
+        let (name, same) = match family(&esc.settings) {
+            Some(Family::Am32) => (
+                "AM32",
+                (0..5).filter(|i| *i != BOOTLOADER_VERSION_BYTE).collect::<Vec<_>>(),
+            ),
+            // Revision, layout and the layout and MCU names.
+            Some(Family::BlheliS) => ("BLHeli_S", (0..3).chain(0x40..0x60).collect()),
+            None => return Err("Oxide does not know the settings of this ESC.".into()),
+        };
+        if file.len() != size {
+            return Err(format!("The file is not a {name} settings backup of {size} bytes."));
         }
-        if (0..5).any(|i| i != BOOTLOADER_VERSION_BYTE && file[i] != esc.settings[i]) {
-            return Err(
-                "The backup is from a different AM32 version or a failed flash. Oxide restores only to the \
-                        same AM32 version."
-                    .into(),
-            );
+        if same.iter().any(|i| file[*i] != esc.settings[*i]) {
+            return Err(format!(
+                "The backup is from a different {name} version or ESC, or a failed flash. Oxide restores only to \
+                 the same {name} version."
+            ));
         }
         Ok(Job::new(esc, file))
     }
@@ -863,10 +1050,14 @@ impl Job {
 
 /// The blocks of all ESCs in ESC order: the configuration file. Fails when an ESC was not read.
 pub fn configuration(escs: &[Result<EscInfo, String>]) -> Result<Vec<u8>, String> {
-    let mut file = Vec::with_capacity(escs.len() * SETTINGS_SIZE);
+    let size = escs
+        .iter()
+        .find_map(|e| e.as_ref().ok())
+        .map_or(0, |e| e.settings.len());
+    let mut file = Vec::with_capacity(escs.len() * size);
     for (i, esc) in escs.iter().enumerate() {
         match esc {
-            Ok(e) if e.settings.len() == SETTINGS_SIZE => file.extend_from_slice(&e.settings),
+            Ok(e) if size > 0 && e.settings.len() == size => file.extend_from_slice(&e.settings),
             _ => {
                 return Err(format!(
                     "Oxide did not read ESC {}. Read the ESC settings again.",
@@ -880,7 +1071,11 @@ pub fn configuration(escs: &[Result<EscInfo, String>]) -> Result<Vec<u8>, String
 
 /// The writes that restore a configuration file to all ESCs.
 pub fn restore_all(escs: &[Result<EscInfo, String>], file: &[u8]) -> Result<Vec<Job>, String> {
-    if file.len() != escs.len() * SETTINGS_SIZE {
+    let size = escs
+        .iter()
+        .find_map(|e| e.as_ref().ok())
+        .map_or(0, |e| e.settings.len());
+    if size == 0 || file.len() != escs.len() * size {
         return Err(format!("The file is not a configuration of {} ESCs.", escs.len()));
     }
     escs.iter()
@@ -910,7 +1105,7 @@ pub fn save_backups(jobs: &[Job]) -> Result<PathBuf, String> {
         let name = format!(
             "esc{}_{}_{secs}.bin",
             job.index + 1,
-            job.name.as_deref().unwrap_or("AM32")
+            job.name.as_deref().unwrap_or("ESC")
         );
         save_new(&dir.join(name), &job.read)?;
     }
@@ -972,12 +1167,14 @@ mod tests {
         assert_eq!(four_way_reply(&buf), None);
     }
 
-    /// A flight controller with one AM32 ESC on an AT32F421, as ArduPilot answers on its USB port. The session
-    /// runs on the link; the result is the flash at the end, or None when the session did not exit.
+    /// A flight controller with one ESC, as ArduPilot answers on its USB port: AM32 on an AT32F421, or with
+    /// `silabs` BLHeli_S on an EFM8BB21. The session runs on the link; the result is the flash at the end, or None
+    /// when the session did not exit.
     #[cfg(unix)]
     fn with_fake_fc<T>(
         mut flash: Vec<u8>,
         writes_fail: bool,
+        silabs: bool,
         session: impl FnOnce(RawPort) -> T,
     ) -> (T, Option<Vec<u8>>) {
         use std::io::{Read, Write};
@@ -1045,7 +1242,18 @@ mod tests {
                 let at = address as usize;
                 let answer = match cmd {
                     CMD_INTERFACE_TEST_ALIVE => reply(cmd, 0, &[0]),
+                    CMD_DEVICE_INIT_FLASH if silabs => reply(cmd, 0, &[0xb2, 0xe8, 0x64, MODE_SIL_BLB]),
                     CMD_DEVICE_INIT_FLASH => reply(cmd, 0, &[0x06, 0x1f, 0x02, MODE_ARM_BLB]),
+                    CMD_DEVICE_PAGE_ERASE if silabs => {
+                        let page = usize::from(params[0]) * usize::from(SIL_PAGE);
+                        flash[page..page + usize::from(SIL_PAGE)].fill(0xff);
+                        reply(cmd, 0, &[0])
+                    }
+                    // SiLabs flash: programming clears bits only, so a write needs the erase first.
+                    CMD_DEVICE_WRITE if silabs => {
+                        flash[at..at + len].iter_mut().zip(params).for_each(|(f, p)| *f &= p);
+                        reply(cmd, address, &[0])
+                    }
                     CMD_DEVICE_READ => {
                         let n = if params[0] == 0 { 256 } else { params[0] as usize };
                         reply(cmd, address, &flash[at..at + n])
@@ -1098,7 +1306,7 @@ mod tests {
     #[test]
     fn reads_an_am32_esc_through_a_fake_flight_controller() {
         let (flash, settings) = esc_flash();
-        let (escs, flash) = with_fake_fc(flash, false, |port| {
+        let (escs, flash) = with_fake_fc(flash, false, false, |port| {
             Session::open(port, &|_| {})
                 .map(|mut s| s.keep_alive().map(|_| s.read_all(|_| {})))
                 .unwrap()
@@ -1128,7 +1336,7 @@ mod tests {
         new[0x17] = 42; // timing advance 30 degrees
         new[0x11] = 1; // reversed
         let job = Job::edit(&esc_info(settings.clone()), new.clone()).unwrap();
-        let (results, after) = with_fake_fc(flash.clone(), false, |port| {
+        let (results, after) = with_fake_fc(flash.clone(), false, false, |port| {
             Session::open(port, &|_| {})
                 .map(|mut s| s.write_all(&[job], |_| {}))
                 .unwrap()
@@ -1149,7 +1357,7 @@ mod tests {
         let mut new = settings.clone();
         new[0x19] = 100;
         let job = Job::edit(&esc_info(settings), new).unwrap();
-        let (results, after) = with_fake_fc(flash.clone(), true, |port| {
+        let (results, after) = with_fake_fc(flash.clone(), true, false, |port| {
             Session::open(port, &|_| {})
                 .map(|mut s| s.write_all(&[job], |_| {}))
                 .unwrap()
@@ -1166,12 +1374,158 @@ mod tests {
         let mut new = settings.clone();
         new[0x19] = 100;
         let job = Job::edit(&esc_info(settings), new).unwrap();
-        let (results, after) = with_fake_fc(flash.clone(), false, |port| {
+        let (results, after) = with_fake_fc(flash.clone(), false, false, |port| {
             Session::open(port, &|_| {})
                 .map(|mut s| s.write_all(&[job], |_| {}))
                 .unwrap()
         });
         assert!(results[0].1.as_ref().unwrap_err().contains("changed after the read"));
+        assert_eq!(after.unwrap(), flash);
+    }
+
+    /// The settings of ESC 1 of the JHEMCU H743HD test drone (C_H_15, BLHeli_S 16.7), after the beep strength
+    /// was set to 1.
+    fn blheli_s_block() -> Vec<u8> {
+        let mut b = vec![0xffu8; BLHELI_S_SIZE];
+        let head = [
+            0x10, 0x07, 0x21, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x09, 0xff, 0x01, 0xff, 0x55, 0xaa, 0x01, 0xff, 0xff,
+            0xff, 0xff, 0xff, 0x03, 0xff, 0xff, 0xff, 0x05, 0xff, 0x01, 0x50, 0x04, 0xff, 0x02, 0xff, 0x7a, 0xff, 0x07,
+            0x01, 0xff, 0xff, 0x00, 0x00,
+        ];
+        b[..head.len()].copy_from_slice(&head);
+        b[0x40..0x50].copy_from_slice(b"#C_H_15#        ");
+        b[0x50..0x60].copy_from_slice(b"#BLHELI$EFM8B21#");
+        b[0x60..0x70].copy_from_slice(b"                ");
+        b
+    }
+
+    /// 8 KB of an EFM8 with BLHeli_S: code below the settings page, the settings at 0x1A00, the bootloader at 0x1C00.
+    fn blheli_s_flash() -> Vec<u8> {
+        let mut flash: Vec<u8> = (0..0x2000).map(|i| (i % 251) as u8).collect();
+        flash[0x1a00..0x1c00].fill(0xff);
+        flash[0x1a00..0x1a00 + BLHELI_S_SIZE].copy_from_slice(&blheli_s_block());
+        flash
+    }
+
+    #[test]
+    fn blheli_s_settings_as_the_configurator_shows_them() {
+        let b = blheli_s_block();
+        assert_eq!(family(&b), Some(Family::BlheliS));
+        assert!(editable(&b).is_ok());
+        assert_eq!(blheli_name(&b[0x40..0x50]).as_deref(), Some("C_H_15"));
+        assert_eq!(
+            version_text(&b),
+            Some(("BLHeli_S 16.7".into(), "Settings layout 33".into()))
+        );
+        let shown: Vec<(&str, String)> = fields(&b).map(|f| (f.label, f.text(b[f.offset]))).collect();
+        for want in [
+            ("Startup power", "0.50"),
+            ("Motor timing", "Medium"),
+            ("Demag compensation", "Low"),
+            ("Temperature protection", "140 °C"),
+            ("Beep strength", "1"),
+            ("Beacon strength", "80"),
+            ("Beacon delay", "10 min"),
+            ("Brake on stop", "Off"),
+            ("Low RPM power protection", "On"),
+            ("Direction", "Normal"),
+        ] {
+            assert!(
+                shown.contains(&(want.0, want.1.to_string())),
+                "{want:?} not in {shown:?}"
+            );
+        }
+        assert!(!tunes(&b) && tune(&b).is_empty() && am32_settings(&b).is_empty());
+        assert!(!ignored(0x26, &b), "AM32 rules do not apply");
+    }
+
+    #[test]
+    fn bluejay_is_shown_by_name_and_is_read_only() {
+        let mut b = blheli_s_block();
+        b[..3].copy_from_slice(&[0, 21, 208]);
+        assert_eq!(
+            version_text(&b),
+            Some(("Bluejay 0.21".into(), "Settings layout 208".into()))
+        );
+        assert!(editable(&b).is_err());
+    }
+
+    #[test]
+    fn a_blheli_s_edit_changes_only_known_settings_in_range() {
+        let b = blheli_s_block();
+        let esc = EscInfo {
+            index: 0,
+            signature: 0xe8b2,
+            file_name: Some("C_H_15".into()),
+            settings: b.clone(),
+        };
+        let edit = |offset: usize, v: u8| {
+            let mut new = b.clone();
+            new[offset] = v;
+            Job::edit(&esc, new)
+        };
+        assert!(edit(0x0b, 2).is_ok(), "reversed");
+        assert!(edit(0x0b, 0).is_err(), "direction values start at 1");
+        assert!(edit(0x0b, 5).is_err());
+        assert!(edit(0x1b, 0).is_err(), "beep strength starts at 1");
+        assert!(edit(0x1b, 200).is_ok());
+        assert!(
+            edit(0x0d, 0x00).is_err(),
+            "the mode is not a setting that Oxide changes"
+        );
+        assert!(edit(0x45, b'X').is_err(), "the layout name");
+        let mut other = b.clone();
+        other[1] = 6;
+        assert!(Job::restore(&esc, other).is_err(), "another BLHeli_S version");
+        assert!(Job::restore(&esc, b.clone()).is_ok());
+        let mut bluejay = b.clone();
+        bluejay[2] = 200;
+        assert!(editable(&bluejay).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reads_and_writes_a_blheli_s_esc_through_a_fake_flight_controller() {
+        let flash = blheli_s_flash();
+        let (escs, _) = with_fake_fc(flash.clone(), false, true, |port| {
+            Session::open(port, &|_| {}).unwrap().read_all(|_| {})
+        });
+        let esc = escs[0].clone().unwrap();
+        assert_eq!((esc.signature, esc.file_name.as_deref()), (0xe8b2, Some("C_H_15")));
+        assert_eq!(esc.settings, blheli_s_block());
+
+        let mut new = esc.settings.clone();
+        new[0x1b] = 40; // beep strength: needs bits set, so only an erase before the write gives it
+        new[0x0b] = 2;
+        let job = Job::edit(&esc, new.clone()).unwrap();
+        let (results, after) = with_fake_fc(flash.clone(), false, true, |port| {
+            Session::open(port, &|_| {}).unwrap().write_all(&[job], |_| {})
+        });
+        assert_eq!(results[0].1.as_ref().unwrap(), &new);
+        let after = after.unwrap();
+        assert_eq!(&after[0x1a00..0x1a00 + BLHELI_S_SIZE], &new[..]);
+        assert_eq!(after[..0x1a00], flash[..0x1a00], "the firmware stays");
+        assert_eq!(after[0x1c00..], flash[0x1c00..], "the bootloader stays");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn no_blheli_s_erase_when_the_page_holds_other_data() {
+        let mut flash = blheli_s_flash();
+        flash[0x1b80] = 0x12;
+        let esc = EscInfo {
+            index: 0,
+            signature: 0xe8b2,
+            file_name: None,
+            settings: blheli_s_block(),
+        };
+        let mut new = esc.settings.clone();
+        new[0x1b] = 40;
+        let job = Job::edit(&esc, new).unwrap();
+        let (results, after) = with_fake_fc(flash.clone(), false, true, |port| {
+            Session::open(port, &|_| {}).unwrap().write_all(&[job], |_| {})
+        });
+        assert!(results[0].1.as_ref().unwrap_err().contains("other data"));
         assert_eq!(after.unwrap(), flash);
     }
 
@@ -1320,7 +1674,13 @@ mod tests {
 
     #[test]
     fn fields_show_their_units() {
-        let find = |label: &str| GROUPS.iter().flat_map(|(_, f)| *f).find(|f| f.label == label).unwrap();
+        let find = |label: &str| {
+            AM32_GROUPS
+                .iter()
+                .flat_map(|(_, f)| *f)
+                .find(|f| f.label == label)
+                .unwrap()
+        };
         assert_eq!(find("Timing advance").text(26), "15.0°");
         assert_eq!(find("Motor KV").text(55), "2220");
         assert_eq!(find("Cutoff voltage per cell").text(80), "3.30 V");
@@ -1454,12 +1814,11 @@ mod hardware {
         let first = read(&mut session, t);
         for e in &first {
             println!(
-                "ESC {} signature {:#06x} {} firmware {} settings version {} editable {:?}",
+                "ESC {} signature {:#06x} {} {:?} editable {:?}",
                 e.index + 1,
                 e.signature,
                 e.file_name.as_deref().unwrap_or("?"),
-                firmware(&e.settings),
-                e.settings[1],
+                version_text(&e.settings),
                 editable(&e.settings)
             );
             for f in fields(&e.settings) {

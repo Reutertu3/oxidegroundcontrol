@@ -608,8 +608,14 @@ impl Worker {
                     },
                 );
             }
+            // A DroneBridge air unit has the system ID of the vehicle. Its messages (COMMAND_ACK, AUTOPILOT_VERSION) go
+            // only to the radio, not to the command, calibration, log and transfer handlers of the vehicle.
             if header.component_id == crate::radio::COMPONENT {
                 out.extend(on_radio(&mut s, link, system, msg, now));
+                drop(s);
+                self.send(out);
+                self.ctx.request_repaint_after(crate::FRAME);
+                return;
             }
             let is_new_autopilot = match msg {
                 MavMessage::HEARTBEAT(hb)
@@ -1023,30 +1029,46 @@ fn radio_target(system: u8) -> Target {
     }
 }
 
-/// Tracks a telemetry radio by its heartbeat and reads its settings when it is new.
+/// Tracks a telemetry radio by its heartbeat or its RADIO_STATUS. A DroneBridge unit is asked for its settings when it
+/// is new, and for its version until it answers.
 fn on_radio(s: &mut Shared, link: u32, system: u8, msg: &MavMessage, now: Instant) -> Vec<MavMessage> {
+    let mut out = Vec::new();
     match msg {
         MavMessage::HEARTBEAT(hb) if hb.autopilot == apm::MavAutopilot::MAV_AUTOPILOT_INVALID => {
             let r = s
                 .radios
                 .entry(system)
-                .or_insert_with(|| crate::radio::Radio::new(link, now));
+                .or_insert_with(|| crate::radio::Radio::new(system, link, now));
             r.last_seen = now;
             r.link = link;
             if !std::mem::replace(&mut r.heartbeat, true) {
                 // A radio that does not know the parameter protocol only gets the retries of the list.
-                return r.params.request_all(radio_target(system), false, now);
+                out.extend(r.params.request_all(radio_target(system), false, now));
+            }
+            if r.version.is_none() && r.version_asks < crate::radio::VERSION_ASKS {
+                r.version_asks += 1;
+                let autopilot_version = [148.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+                out.push(command(
+                    radio_target(system),
+                    MavCmd::MAV_CMD_REQUEST_MESSAGE,
+                    autopilot_version,
+                ));
             }
         }
-        // SiK radios send only RADIO_STATUS, no HEARTBEAT.
+        // SiK radios and the ExpressLRS receiver send only RADIO_STATUS, no HEARTBEAT.
         MavMessage::RADIO_STATUS(st) => {
             let r = s
                 .radios
                 .entry(system)
-                .or_insert_with(|| crate::radio::Radio::new(link, now));
+                .or_insert_with(|| crate::radio::Radio::new(system, link, now));
             r.last_seen = now;
             r.link = link;
             r.on_status(st, now);
+        }
+        MavMessage::AUTOPILOT_VERSION(a) => {
+            if let Some(r) = s.radios.get_mut(&system) {
+                r.version = Some(crate::radio::Version::of(a));
+            }
         }
         // DroneBridge 2.2 answers a read by index with an empty name.
         MavMessage::PARAM_VALUE(p) if !p.param_id.to_str().unwrap_or_default().is_empty() => {
@@ -1056,7 +1078,7 @@ fn on_radio(s: &mut Shared, link: u32, system: u8, msg: &MavMessage, now: Instan
         }
         _ => {}
     }
-    Vec::new()
+    out
 }
 
 fn inspect(
@@ -1561,21 +1583,42 @@ mod tests {
             )
         };
 
-        // Oxide asks the new radio for its list.
-        let mut asked = false;
+        // Oxide asks the new radio for its list and its version.
+        let (mut asked, mut asked_version) = (false, false);
         let mut buf = [0u8; 2048];
         let deadline = Instant::now() + Duration::from_secs(5);
-        while !asked {
-            assert!(Instant::now() < deadline, "no PARAM_REQUEST_LIST to the radio");
+        while !(asked && asked_version) {
+            assert!(
+                Instant::now() < deadline,
+                "no PARAM_REQUEST_LIST or version request to the radio"
+            );
             peer.send_to(&autopilot, "127.0.0.1:24651").unwrap();
             peer.send_to(&radio, "127.0.0.1:24651").unwrap();
             while let Ok(n) = peer.recv(&mut buf) {
-                let msg = mavlink::MavlinkReader::new(&buf[..n]).read_any_message::<MavMessage>();
-                if let Ok((_, MavMessage::PARAM_REQUEST_LIST(r))) = msg {
-                    asked |= (r.target_system, r.target_component) == (1, crate::radio::COMPONENT);
+                let radio = (1, crate::radio::COMPONENT);
+                match mavlink::MavlinkReader::new(&buf[..n]).read_any_message::<MavMessage>() {
+                    Ok((_, MavMessage::PARAM_REQUEST_LIST(r))) => {
+                        asked |= (r.target_system, r.target_component) == radio;
+                    }
+                    Ok((_, MavMessage::COMMAND_LONG(c))) => {
+                        asked_version |= (c.target_system, c.target_component) == radio
+                            && c.command == MavCmd::MAV_CMD_REQUEST_MESSAGE
+                            && c.param1 == 148.0;
+                    }
+                    _ => {}
                 }
             }
         }
+        // DroneBridge 2.2.0 answers with its version. The air unit has the system ID of the vehicle.
+        let version = frame(
+            crate::radio::COMPONENT,
+            &MavMessage::AUTOPILOT_VERSION(apm::AUTOPILOT_VERSION_DATA {
+                flight_sw_version: 0x0202_00FF,
+                middleware_sw_version: 18,
+                ..Default::default()
+            }),
+        );
+        peer.send_to(&version, "127.0.0.1:24651").unwrap();
         peer.send_to(&mode(""), "127.0.0.1:24651").unwrap();
         peer.send_to(&mode("SYS_ESP32_MODE"), "127.0.0.1:24651").unwrap();
         let deadline = Instant::now() + Duration::from_secs(3);
@@ -1586,6 +1629,11 @@ mod tests {
                     assert_eq!(r.mode(), Some(crate::radio::MODE_ESPNOW_AIR));
                     assert!(!r.params.params.contains_key(""), "a value without a name");
                     assert!(!s.vehicles[&1].params.params.contains_key("SYS_ESP32_MODE"));
+                    assert_eq!(r.version.map(|v| v.to_string()).as_deref(), Some("2.2.0"));
+                    assert_eq!(
+                        s.vehicles[&1].vehicle.version, None,
+                        "the radio version is not the autopilot version"
+                    );
                     break;
                 }
             }

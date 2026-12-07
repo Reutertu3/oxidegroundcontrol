@@ -26,7 +26,7 @@ impl App {
         let Some(first) = units.first().map(|(id, _)| *id) else {
             ui.label(theme::caption(
                 "No telemetry radio. A DroneBridge unit shows here when its serial protocol is MAVLink, a SiK radio \
-                 when it sends RADIO_STATUS.",
+                 or an ExpressLRS receiver when its RADIO_STATUS reaches Oxide.",
             ));
             return;
         };
@@ -34,13 +34,13 @@ impl App {
             .radio_shown
             .filter(|id| sh.radios.contains_key(id))
             .unwrap_or(first);
-        let name = |id: u8, r: &Radio| format!("{} (system {id})", radio::role(r.mode()));
+        let name = |id: u8, r: &Radio| format!("{} (system {id})", r.name());
         ui.add_space(theme::SPACE_2);
         ui.horizontal(|ui| {
             ui.label("Unit");
             egui::ComboBox::from_id_salt("radio_unit")
                 .selected_text(name(shown, &sh.radios[&shown]))
-                .width(240.0)
+                .width(340.0)
                 .show_ui(ui, |ui| {
                     for (id, r) in &units {
                         let mut label = name(*id, r);
@@ -78,7 +78,7 @@ impl App {
         let now = Instant::now();
         let (signal, color) = match r.current(now) {
             Some(st) => (
-                format!("{:.0} {}", r.scale().value(st.rssi), r.scale().unit()),
+                format!("{:.0} {}", r.scale().signal(st.rssi), r.scale().signal_unit()),
                 quality_color(r.quality(st)),
             ),
             None => ("—".to_string(), theme::muted()),
@@ -121,7 +121,10 @@ impl App {
                     return;
                 };
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(format!("{} (system {id})", radio::role(r.mode()))).strong());
+                    let title = ui.label(RichText::new(format!("{} (system {id})", r.name())).strong());
+                    if let Some(v) = r.version {
+                        title.on_hover_text(format!("Build {}", v.build));
+                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.button("Settings").clicked() {
                             self.radio_shown = Some(id);
@@ -139,6 +142,12 @@ impl App {
     }
 
     fn radio_unit(&mut self, ui: &mut egui::Ui, system: u8, r: &Radio) {
+        if !r.heartbeat {
+            ui.label(theme::caption(
+                "A SiK radio or an ExpressLRS receiver has no settings through MAVLink.",
+            ));
+            return;
+        }
         let (got, total) = r.params.progress();
         if r.params.loading() {
             ui.horizontal(|ui| {
@@ -321,56 +330,52 @@ fn signal(ui: &mut egui::Ui, r: &Radio, link: Option<&LinkInfo>, graph_height: f
     let now = Instant::now();
     let scale = r.scale();
     let st = r.current(now);
-    let level = |raw: Option<u8>| match raw {
-        Some(raw) => format!("{:.0} {}", scale.value(raw), scale.unit()),
-        None => "—".into(),
-    };
-    let snr = |signal: Option<u8>, noise: Option<u8>| match signal.zip(noise).and_then(|(s, n)| scale.snr(s, n)) {
+    let value = |v: Option<f32>, unit: &str| v.map_or("—".into(), |v| format!("{v:.0} {unit}"));
+    let snr = |db: Option<f32>| match db {
+        // The SNR of ExpressLRS depends on the packet rate; its link quality tells the state.
+        Some(db) if scale == Scale::Elrs => theme::data(format!("{db:.0} dB")),
         Some(db) => theme::data(format!("{db:.0} dB")).color(quality_color(Quality::of_snr(db))),
         None => theme::data("—").color(theme::muted()),
     };
+    let (signal_name, remote_name) = scale.names();
     let rate = link.and_then(LinkInfo::rate);
     let per_s = |v: Option<f32>, unit: &str| v.map_or("—".into(), |v| format!("{v:.0} {unit}"));
     let bytes = |v: Option<f32>| v.map_or("—".into(), |v| format!("{}/s", super::links::human_bytes(v as u64)));
     let recent = link.and_then(|l| l.recent_loss_pct(LOSS_WINDOW));
 
+    let signal_help = match scale {
+        Scale::Elrs => "The uplink link quality at the ExpressLRS receiver: the share of the packets that arrive.",
+        _ => "The signal strength that this unit receives.",
+    };
     let left: [(&str, RichText, &str); 6] = [
         (
-            "Signal",
-            theme::data(level(st.map(|s| s.rssi))),
-            "The signal strength that this unit receives.",
+            signal_name,
+            theme::data(value(st.map(|s| scale.signal(s.rssi)), scale.signal_unit())),
+            signal_help,
         ),
         (
-            "Remote signal",
-            theme::data(level(st.map(|s| s.remrssi))),
+            remote_name,
+            theme::data(value(st.map(|s| scale.remote(s.remrssi)), scale.remote_unit())),
             "The signal strength that the other unit receives.",
         ),
         (
             "Noise",
-            theme::data(if scale == Scale::Percent {
-                "—".into()
-            } else {
-                level(st.map(|s| s.noise))
-            }),
+            theme::data(value(st.and_then(|s| scale.noise(s.noise)), "dBm")),
             "The background noise at this unit.",
         ),
         (
             "Remote noise",
-            theme::data(if scale == Scale::Percent {
-                "—".into()
-            } else {
-                level(st.map(|s| s.remnoise))
-            }),
+            theme::data(value(st.and_then(|s| scale.noise(s.remnoise)), "dBm")),
             "The background noise at the other unit.",
         ),
         (
             "SNR",
-            snr(st.map(|s| s.rssi), st.map(|s| s.noise)),
+            snr(st.and_then(|s| scale.snr(s))),
             "Signal minus noise at this unit. Below 20 dB the link is weak, below 10 dB packets get lost.",
         ),
         (
             "Remote SNR",
-            snr(st.map(|s| s.remrssi), st.map(|s| s.remnoise)),
+            snr(st.and_then(|s| scale.remote_snr(s))),
             "Signal minus noise at the other unit.",
         ),
     ];
@@ -426,24 +431,40 @@ fn signal(ui: &mut egui::Ui, r: &Radio, link: Option<&LinkInfo>, graph_height: f
     if r.status.is_none() {
         ui.add_space(theme::SPACE_1);
         ui.label(theme::caption(
-            "This unit sends no RADIO_STATUS, so there are no signal values. A DroneBridge air unit sends them.",
+            "This unit sends no RADIO_STATUS, so there are no signal values. A DroneBridge air unit, a SiK radio and \
+             an ExpressLRS receiver send them.",
         ));
     }
 
     ui.add_space(theme::SPACE_4);
-    let history = |f: fn(&radio::Sample) -> u8| -> Vec<(Instant, f32)> {
-        r.history.iter().map(|s| (s.at, scale.value(f(s)))).collect()
+    let history = |f: &dyn Fn(&radio::Sample) -> Option<f32>| -> Vec<(Instant, f32)> {
+        r.history.iter().filter_map(|s| f(s).map(|v| (s.at, v))).collect()
     };
     let strip = graph_height / 3.0;
-    let mut lines = vec![
-        Line::new("Signal", theme::text(), history(|s| s.rssi)),
-        Line::new("Remote signal", theme::command(), history(|s| s.remrssi)),
-    ];
-    if scale != Scale::Percent {
-        lines.push(Line::new("Noise", theme::muted(), history(|s| s.noise)));
+    let mut lines = vec![Line::new(
+        signal_name,
+        theme::text(),
+        history(&|s| Some(scale.signal(s.rssi))),
+    )];
+    // One scale for each graph: the remote value only when it has the unit of the signal.
+    if scale.remote_unit() == scale.signal_unit() {
+        lines.push(Line::new(
+            remote_name,
+            theme::command(),
+            history(&|s| Some(scale.remote(s.remrssi))),
+        ));
+        lines.push(Line::new("Noise", theme::muted(), history(&|s| scale.noise(s.noise))));
     }
     if r.status.is_some() {
-        graph(ui, now, strip, scale.unit(), &lines, false, "");
+        graph(
+            ui,
+            now,
+            strip,
+            scale.signal_unit(),
+            &lines,
+            scale.signal_unit() == "%",
+            "",
+        );
     }
     let traffic = |f: fn(&crate::comms::LinkSample) -> f32| -> Vec<(Instant, f32)> {
         link.map_or(Vec::new(), |l| l.history.iter().map(|s| (s.at, f(s))).collect())

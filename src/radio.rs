@@ -10,7 +10,7 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-use mavlink::dialects::ardupilotmega::RADIO_STATUS_DATA;
+use mavlink::dialects::ardupilotmega::{AUTOPILOT_VERSION_DATA, RADIO_STATUS_DATA};
 
 use crate::params::ParamStore;
 
@@ -20,16 +20,25 @@ pub const COMPONENT: u8 = 68;
 pub const MODE_ESPNOW_AIR: f64 = 4.0;
 pub const MODE_ESPNOW_GND: f64 = 5.0;
 
+/// SiK radios send their RADIO_STATUS with this system ID ('3').
+pub const SIK_SYSTEM: u8 = 51;
+/// A DroneBridge unit is asked this many times for its version, one time each HEARTBEAT.
+pub const VERSION_ASKS: u8 = 5;
+
 /// A RADIO_STATUS that is older than this is not current.
 pub const STATUS_TIMEOUT: Duration = Duration::from_secs(3);
 
 pub struct Radio {
+    pub system: u8,
     /// The link that the unit uses. Its messages reach Oxide only there.
     pub link: u32,
     pub params: ParamStore,
     pub last_seen: Instant,
     /// A HEARTBEAT came: the settings were asked for.
     pub heartbeat: bool,
+    /// The firmware version from AUTOPILOT_VERSION (DroneBridge 2.2 and later), and the number of requests sent.
+    pub version: Option<Version>,
+    pub version_asks: u8,
     /// The last RADIO_STATUS of the unit, with its time.
     pub status: Option<(Instant, RADIO_STATUS_DATA)>,
     /// At most one sample each second, the newest last.
@@ -47,34 +56,115 @@ pub struct Sample {
     pub errors: f32,
 }
 
-/// The scale of the signal values in RADIO_STATUS.
+/// The scale of the signal values in RADIO_STATUS. Each radio fills the fields in its own way.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Scale {
-    /// DroneBridge with RADIO_RSSI_DBM on: the byte is a signed dBm value.
+    /// DroneBridge with RADIO_RSSI_DBM on: each byte is a signed dBm value.
     Dbm,
-    /// DroneBridge with RADIO_RSSI_DBM off: 0 to 100 %.
+    /// DroneBridge with RADIO_RSSI_DBM off: 0 to 100 %, no noise.
     Percent,
     /// SiK radios: dBm = value / 1.9 - 127.
     Sik,
+    /// The ExpressLRS receiver in MAVLink mode (`SerialMavlink.cpp`): `rssi` is the uplink link quality × 2.55,
+    /// `remrssi` the uplink RSSI in -dBm, `noise` the uplink SNR in dB (signed). No remote noise.
+    Elrs,
 }
 
 impl Scale {
-    /// The value in dBm, or in % for `Percent`.
-    pub fn value(self, raw: u8) -> f32 {
+    /// The `rssi` field: dBm, or % for `Percent` and `Elrs` (link quality).
+    pub fn signal(self, raw: u8) -> f32 {
         match self {
             Scale::Dbm => f32::from(raw as i8),
             Scale::Percent => f32::from(raw),
             Scale::Sik => f32::from(raw) / 1.9 - 127.0,
+            Scale::Elrs => f32::from(raw) / 2.55,
         }
     }
 
-    pub fn unit(self) -> &'static str {
+    /// The `remrssi` field.
+    pub fn remote(self, raw: u8) -> f32 {
+        match self {
+            Scale::Elrs => -f32::from(raw),
+            _ => self.signal(raw),
+        }
+    }
+
+    /// The `noise` or `remnoise` field in dBm, when the radio sends one.
+    pub fn noise(self, raw: u8) -> Option<f32> {
+        match self {
+            Scale::Percent | Scale::Elrs => None,
+            _ if raw == 0 => None,
+            _ => Some(self.signal(raw)),
+        }
+    }
+
+    pub fn signal_unit(self) -> &'static str {
+        match self {
+            Scale::Percent | Scale::Elrs => "%",
+            _ => "dBm",
+        }
+    }
+
+    pub fn remote_unit(self) -> &'static str {
         if self == Scale::Percent { "%" } else { "dBm" }
     }
 
-    /// Signal minus noise in dB. There is no noise value in the percent scale.
-    pub fn snr(self, signal: u8, noise: u8) -> Option<f32> {
-        (self != Scale::Percent && noise != 0).then(|| self.value(signal) - self.value(noise))
+    /// The names of the `rssi` and `remrssi` values.
+    pub fn names(self) -> (&'static str, &'static str) {
+        match self {
+            Scale::Elrs => ("Link quality", "Uplink RSSI"),
+            _ => ("Signal", "Remote signal"),
+        }
+    }
+
+    /// Signal to noise ratio in dB at this unit.
+    pub fn snr(self, st: &RADIO_STATUS_DATA) -> Option<f32> {
+        match self {
+            Scale::Elrs => Some(f32::from(st.noise as i8)),
+            _ => self.noise(st.noise).map(|n| self.signal(st.rssi) - n),
+        }
+    }
+
+    /// Signal to noise ratio in dB at the other unit.
+    pub fn remote_snr(self, st: &RADIO_STATUS_DATA) -> Option<f32> {
+        self.noise(st.remnoise).map(|n| self.remote(st.remrssi) - n)
+    }
+}
+
+/// A firmware version from AUTOPILOT_VERSION: `flight_sw_version` holds major, minor, patch and the
+/// FIRMWARE_VERSION_TYPE; DroneBridge puts its build number in `middleware_sw_version`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Version {
+    pub major: u8,
+    pub minor: u8,
+    pub patch: u8,
+    pub kind: u8,
+    pub build: u32,
+}
+
+impl Version {
+    pub fn of(a: &AUTOPILOT_VERSION_DATA) -> Version {
+        let [major, minor, patch, kind] = a.flight_sw_version.to_be_bytes();
+        Version {
+            major,
+            minor,
+            patch,
+            kind,
+            build: a.middleware_sw_version,
+        }
+    }
+}
+
+impl std::fmt::Display for Version {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "{}.{}.{}", self.major, self.minor, self.patch)?;
+        match self.kind {
+            0..64 => write!(f, " dev"),
+            64..128 => write!(f, " alpha"),
+            128..192 => write!(f, " beta"),
+            192..255 => write!(f, " RC"),
+            255 => Ok(()),
+        }
     }
 }
 
@@ -113,12 +203,15 @@ impl Quality {
 }
 
 impl Radio {
-    pub fn new(link: u32, now: Instant) -> Radio {
+    pub fn new(system: u8, link: u32, now: Instant) -> Radio {
         Radio {
+            system,
             link,
             params: ParamStore::new(true, true),
             last_seen: now,
             heartbeat: false,
+            version: None,
+            version_asks: 0,
             status: None,
             history: VecDeque::new(),
         }
@@ -155,22 +248,35 @@ impl Radio {
             .map(|(_, st)| st)
     }
 
+    /// DroneBridge sends a HEARTBEAT, and dBm until its settings tell otherwise. SiK radios and the ExpressLRS
+    /// receiver send only RADIO_STATUS; SiK radios use their own system ID.
     pub fn scale(&self) -> Scale {
-        // A SiK radio sends no HEARTBEAT. DroneBridge sends dBm until its settings tell otherwise.
         match self.params.params.get("RADIO_RSSI_DBM") {
-            _ if !self.heartbeat => Scale::Sik,
+            _ if !self.heartbeat && self.system == SIK_SYSTEM => Scale::Sik,
+            _ if !self.heartbeat => Scale::Elrs,
             Some(p) if p.value == 0.0 => Scale::Percent,
             _ => Scale::Dbm,
         }
     }
 
-    /// The quality of the signal that this unit receives.
+    /// The quality of the signal that this unit receives: from the SNR, else from the percent value.
     pub fn quality(&self, st: &RADIO_STATUS_DATA) -> Quality {
         let scale = self.scale();
-        match scale.snr(st.rssi, st.noise) {
+        match scale.snr(st) {
+            _ if scale.signal_unit() == "%" => Quality::of_percent(scale.signal(st.rssi)),
             Some(db) => Quality::of_snr(db),
-            None if scale == Scale::Percent => Quality::of_percent(scale.value(st.rssi)),
             None => Quality::Good,
+        }
+    }
+
+    /// The name of the unit: its role, with its firmware version when it is known.
+    pub fn name(&self) -> String {
+        let role = role(self.mode());
+        match (self.version, self.scale()) {
+            (Some(v), _) => format!("{role}, DroneBridge {v}"),
+            (None, Scale::Sik) => "SiK radio".into(),
+            (None, Scale::Elrs) => "ExpressLRS receiver".into(),
+            _ => role.into(),
         }
     }
 
@@ -450,21 +556,54 @@ mod tests {
     #[test]
     fn signal_scales() {
         // The air unit in dBm mode: 221 is -35 dBm, 159 is -97 dBm.
-        assert_eq!(Scale::Dbm.value(221), -35.0);
-        assert_eq!(Scale::Dbm.snr(221, 159), Some(62.0));
-        assert_eq!(Scale::Percent.value(100), 100.0);
-        assert_eq!(Scale::Percent.snr(100, 50), None);
-        assert!((Scale::Sik.value(190) - -27.0).abs() < 0.01);
-        assert_eq!(Scale::Sik.snr(190, 0), None, "no noise value");
+        let st = |rssi, remrssi, noise, remnoise| RADIO_STATUS_DATA {
+            rssi,
+            remrssi,
+            noise,
+            remnoise,
+            ..Default::default()
+        };
+        // The air unit in dBm mode: 221 is -35 dBm, 159 is -97 dBm.
+        assert_eq!(Scale::Dbm.signal(221), -35.0);
+        assert_eq!(Scale::Dbm.snr(&st(221, 220, 159, 160)), Some(62.0));
+        assert_eq!(Scale::Dbm.remote_snr(&st(221, 220, 159, 160)), Some(60.0));
+        assert_eq!(Scale::Percent.signal(100), 100.0);
+        assert_eq!(Scale::Percent.snr(&st(100, 100, 50, 50)), None);
+        assert!((Scale::Sik.signal(190) - -27.0).abs() < 0.01);
+        assert_eq!(Scale::Sik.snr(&st(190, 190, 0, 0)), None, "no noise value");
+        // ExpressLRS: link quality 80 % (204), uplink RSSI -62 dBm, SNR -3 dB (253).
+        let elrs = st(204, 62, 253, 0);
+        assert_eq!(Scale::Elrs.signal(elrs.rssi), 80.0);
+        assert_eq!(Scale::Elrs.remote(elrs.remrssi), -62.0);
+        assert_eq!(Scale::Elrs.snr(&elrs), Some(-3.0));
+        assert_eq!(Scale::Elrs.remote_snr(&elrs), None);
         assert_eq!(Quality::of_snr(62.0), Quality::Good);
         assert_eq!(Quality::of_snr(15.0), Quality::Weak);
         assert_eq!(Quality::of_loss(12.0), Quality::Bad);
     }
 
     #[test]
+    fn version_from_autopilot_version() {
+        // DroneBridge 2.2.0: major, minor, patch, FIRMWARE_VERSION_TYPE_OFFICIAL; build 18.
+        let a = AUTOPILOT_VERSION_DATA {
+            flight_sw_version: 0x0202_00FF,
+            middleware_sw_version: 18,
+            ..Default::default()
+        };
+        let v = Version::of(&a);
+        assert_eq!((v.major, v.minor, v.patch, v.build), (2, 2, 0, 18));
+        assert_eq!(v.to_string(), "2.2.0");
+        let beta = Version::of(&AUTOPILOT_VERSION_DATA {
+            flight_sw_version: 0x0203_0080,
+            ..Default::default()
+        });
+        assert_eq!(beta.to_string(), "2.3.0 beta");
+    }
+
+    #[test]
     fn radio_status_gives_one_sample_each_second() {
         let t0 = Instant::now();
-        let mut r = Radio::new(1, t0);
+        let mut r = Radio::new(SIK_SYSTEM, 1, t0);
         let st = |rxerrors| RADIO_STATUS_DATA {
             rssi: 221,
             noise: 159,
@@ -481,9 +620,23 @@ mod tests {
         assert_eq!(r.history[0].errors, 5.0);
         assert!(r.current(t0 + Duration::from_secs(4)).is_some());
         assert!(r.current(t0 + Duration::from_secs(6)).is_none());
-        assert_eq!(r.scale(), Scale::Sik, "no HEARTBEAT: a SiK radio");
+        assert_eq!(r.scale(), Scale::Sik, "no HEARTBEAT, system 51: a SiK radio");
+        r.system = 255;
+        assert_eq!(
+            r.scale(),
+            Scale::Elrs,
+            "no HEARTBEAT, other system: the ExpressLRS receiver"
+        );
         r.heartbeat = true;
         assert_eq!(r.scale(), Scale::Dbm, "DroneBridge before its settings are read");
+        assert_eq!(
+            r.quality(&RADIO_STATUS_DATA {
+                rssi: 221,
+                noise: 159,
+                ..Default::default()
+            }),
+            Quality::Good
+        );
     }
 
     /// A PARAM_VALUE as the ground unit sent it: the type bytes, and old bytes of the union above them.
@@ -500,7 +653,7 @@ mod tests {
     #[test]
     fn reads_the_values_of_a_real_ground_unit() {
         let now = Instant::now();
-        let mut r = Radio::new(1, now);
+        let mut r = Radio::new(255, 1, now);
         use MavParamType::*;
         for (i, (name, bits, t)) in [
             ("SYS_ESP32_MODE", 0x0000_0005, MAV_PARAM_TYPE_UINT8),
@@ -528,7 +681,7 @@ mod tests {
     #[test]
     fn writes_are_byte_wise() {
         let now = Instant::now();
-        let mut r = Radio::new(1, now);
+        let mut r = Radio::new(255, 1, now);
         r.params
             .handle(&value("SERIAL_BAUD", 57600, MavParamType::MAV_PARAM_TYPE_INT32, 4), now);
         let target = crate::vehicle::Target {

@@ -6,10 +6,25 @@ All important changes to OxideGroundControl are in this file. The format follows
 
 ## [Unreleased]
 
+## [0.3.3] - 2026-12-07
+
+### Added
+
+- **Telemetry radio:** The version of a DroneBridge unit (2.2.0 and later) from AUTOPILOT_VERSION, in the unit names
+  and the window title. The build number is in the tooltip.
+- **Telemetry radio:** The RADIO_STATUS of an ExpressLRS receiver in MAVLink mode: link quality, uplink RSSI and SNR.
+  A radio without HEARTBEAT is a SiK radio when its system ID is 51, else an ExpressLRS receiver.
+
 ### Changed
 
 - **Connections, Telemetry radios:** Signal and Settings buttons beside the unit dropdown show the signal or the
   settings of the unit, so that each fits in the window. A unit without RADIO_STATUS shows no empty signal graph.
+  A SiK radio or an ExpressLRS receiver shows that it has no settings, without a Read again button.
+
+### Fixed
+
+- **Telemetry radio:** The messages of a telemetry radio (component 68) went also to the command, calibration, log
+  and transfer handlers of the vehicle with the same system ID, for example a DroneBridge air unit.
 
 ## [0.3.2] - 2026-12-07
 
@@ -626,6 +641,7 @@ The first release. The functions are not yet tested on real hardware. Refer to [
 - Under Wine, the Windows exe starts only with `WGPU_BACKEND=vulkan`.
 - More limits are in [TODO.md](https://github.com/Reutertu3/oxidegroundcontrol/blob/master/TODO.md), section 2.2.
 
+[0.3.3]: https://github.com/Reutertu3/oxidegroundcontrol/releases/tag/v0.3.3
 [0.3.2]: https://github.com/Reutertu3/oxidegroundcontrol/releases/tag/v0.3.2
 [0.3.1]: https://github.com/Reutertu3/oxidegroundcontrol/releases/tag/v0.3.1
 [0.3.0]: https://github.com/Reutertu3/oxidegroundcontrol/releases/tag/v0.3.0

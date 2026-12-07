@@ -24,12 +24,22 @@ tests and a simulated bootloader.
    (`manager::tests::dronebridge_write_on_hardware`): confirmed, read back, and the air unit changed the RADIO_STATUS
    format at once. DroneBridge 2.2.0 answers a parameter read by index without the name, thus Oxide asks for the
    whole list again when values are missing. The signal values (RADIO_STATUS in dBm), the link loss and the graphs
-   operated with the same units on 2026-12-07. Still to do:
+   operated with the same units on 2026-12-07, and so did the version from AUTOPILOT_VERSION ("DroneBridge 2.2.0")
+   of the two units. Still to do:
    - Power-cycle a unit after a write and read it again.
    - Move the air unit away until the link is weak. Make sure that SNR and loss change to caution, then warning.
    - Do a test with a SiK radio: it must show from its RADIO_STATUS alone, in the SiK scale.
 9. Setup, ESC: connect the flight controller through a telemetry radio. Make sure that Connect stays disabled
    (operated on 2026-12-07 with a DroneBridge ground unit on USB).
+10. ExpressLRS in MAVLink mode (TX and RX 3.5.0 or later, ESP-based hardware only). Refer to 2.1 for the open work.
+    - TX module on USB: add a serial link at 460800 baud. The TX module goes to MAVLink mode when MAVLink comes in on
+      USB, so the heartbeat of Oxide starts the link. Make sure that telemetry, parameters and a mission upload
+      operate. Use packet rate F1000 (or K1000) for the parameter download.
+    - TX Backpack (1.5.0 or later): set Backpack, Telemetry to WiFi in the ELRS Lua script. The Backpack sends to
+      UDP port 14550 (Listen on UDP 14550). Make sure that the vehicle connects.
+    - On Windows: make sure that the TX module does not reboot or lock up when Oxide opens the port (DTR).
+    - Link loss and packets must show for the link. A RADIO_STATUS of the ExpressLRS receiver (system 255 by default)
+      shows only when the flight controller sends it on to Oxide, in the ExpressLRS scale.
 
 ### 1.2 Flight control (PX4 SITL, ArduPilot SITL and a real vehicle)
 
@@ -269,6 +279,16 @@ against a simulated u-blox receiver on a pseudo-terminal only.
 - ESC (AM32): chips with more than 64 KB of flash (STM32G431). They need the v3 device information of the
   bootloader for the settings address. Oxide refuses their signature.
 - SiK radio firmware. At this time, only flight controllers with the PX4 bootloader can be flashed.
+- ExpressLRS MAVLink link:
+  - Windows: the serialport crate sets DTR on open. The ELRS documentation tells QGroundControl users on Windows to
+    set "Force DTR Low", because DTR can reboot or lock the TX module. An ELRS TX module has no USB identity of its
+    own (CP210x, CH340 or ESP32 USB), so Oxide cannot select it automatically. Possible method: a "DTR low" option
+    for each serial link. Linux sets DTR for a short time on each open; the ELRS documentation tells that Linux
+    operates without a change.
+  - Link quality on the ELRS link itself: the receiver sends its RADIO_STATUS only to the flight controller. With
+    `RSSI_TYPE` = 5, ArduPilot puts the link quality in `RC_CHANNELS.rssi`. Show it as the radio readout when there is
+    no RADIO_STATUS.
+  - A preset "ExpressLRS TX (460800)" in Add a link.
 - Corridor and structure scans in the Plan view. A `.plan` file keeps a survey or a corridor scan of
   QGroundControl only as its waypoints, and a survey made here is not kept as an editable area. Concave survey
   areas are flown across their gaps.

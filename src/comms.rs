@@ -507,6 +507,28 @@ pub struct PortInfo {
     pub autoconnect_baud: Option<u32>,
     pub bootloader: bool,
     pub flight_controller: bool,
+    pub usb: Option<UsbId>,
+}
+
+/// A USB serial interface. It keeps this identity when the system gives it another port name, for example after a
+/// reboot of the device while the old port was still open. The bootloader has another product ID.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UsbId {
+    pub vid: u16,
+    pub pid: u16,
+    pub serial: String,
+    pub interface: Option<u8>,
+}
+
+/// The port where the device `id` is now, when `port` is gone or another device took its name.
+pub fn device_port(port: &str, id: &UsbId, ports: &[PortInfo]) -> Option<String> {
+    if ports.iter().any(|p| p.name == port && p.usb.as_ref() == Some(id)) {
+        return None;
+    }
+    ports
+        .iter()
+        .find(|p| p.usb.as_ref() == Some(id))
+        .map(|p| p.name.clone())
 }
 
 const FLIGHT_CONTROLLER_VIDS: &[u16] = &[0x26ac, 0x2dae, 0x3162, 0x35a7, 0x3185, 0x1fc9];
@@ -554,6 +576,12 @@ pub fn scan_ports() -> Vec<PortInfo> {
                     autoconnect_baud: classify(usb.vid, usb.pid, &product),
                     bootloader: is_bootloader(&product),
                     flight_controller: is_flight_controller(usb.vid, usb.pid),
+                    usb: usb.serial_number.clone().map(|serial| UsbId {
+                        vid: usb.vid,
+                        pid: usb.pid,
+                        serial,
+                        interface: usb.interface,
+                    }),
                     name: p.port_name,
                 }
             }
@@ -562,6 +590,7 @@ pub fn scan_ports() -> Vec<PortInfo> {
                 autoconnect_baud: None,
                 bootloader: false,
                 flight_controller: false,
+                usb: None,
                 name: p.port_name,
             },
         })
@@ -613,6 +642,38 @@ mod tests {
         fn flush(&mut self) -> io::Result<()> {
             panic!("the sender waits for the device");
         }
+    }
+
+    #[test]
+    fn a_device_on_a_new_port_name_is_found_by_its_usb_identity() {
+        let id = |pid, interface| UsbId {
+            vid: 0x1209,
+            pid,
+            serial: "2F003F001651303437373535".into(),
+            interface: Some(interface),
+        };
+        let port = |name: &str, usb: UsbId| PortInfo {
+            name: name.into(),
+            label: String::new(),
+            autoconnect_baud: Some(115200),
+            bootloader: false,
+            flight_controller: true,
+            usb: Some(usb),
+        };
+        let link = id(0x5740, 0);
+        // After a firmware flash the kernel gave the next free names, because ttyACM0 was still open.
+        let gone = [port("/dev/ttyACM1", id(0x5740, 0)), port("/dev/ttyACM2", id(0x5740, 2))];
+        assert_eq!(device_port("/dev/ttyACM0", &link, &gone), Some("/dev/ttyACM1".into()));
+        // Or the name stays, but another interface of the board has it now.
+        let taken = [port("/dev/ttyACM0", id(0x5740, 0)), port("/dev/ttyACM1", id(0x5740, 2))];
+        assert_eq!(device_port("/dev/ttyACM1", &link, &taken), Some("/dev/ttyACM0".into()));
+        // The device is still on its port.
+        assert_eq!(device_port("/dev/ttyACM0", &link, &taken), None);
+        // The bootloader has another product ID: the link waits for the firmware.
+        assert_eq!(
+            device_port("/dev/ttyACM0", &link, &[port("/dev/ttyACM1", id(0x5741, 0))]),
+            None
+        );
     }
 
     #[test]

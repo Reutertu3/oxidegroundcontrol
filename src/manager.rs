@@ -299,13 +299,15 @@ struct Worker {
     /// The last `VehicleCtx::generation` given.
     generation: u64,
     port_first_seen: HashMap<String, Instant>,
+    /// The USB device of each manual serial link, so that the link follows its device to a new port name.
+    link_usb: HashMap<u32, comms::UsbId>,
     /// Ports the user closed; autoconnect skips them until they are unplugged.
     ignored_ports: HashSet<String>,
     last_scan: Option<Instant>,
     last_heartbeat: Option<Instant>,
     sequence: u8,
     /// Manual serial links closed by [`Command::PauseSerial`], reopened when it ends.
-    paused_links: Vec<LinkKind>,
+    paused_links: Vec<(LinkKind, Option<comms::UsbId>)>,
     joystick: Option<Joystick>,
     last_manual: Option<Instant>,
     button_actions: Vec<ButtonAction>,
@@ -389,6 +391,7 @@ impl Worker {
             next_link_id: 1,
             generation: 0,
             port_first_seen: HashMap::new(),
+            link_usb: HashMap::new(),
             ignored_ports: HashSet::new(),
             last_scan: None,
             last_heartbeat: None,
@@ -701,6 +704,7 @@ impl Worker {
                     }
                 }
                 self.links.retain(|l| l.id != id);
+                self.link_usb.remove(&id);
             }
             Command::SetAutoconnect { usb, udp } => {
                 let mut s = self.shared.lock().unwrap();
@@ -718,15 +722,19 @@ impl Worker {
                 self.shared.lock().unwrap().serial_paused = pause;
                 if pause {
                     let serial = |l: &LinkHandle| matches!(l.kind, LinkKind::Serial { .. });
-                    self.paused_links.extend(
-                        self.links
-                            .iter()
-                            .filter(|l| serial(l) && !l.auto)
-                            .map(|l| l.kind.clone()),
-                    );
+                    let paused: Vec<_> = self
+                        .links
+                        .iter()
+                        .filter(|l| serial(l) && !l.auto)
+                        .map(|l| (l.kind.clone(), self.link_usb.remove(&l.id)))
+                        .collect();
+                    self.paused_links.extend(paused);
                     self.links.retain(|l| !serial(l));
                 } else {
-                    for kind in std::mem::take(&mut self.paused_links) {
+                    for (kind, usb) in std::mem::take(&mut self.paused_links) {
+                        if let Some(usb) = usb {
+                            self.link_usb.insert(self.next_link_id, usb);
+                        }
                         self.add_link(kind, false);
                     }
                 }
@@ -757,6 +765,7 @@ impl Worker {
         for p in &ports {
             self.port_first_seen.entry(p.name.clone()).or_insert(now);
         }
+        self.follow_moved_ports(&ports);
 
         let (usb, udp) = {
             let mut s = self.shared.lock().unwrap();
@@ -802,6 +811,42 @@ impl Worker {
                     );
                 }
             }
+        }
+    }
+
+    /// Opens a manual serial link again on the new port name of its device. The link learns its device from the
+    /// first scan that finds its port.
+    fn follow_moved_ports(&mut self, ports: &[PortInfo]) {
+        let mut moved = Vec::new();
+        for l in self.links.iter().filter(|l| !l.auto) {
+            let LinkKind::Serial { port, baud } = &l.kind else {
+                continue;
+            };
+            let Some(id) = self.link_usb.get(&l.id) else {
+                if let Some(usb) = ports.iter().find(|p| &p.name == port).and_then(|p| p.usb.clone()) {
+                    self.link_usb.insert(l.id, usb);
+                }
+                continue;
+            };
+            let Some(new) = comms::device_port(port, id, ports) else {
+                continue;
+            };
+            let used = self
+                .links
+                .iter()
+                .any(|o| !o.auto && matches!(&o.kind, LinkKind::Serial { port, .. } if *port == new));
+            if !used {
+                moved.push((l.id, LinkKind::Serial { port: new, baud: *baud }));
+            }
+        }
+        for (old, kind) in moved {
+            self.links.retain(|l| l.id != old);
+            // An autoconnect link on the new port gives way, as for a link that the user adds.
+            self.links.retain(|l| !(l.auto && same_serial_port(&l.kind, &kind)));
+            if let Some(usb) = self.link_usb.remove(&old) {
+                self.link_usb.insert(self.next_link_id, usb);
+            }
+            self.add_link(kind, false);
         }
     }
 

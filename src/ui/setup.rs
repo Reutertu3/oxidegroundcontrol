@@ -1910,6 +1910,7 @@ mod tests {
             autoconnect_baud: None,
             bootloader: false,
             flight_controller,
+            usb: None,
         };
         let link = |id, kind| LinkView {
             id,

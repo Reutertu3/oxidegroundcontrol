@@ -74,6 +74,14 @@ For each calibration, make sure that:
 WARNING: A failed flash can make the board unserviceable until you flash it again. Do these tests on a board that
 you can recover.
 
+On 2026-12-07, "Reboot vehicle and flash" put ArduCopter 4.7.3 Stable on the JHEMCU H743HD (4.6.2 before), on Linux.
+The vehicle went into its bootloader, the checksum was correct, and ArduPilot kept and converted the parameters.
+After the flash the board came back as ttyACM1 and ttyACM2, because ttyACM0 was still open when it restarted. The
+manual link to ttyACM0 did not open again. In a second flash, ttyACM1 came back as the other USB interface of the
+board, which does not send MAVLink. A manual serial link now keeps the USB device (serial number and interface)
+that it opened first, and follows it to its new port name. In a third flash, the link moved from ttyACM0 to
+ttyACM1 and the vehicle came back. Steps 2, 4, 5 and 7 (ArduPilot, a board with one platform) are done on Linux.
+
 1. Do a flash with the procedure "unplug, push Flash, connect". Make sure that the software finds the bootloader.
 2. Do a flash with "Reboot vehicle and flash" on a vehicle that is connected by USB. Make sure that the button is
    not available on UDP or on a telemetry radio.

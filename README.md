@@ -31,8 +31,8 @@
 
 > [!NOTE]
 > Oxide is in active development. The main ground functions operate on two real ArduPilot flight controllers:
-> connection, parameters, sensor calibration, arm, disarm and flight modes, on Linux and on Windows. Refer to
-> [Tests on real hardware](#tests-on-real-hardware). Flight, missions and firmware flash were tested in SITL only.
+> connection, parameters, sensor calibration, arm, disarm, flight modes and firmware flash, on Linux and on Windows. Refer to
+> [Tests on real hardware](#tests-on-real-hardware). Firmware flash also operates on real hardware. Flight and missions were tested in SITL only.
 > The tests that are still open are in [TODO.md](TODO.md).
 
 ## Features
@@ -101,11 +101,11 @@ The vehicles did not fly in these tests. Test a function with motors only with t
 | Windows package | The portable exe on Windows | ✅ |
 | Vehicle GPS | Fix, satellites, DOP and accuracy from `GPS_RAW_INT`; DGPS from SBAS | ✅ |
 | Firmware | Board name, installed version, versions on the release server | ✅ |
+| Firmware flash | "Reboot vehicle and flash" of ArduCopter Stable on the JHEMCU H743HD: 4.6.2 to 4.7.3 in 25 s, checksum correct, parameters kept | ✅ |
 | ESC (AM32) | Read of four ESCs; write of one setting with read-back; the ESCs use the new settings after a power cycle | ✅ |
 | ESC startup tunes | Decode of the tunes on the ESCs | ✅ |
 | OSD | Read of an HD MSP DisplayPort layout (50 × 18) into the editor | ✅ |
 | NTRIP | Mountpoint list of a public caster; RTCM messages of a real network as test data | ✅ |
-| Firmware flash | | ⏳ Not tested |
 | RTK fix with an RTK receiver | | ⏳ Not tested |
 | Flight, missions, video | | ⏳ Not tested |
 

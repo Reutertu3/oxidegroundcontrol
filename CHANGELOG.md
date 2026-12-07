@@ -6,12 +6,16 @@ All important changes to OxideGroundControl are in this file. The format follows
 
 ## [Unreleased]
 
+## [0.2.7] - 2026-12-07
+
 ### Added
 
 - **Fly, Messages:** The "Time" toggle shows the local time of each message.
 
 ### Fixed
 
+- **Connections:** A manual serial link opens again when its device comes back with another port name, for
+  example ttyACM1 after a firmware flash. The link finds the device by its USB serial number and interface.
 - **Connections:** A USB device that stopped taking data blocked the link manager. Connect and Ignore then did
   nothing. Oxide no longer waits for a serial port to send its data.
 - **Parameters:** ArduPilot sends the parameter list at the `SRn_PARAMS` rate, often 1 Hz. Oxide now asks for the
@@ -555,6 +559,7 @@ The first release. The functions are not yet tested on real hardware. Refer to [
 - Under Wine, the Windows exe starts only with `WGPU_BACKEND=vulkan`.
 - More limits are in [TODO.md](https://github.com/Reutertu3/oxidegroundcontrol/blob/master/TODO.md), section 2.2.
 
+[0.2.7]: https://github.com/Reutertu3/oxidegroundcontrol/releases/tag/v0.2.7
 [0.2.6]: https://github.com/Reutertu3/oxidegroundcontrol/releases/tag/v0.2.6
 [0.2.5]: https://github.com/Reutertu3/oxidegroundcontrol/releases/tag/v0.2.5
 [0.2.4]: https://github.com/Reutertu3/oxidegroundcontrol/releases/tag/v0.2.4

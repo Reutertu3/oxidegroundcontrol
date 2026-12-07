@@ -9,6 +9,7 @@ mod offline;
 mod osd;
 mod params;
 mod plan;
+mod radio;
 mod rtk;
 mod settings;
 mod setup;
@@ -257,6 +258,11 @@ pub struct App {
     /// Setup, ESC: the startup tune page, not the settings page.
     esc_tunes: bool,
     esc_same_tune: bool,
+    /// Connections, Telemetry radios: the shown unit, values that are not written yet, and the unit whose risky
+    /// write waits for a second push.
+    radio_shown: Option<u8>,
+    radio_edits: radio::RadioEdits,
+    radio_confirm: Option<u8>,
     /// The tune preview that plays, and why the last preview, load or save failed (empty: cancelled).
     tune_preview: Option<crate::synth::Playing>,
     tune_tab_error: Option<String>,
@@ -396,6 +402,9 @@ impl App {
             esc_error: None,
             esc_tunes: false,
             esc_same_tune: false,
+            radio_shown: None,
+            radio_edits: Default::default(),
+            radio_confirm: None,
             tune_preview: None,
             tune_tab_error: None,
             log_selected: BTreeSet::new(),

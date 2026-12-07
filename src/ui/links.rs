@@ -16,6 +16,7 @@ pub enum LinksTab {
     Links,
     Ntrip,
     Base,
+    Radios,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
@@ -119,6 +120,7 @@ impl App {
                             format!("NTRIP corrections{}", on(self.ntrip.is_some())),
                         ),
                         (LinksTab::Base, format!("RTK base station{}", on(self.base.is_some()))),
+                        (LinksTab::Radios, format!("Telemetry radios ({})", s.radios.len())),
                     ];
                     for (tab, label) in tabs {
                         let button = egui::Button::selectable(self.links_tab == tab, label)
@@ -138,6 +140,7 @@ impl App {
                         LinksTab::Links => self.links_tab_content(ui, s),
                         LinksTab::Ntrip => self.ntrip_section(ui, v),
                         LinksTab::Base => self.base_section(ui),
+                        LinksTab::Radios => self.radios_section(ui, s),
                     });
             });
         self.show_links = open;

@@ -4,6 +4,23 @@ All important changes to OxideGroundControl are in this file. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version numbers follow
 [Semantic Versioning](https://semver.org/). The text follows ASD-STE100 (Simplified Technical English).
 
+## [Unreleased]
+
+### Added
+
+- **Setup, ESC:** Each ESC setting has a tooltip on its name, on its "(?)" mark and on its control. The tooltip
+  tells what the setting does and when to change it.
+- **Setup, ESC:** A note tells when the selected ESCs have no settings in common (different firmware).
+- **Connections, Telemetry radios:** Read and write the settings of DroneBridge for ESP32 units through MAVLink
+  (component 68): mode, Wi-Fi channel, antenna, serial port, packet size and others, with a tooltip for each setting.
+  A dropdown selects the unit: the ground unit and the air unit over the radio. A setting that can stop the link
+  needs a second push of Write. Tested: the read of a ground and an air unit with DroneBridge 2.2.0.
+
+### Fixed
+
+- **Parameters:** A PARAM_VALUE from another component of the vehicle system, for example a DroneBridge air unit,
+  went into the parameter list of the autopilot. Oxide now uses only the parameters of the autopilot component.
+
 ## [0.3.1] - 2026-12-07
 
 ### Added

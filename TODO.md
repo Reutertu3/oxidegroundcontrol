@@ -19,6 +19,11 @@ tests and a simulated bootloader.
 5. On Linux, start ModemManager or brltty. Make sure that the warning shows in the Connections window.
 6. Remove the user from the `dialout` group. Make sure that the error message tells the user to add it.
 7. Connect two vehicles at the same time. Make sure that each vehicle has its own parameters and mission.
+8. DroneBridge for ESP32 (Connections, Telemetry radios): the read of the ground unit on USB and of the air unit over
+   ESP-NOW operated on 2026-12-07 with DroneBridge 2.2.0. Still to do: write a setting that does not stop the link
+   (for example the signal strength format) to each unit, power-cycle the unit, and read it again. A write of 2.2.0
+   is not tested. DroneBridge 2.2.0 answers a parameter read by index without the name, thus Oxide asks for the
+   whole list again when values are missing.
 
 ### 1.2 Flight control (PX4 SITL, ArduPilot SITL and a real vehicle)
 

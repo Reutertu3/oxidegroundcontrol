@@ -32,6 +32,8 @@ const UDP_DEFAULT_PORT: u16 = 14550;
 const LOST_REMOVE_AFTER: Duration = Duration::from_secs(60);
 const ARDUPILOT_STREAM_HZ: u16 = 4;
 const GCS_SYSTEM_ID: u8 = 255;
+/// A radio without a heartbeat for this time is removed.
+const RADIO_TIMEOUT: Duration = Duration::from_secs(10);
 const GCS_COMPONENT_ID: u8 = 190;
 const MANUAL_CONTROL_PERIOD: Duration = Duration::from_millis(50);
 const TRAFFIC_TIMEOUT: Duration = Duration::from_secs(15);
@@ -98,6 +100,10 @@ pub enum Command {
     Rtcm(Vec<u8>),
     /// Removes a vehicle and everything known about it.
     Forget(u8),
+    /// Reads all settings of the telemetry radio with this system ID.
+    RadioRead(u8),
+    /// Writes one setting of the telemetry radio with this system ID.
+    RadioSet(u8, String, f64),
     /// Closes all links and ends the manager. The sender is dropped when all ports are closed.
     Shutdown(Sender<()>),
 }
@@ -209,6 +215,8 @@ pub struct Shared {
     pub gamepad: Option<(String, Sticks)>,
     pub joystick_target: Option<u8>,
     pub esc: crate::esc::State,
+    /// DroneBridge and other telemetry radios (component 68) by system ID.
+    pub radios: BTreeMap<u8, crate::radio::Radio>,
 }
 
 pub struct Inspected {
@@ -585,6 +593,9 @@ impl Worker {
                     },
                 );
             }
+            if header.component_id == crate::radio::COMPONENT {
+                out.extend(on_radio(&mut s, link, system, msg, now));
+            }
             let is_new_autopilot = match msg {
                 MavMessage::HEARTBEAT(hb)
                     if hb.autopilot != apm::MavAutopilot::MAV_AUTOPILOT_INVALID
@@ -660,7 +671,8 @@ impl Worker {
                 out.extend(on_new_vehicle(v, target, now));
             }
             match msg {
-                MavMessage::PARAM_VALUE(p) => {
+                // Other components, for example a DroneBridge radio, have their own parameters.
+                MavMessage::PARAM_VALUE(p) if header.component_id == target.component => {
                     if let Some(note) = v.params.handle(p, now) {
                         v.vehicle.log(MavSeverity::MAV_SEVERITY_WARNING, note);
                     }
@@ -715,6 +727,26 @@ impl Worker {
             // Closing the channel ends the session.
             Command::EscDisconnect => self.esc = None,
             Command::Forget(id) => forget(&mut self.shared.lock().unwrap(), &[id]),
+            Command::RadioRead(system) => {
+                let out = self
+                    .shared
+                    .lock()
+                    .unwrap()
+                    .radios
+                    .get_mut(&system)
+                    .map(|r| r.params.request_all(radio_target(system), false, Instant::now()));
+                self.send(out.into_iter().flatten());
+            }
+            Command::RadioSet(system, name, value) => {
+                let out = self
+                    .shared
+                    .lock()
+                    .unwrap()
+                    .radios
+                    .get_mut(&system)
+                    .and_then(|r| r.params.set(radio_target(system), &name, value, Instant::now()));
+                self.send(out);
+            }
             // `run` handles it before this.
             Command::Shutdown(_) => {}
             Command::RemoveLink(id) => {
@@ -932,6 +964,10 @@ impl Worker {
                     }
                 }
             }
+            s.radios.retain(|_, r| now - r.last_seen < RADIO_TIMEOUT);
+            for (system, r) in &mut s.radios {
+                out.extend(r.params.tick(radio_target(*system), now).0);
+            }
             for v in s.vehicles.values_mut() {
                 let Some(target) = v.vehicle.target else {
                     continue;
@@ -959,6 +995,40 @@ impl Worker {
         }
         self.send(out);
     }
+}
+
+fn radio_target(system: u8) -> Target {
+    Target {
+        system,
+        component: crate::radio::COMPONENT,
+    }
+}
+
+/// Tracks a telemetry radio by its heartbeat and reads its settings when it is new.
+fn on_radio(s: &mut Shared, link: u32, system: u8, msg: &MavMessage, now: Instant) -> Vec<MavMessage> {
+    match msg {
+        MavMessage::HEARTBEAT(hb) if hb.autopilot == apm::MavAutopilot::MAV_AUTOPILOT_INVALID => {
+            let new = !s.radios.contains_key(&system);
+            let r = s
+                .radios
+                .entry(system)
+                .or_insert_with(|| crate::radio::Radio::new(link, now));
+            r.last_seen = now;
+            r.link = link;
+            if new {
+                // A radio that does not know the parameter protocol only gets the retries of the list.
+                return r.params.request_all(radio_target(system), false, now);
+            }
+        }
+        // DroneBridge 2.2 answers a read by index with an empty name.
+        MavMessage::PARAM_VALUE(p) if !p.param_id.to_str().unwrap_or_default().is_empty() => {
+            if let Some(r) = s.radios.get_mut(&system) {
+                r.params.handle(p, now);
+            }
+        }
+        _ => {}
+    }
+    Vec::new()
 }
 
 fn inspect(
@@ -1416,5 +1486,83 @@ mod tests {
         targets.sort();
         targets.dedup();
         assert_eq!(targets, vec![1, 2]);
+    }
+    /// A DroneBridge air unit has the system ID of the vehicle. Its parameters must not go into the vehicle list.
+    #[test]
+    fn a_dronebridge_unit_has_its_own_parameters() {
+        let manager = Manager::start(
+            egui::Context::default(),
+            LinkSettings {
+                autoconnect_usb: false,
+                udp_listen: false,
+                manual: vec![LinkKind::UdpListen { port: 24651 }],
+            },
+        );
+        let peer = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        peer.set_read_timeout(Some(Duration::from_millis(100))).unwrap();
+        let frame = |component: u8, msg: &MavMessage| {
+            let mut f = Vec::new();
+            let header = MavHeader {
+                system_id: 1,
+                component_id: component,
+                sequence: 0,
+            };
+            mavlink::write_versioned_msg(&mut f, MavlinkVersion::V2, header, msg).unwrap();
+            f
+        };
+        let autopilot = frame(1, &heartbeat(apm::MavAutopilot::MAV_AUTOPILOT_ARDUPILOTMEGA));
+        let radio = frame(
+            crate::radio::COMPONENT,
+            &MavMessage::HEARTBEAT(apm::HEARTBEAT_DATA {
+                mavtype: apm::MavType::MAV_TYPE_ONBOARD_CONTROLLER,
+                autopilot: apm::MavAutopilot::MAV_AUTOPILOT_INVALID,
+                ..Default::default()
+            }),
+        );
+        let mode = |name: &str| {
+            frame(
+                crate::radio::COMPONENT,
+                &MavMessage::PARAM_VALUE(apm::PARAM_VALUE_DATA {
+                    // DroneBridge leaves old bytes above the u8.
+                    param_value: f32::from_bits(0xe104),
+                    param_count: 1,
+                    param_index: 0,
+                    param_id: name.into(),
+                    param_type: apm::MavParamType::MAV_PARAM_TYPE_UINT8,
+                }),
+            )
+        };
+
+        // Oxide asks the new radio for its list.
+        let mut asked = false;
+        let mut buf = [0u8; 2048];
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !asked {
+            assert!(Instant::now() < deadline, "no PARAM_REQUEST_LIST to the radio");
+            peer.send_to(&autopilot, "127.0.0.1:24651").unwrap();
+            peer.send_to(&radio, "127.0.0.1:24651").unwrap();
+            while let Ok(n) = peer.recv(&mut buf) {
+                let msg = mavlink::MavlinkReader::new(&buf[..n]).read_any_message::<MavMessage>();
+                if let Ok((_, MavMessage::PARAM_REQUEST_LIST(r))) = msg {
+                    asked |= (r.target_system, r.target_component) == (1, crate::radio::COMPONENT);
+                }
+            }
+        }
+        peer.send_to(&mode(""), "127.0.0.1:24651").unwrap();
+        peer.send_to(&mode("SYS_ESP32_MODE"), "127.0.0.1:24651").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            {
+                let s = manager.shared.lock().unwrap();
+                if let Some(r) = s.radios.get(&1).filter(|r| r.is_dronebridge()) {
+                    assert_eq!(r.mode(), Some(crate::radio::MODE_ESPNOW_AIR));
+                    assert!(!r.params.params.contains_key(""), "a value without a name");
+                    assert!(!s.vehicles[&1].params.params.contains_key("SYS_ESP32_MODE"));
+                    break;
+                }
+            }
+            assert!(Instant::now() < deadline, "the radio parameter did not arrive");
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 }

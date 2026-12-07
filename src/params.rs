@@ -48,6 +48,9 @@ pub struct ParamStore {
     results: HashMap<String, WriteState>,
     /// PX4 packs integer parameters bit-for-bit into the float field; ArduPilot casts them.
     pub bytewise: bool,
+    /// A retry asks for the whole list again, not for the missing indexes. DroneBridge 2.2 answers a read by index
+    /// without the parameter name.
+    pub list_only: bool,
 }
 
 pub fn decode(raw: f32, ptype: MavParamType, bytewise: bool) -> f64 {
@@ -283,6 +286,14 @@ pub fn is_integer(ptype: MavParamType) -> bool {
 }
 
 impl ParamStore {
+    pub fn new(bytewise: bool, list_only: bool) -> ParamStore {
+        ParamStore {
+            bytewise,
+            list_only,
+            ..Default::default()
+        }
+    }
+
     pub fn loading(&self) -> bool {
         self.loading
     }
@@ -397,7 +408,7 @@ impl ParamStore {
                 self.loading = false;
                 let (got, total) = self.progress();
                 notes.push(format!("Parameter download incomplete: {got} of {total}"));
-            } else if self.total == 0 {
+            } else if self.total == 0 || self.list_only {
                 out.push(MavMessage::PARAM_REQUEST_LIST(apm::PARAM_REQUEST_LIST_DATA {
                     target_system: target.system,
                     target_component: target.component,

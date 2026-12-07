@@ -6,6 +6,13 @@ All important changes to OxideGroundControl are in this file. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **Setup, Motors:** A second slider or Test button could start another motor while one turned. ArduCopter then
+  changed the motor of the running test, but kept the last output of the first motor: it continued to turn while
+  its slider showed zero. Now only the turning motor has enabled controls. Stop, a slider at zero and the
+  propeller check box send zero throttle, so the motor stops at once and not when its test times out.
+
 ## [0.3.3] - 2026-12-07
 
 ### Added

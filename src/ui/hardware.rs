@@ -265,10 +265,19 @@ impl App {
         });
         let param = |n: &str| s.params.params.get(n).map(|p| p.value);
         let rotors = rotors(s.vehicle.firmware == Firmware::Px4, param, Self::motor_count(s));
+        // ArduCopter changes the motor of a running test, but keeps the last output of the motor before. Thus only
+        // the turning motor has enabled controls, and each stop sends zero throttle to it.
+        let running = self
+            .motor_running
+            .filter(|_| self.motor_until.is_some_and(|t| now + ARMED_AFTER_TEST < t));
         self.motor_levels.resize(rotors.len(), 0.0);
         if !ready {
             self.motor_levels.fill(0.0);
+            if let Some(r) = running {
+                self.motor_stop(r);
+            }
         }
+        let free = |i: usize| ready && running.is_none_or(|r| r == i);
         let mut live = self.motor_levels.iter().position(|l| *l > 0.0);
         ui.horizontal_top(|ui| {
             ui.spacing_mut().slider_width = theme::MOTOR_SLIDER;
@@ -279,7 +288,7 @@ impl App {
                     for (i, r) in rotors.iter().enumerate() {
                         ui.label(theme::data(&r.name));
                         ui.label(theme::caption(r.motor.map_or(String::new(), |m| format!("Motor {m}"))));
-                        if ui.add_enabled(ready, egui::Button::new("Test")).clicked() {
+                        if ui.add_enabled(free(i), egui::Button::new("Test")).clicked() {
                             self.motor_levels.fill(0.0);
                             live = None;
                             self.motor_test(i, self.motor_throttle, self.motor_seconds);
@@ -287,15 +296,14 @@ impl App {
                         let slider = egui::Slider::new(&mut self.motor_levels[i], 0.0..=100.0)
                             .suffix(" %")
                             .fixed_decimals(0);
-                        if ui.add_enabled(ready, slider).changed() && self.motor_levels[i] > 0.0 {
-                            // The autopilot runs one motor at a time.
-                            for (j, l) in self.motor_levels.iter_mut().enumerate() {
-                                if j != i {
-                                    *l = 0.0;
-                                }
+                        if ui.add_enabled(free(i), slider).changed() {
+                            if self.motor_levels[i] > 0.0 {
+                                live = Some(i);
+                                self.motor_sent = None;
+                            } else {
+                                live = None;
+                                self.motor_stop(i);
                             }
-                            live = Some(i);
-                            self.motor_sent = None;
                         }
                         ui.end_row();
                     }
@@ -303,12 +311,19 @@ impl App {
             ui.add_space(theme::SPACE_6);
             motor_diagram(ui, &rotors, live);
         });
-        if ui.add_enabled(live.is_some(), egui::Button::new("Stop")).clicked() {
+        if ui
+            .add_enabled(live.is_some() || running.is_some(), egui::Button::new("Stop"))
+            .clicked()
+        {
             self.motor_levels.fill(0.0);
+            if let Some(r) = live.or(running) {
+                self.motor_stop(r);
+            }
             live = None;
         }
         ui.label(theme::caption(
-            "A slider turns its motor while the slider is above zero and this tab is open.",
+            "A slider turns its motor while the slider is above zero and this tab is open. One motor turns at a \
+             time: stop it to test the next motor.",
         ));
         if let Some(i) = live
             && self.motor_sent.is_none_or(|t| now - t >= MOTOR_RESEND)
@@ -320,10 +335,16 @@ impl App {
         }
     }
 
+    /// Zero throttle stops the motor at once. Without it, the motor turns until its test times out.
+    fn motor_stop(&mut self, index: usize) {
+        self.motor_test(index, 0.0, MOTOR_LIVE_TIMEOUT.as_secs_f32());
+    }
+
     /// Turns the motor at `index` in test order for `seconds`.
     fn motor_test(&mut self, index: usize, throttle: f32, seconds: f32) {
         let now = Instant::now();
         self.motor_sent = Some(now);
+        self.motor_running = (throttle > 0.0).then_some(index);
         self.motor_until = Some(now + Duration::from_secs_f32(seconds) + ARMED_AFTER_TEST);
         // Percent throttle. ArduCopter ignores the order (param 6) and always uses the test order.
         let p = [(index + 1) as f32, 0.0, throttle, seconds, 0.0, 0.0, 0.0];

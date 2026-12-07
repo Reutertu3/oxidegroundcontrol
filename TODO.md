@@ -119,6 +119,8 @@ ttyACM1 and the vehicle came back. Steps 2, 4, 5 and 7 (ArduPilot, a board with 
 WARNING: Remove all propellers before the motor test.
 
 1. Do a test of each motor on ArduPilot and on PX4. Make sure that the correct motor turns.
+   On ArduPilot, move the slider of one motor, then try the slider of a second motor. Make sure that only the first
+   motor has enabled controls, and that it stops at once when its slider goes to zero.
 2. Measure the battery voltage with a meter. Use "Set" in the Power tab. Make sure that the reported voltage
    then agrees with the meter.
 3. Connect a gamepad. Enable "Fly with this gamepad". Make sure that the vehicle follows the sticks on ArduPilot.

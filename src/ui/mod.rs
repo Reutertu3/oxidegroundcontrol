@@ -280,6 +280,8 @@ pub struct App {
     motor_sent: Option<Instant>,
     /// The end of the last motor test, with the time the vehicle still reports armed.
     motor_until: Option<Instant>,
+    /// The motor that the last test turns (throttle above zero), in test order.
+    motor_running: Option<usize>,
     show_inspector: bool,
     inspect_sel: Option<(u8, u8, &'static str)>,
     ntrip_config: ntrip::Config,
@@ -420,6 +422,7 @@ impl App {
             motor_levels: Vec::new(),
             motor_sent: None,
             motor_until: None,
+            motor_running: None,
             show_inspector: false,
             inspect_sel: None,
             ntrip_config: settings.ntrip.clone(),

@@ -316,12 +316,19 @@ impl App {
                                         let changed = match f.kind {
                                             Kind::Switch => {
                                                 let mut on = v == 1;
-                                                let c = ui.checkbox(&mut on, f.label).changed();
+                                                let c = ui
+                                                    .horizontal(|ui| {
+                                                        ui.spacing_mut().item_spacing.x = theme::SPACE_1;
+                                                        let c = help(ui.checkbox(&mut on, f.label), f).changed();
+                                                        help_mark(ui, f);
+                                                        c
+                                                    })
+                                                    .inner;
                                                 v = u8::from(on);
                                                 c
                                             }
                                             _ => {
-                                                ui.label(theme::caption(f.label));
+                                                field_label(ui, theme::caption(f.label), f);
                                                 control(ui, i, f, &mut v)
                                             }
                                         };
@@ -519,6 +526,12 @@ impl App {
                     .all(|i| esc::fields(&self.esc_edit[*i].block).any(|f| same(f, o)))
             })
             .collect();
+        if applies.is_empty() {
+            ui.label(theme::caption(
+                "The selected ESCs have no settings in common. Select only ESCs with the same firmware.",
+            ));
+            return;
+        }
         ui.spacing_mut().slider_width = theme::SETTING_SLIDER;
         for (title, fields) in esc::groups(&shown) {
             let fields: Vec<&Field> = fields.iter().filter(|f| applies.iter().any(|a| same(a, f))).collect();
@@ -537,7 +550,7 @@ impl App {
                             e.block[f.offset] != e.base[f.offset]
                         });
                         let label = RichText::new(f.label);
-                        ui.label(if changed { label.color(theme::command()) } else { label });
+                        field_label(ui, if changed { label.color(theme::command()) } else { label }, f);
                         let edited = ui
                             .add_enabled_ui(!esc::ignored(f.offset, &shown), |ui| control(ui, usize::MAX, f, &mut v))
                             .inner;
@@ -564,11 +577,31 @@ impl App {
 }
 
 /// The control of a setting. True when the user changed the value. `id` (the ESC card) keeps the controls apart.
+/// Shows the help of the setting while the pointer is on `r`, also when the control is disabled.
+fn help(r: egui::Response, f: &Field) -> egui::Response {
+    r.on_hover_text(f.help).on_disabled_hover_text(f.help)
+}
+
+/// A small mark after the label that shows the help of the setting.
+fn help_mark(ui: &mut egui::Ui, f: &Field) {
+    let mark = ui.add(egui::Label::new(theme::caption("(?)")).selectable(false));
+    help(mark.on_hover_cursor(egui::CursorIcon::Help), f);
+}
+
+/// The label of a setting, with the help on the label and on the mark.
+fn field_label(ui: &mut egui::Ui, label: RichText, f: &Field) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = theme::SPACE_1;
+        help(ui.add(egui::Label::new(label).selectable(false)), f);
+        help_mark(ui, f);
+    });
+}
+
 fn control(ui: &mut egui::Ui, id: usize, f: &Field, v: &mut u8) -> bool {
     match f.kind {
         Kind::Switch => {
             let mut on = *v == 1;
-            let changed = ui.checkbox(&mut on, "").changed();
+            let changed = help(ui.checkbox(&mut on, ""), f).changed();
             if changed {
                 *v = u8::from(on);
             }
@@ -576,24 +609,26 @@ fn control(ui: &mut egui::Ui, id: usize, f: &Field, v: &mut u8) -> bool {
         }
         Kind::Choice(options) => {
             let before = *v;
-            egui::ComboBox::from_id_salt(("esc_field", id, f.offset))
+            let combo = egui::ComboBox::from_id_salt(("esc_field", id, f.offset))
                 .selected_text(f.text(*v))
                 .show_ui(ui, |ui| {
                     for (i, o) in options.iter().enumerate() {
                         ui.selectable_value(v, f.first + i as u8, *o);
                     }
                 });
+            help(combo.response, f);
             *v != before
         }
         Kind::Values(options) => {
             let before = *v;
-            egui::ComboBox::from_id_salt(("esc_field", id, f.offset))
+            let combo = egui::ComboBox::from_id_salt(("esc_field", id, f.offset))
                 .selected_text(f.text(*v))
                 .show_ui(ui, |ui| {
                     for (raw, o) in options {
                         ui.selectable_value(v, *raw, *o);
                     }
                 });
+            help(combo.response, f);
             *v != before
         }
         Kind::Number { min, max, step, .. } => {
@@ -603,7 +638,7 @@ fn control(ui: &mut egui::Ui, id: usize, f: &Field, v: &mut u8) -> bool {
                     .step_by(f64::from(step))
                     .clamping(egui::SliderClamping::Edits)
                     .show_value(false);
-                let changed = ui.add(slider).changed();
+                let changed = help(ui.add(slider), f).changed();
                 ui.label(theme::data(f.text(*v)));
                 changed
             })

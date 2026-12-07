@@ -1,5 +1,5 @@
-//! Experimental: AM32, BLHeli_S and Bluejay ESC settings through the ArduPilot BLHeli pass-through (SERVO_BLH_*), on a USB
-//! link.
+//! Experimental: AM32, BLHeli_S and Bluejay ESC settings through the ArduPilot BLHeli pass-through (SERVO_BLH_*),
+//! on a USB link.
 //!
 //! The flight controller switches its MAVLink port to the ESC protocols when it gets an MSP command. MSP
 //! SET_PASSTHROUGH starts the 4-way interface, which reaches the bootloader of each ESC on its motor signal wire.
@@ -662,6 +662,8 @@ pub struct Field {
     min_firmware: u16,
     /// Other conditions on the block, for example the hardware of the layout.
     only: fn(&[u8]) -> bool,
+    /// What the setting does and when to change it, for the tooltip.
+    pub help: &'static str,
 }
 
 const fn field(offset: usize, label: &'static str, kind: Kind) -> Field {
@@ -674,6 +676,7 @@ const fn field(offset: usize, label: &'static str, kind: Kind) -> Field {
         max_layout: u8::MAX,
         min_firmware: 0,
         only: |_| true,
+        help: "",
     }
 }
 
@@ -744,6 +747,11 @@ impl Field {
         self
     }
 
+    const fn help(mut self, text: &'static str) -> Self {
+        self.help = text;
+        self
+    }
+
     const fn only(mut self, when: fn(&[u8]) -> bool) -> Self {
         self.only = when;
         self
@@ -804,13 +812,32 @@ impl Field {
 type Groups = &'static [(&'static str, &'static [Field])];
 
 /// The settings of each ESC on its own.
-const AM32_PER_ESC: &[Field] = &[switch(0x11, "Reversed"), switch(0x12, "3D mode")];
+const AM32_PER_ESC: &[Field] = &[
+    switch(0x11, "Reversed").help(
+        "Reverses the turn direction of this motor. Use it when a motor turns the \
+        wrong way: you do not need to change the motor wires.",
+    ),
+    switch(0x12, "3D mode").help(
+        "Bidirectional mode: the centre throttle stops the motor, lower values \
+        turn it backwards. Use it only if the flight controller is set for it \
+        (ArduPilot: SERVO_BLH_3DMASK), and never for a normal multicopter \
+        flight.",
+    ),
+];
 const BLHELI_S_PER_ESC: &[Field] = &[choice(
     0x0b,
     "Direction",
     &["Normal", "Reversed", "Bidirectional", "Bidirectional reversed"],
 )
-.from(1)];
+.from(1)
+.help(
+    "The turn direction of this motor. If a motor turns the wrong way, select \
+    Reversed: you do not need to change the motor wires. Bidirectional (3D) \
+    lets the motor turn in the two directions: the centre throttle stops the \
+    motor. Use Bidirectional only if the flight controller is set for it \
+    (ArduPilot: SERVO_BLH_3DMASK), and never for a normal multicopter \
+    flight.",
+)];
 
 /// Bluejay has the direction of BLHeli_S. Only some layouts have an LED (the configurator checks the first letter
 /// of the layout name).
@@ -830,7 +857,8 @@ const BLUEJAY_PER_ESC: &[Field] = &[
             (0x3f, "White"),
         ],
     )
-    .only(|b| b"EJMQU".contains(&b[0x41])),
+    .only(|b| b"EJMQU".contains(&b[0x41]))
+    .help("The colour of the LED on the ESC. Only some ESC layouts have an LED."),
 ];
 
 pub fn per_esc(settings: &[u8]) -> impl Iterator<Item = &'static Field> + '_ {
@@ -858,8 +886,20 @@ const BLUEJAY_GROUPS: Groups = &[
     (
         "Motor",
         &[
-            num(0x04, "Minimum startup power", 0, 255, "").scaled(1000.0 / 2047.0, 1000.0, 0),
-            num(0x07, "Maximum startup power", 1, 75, "").scaled(4.0, 1000.0, 0),
+            num(0x04, "Minimum startup power", 0, 255, "")
+                .scaled(1000.0 / 2047.0, 1000.0, 0)
+                .help(
+                    "The power at which the motor starts to turn, on a throttle scale of 1000 \
+                    to 2000. Increase it if a motor does not start smoothly or stutters at \
+                    arming. Decrease it if the motors twitch too much at the start.",
+                ),
+            num(0x07, "Maximum startup power", 1, 75, "")
+                .scaled(4.0, 1000.0, 0)
+                .help(
+                    "The highest power while the motor starts and turns slowly, on a throttle \
+                    scale of 1000 to 2000. Increase it for heavy propellers or low-KV motors \
+                    that do not start. Too much power can cause a desync at the start.",
+                ),
             choice(
                 0x09,
                 "Rampup power",
@@ -879,6 +919,12 @@ const BLUEJAY_GROUPS: Groups = &[
                     "12x",
                     "13x (less protection)",
                 ],
+            )
+            .help(
+                "Limits the power at low motor speed in relation to the speed. 1x gives \
+                the most protection against desync and current spikes during a fast \
+                throttle increase from low speed. Higher values give more punch from low \
+                speed. Off gives no limit.",
             ),
             choice(
                 0x15,
@@ -891,17 +937,54 @@ const BLUEJAY_GROUPS: Groups = &[
                     "30° (high)",
                 ],
             )
-            .from(1),
-            choice(0x1f, "Demag compensation", &["Off", "Low", "High"]).from(1),
-            switch(0x06, "Dithering").layouts(0, 207),
+            .from(1)
+            .help(
+                "When the ESC switches to the next motor coil, before the rotor reaches \
+                it. More timing gives more speed and power, but more current and heat. \
+                Less timing is more efficient and smooth. Medium high suits most \
+                multicopter motors. Increase it only if a motor desyncs at high speed.",
+            ),
+            choice(0x1f, "Demag compensation", &["Off", "Low", "High"])
+                .from(1)
+                .help(
+                    "Protects against desync: after a fast throttle increase, the motor coils \
+                    can stay magnetised and hide the rotor position from the ESC. Demag \
+                    compensation then cuts the power for a short time. High gives the most \
+                    protection, with a little less punch. Use High for large propellers or \
+                    low-KV motors that desync.",
+                ),
+            switch(0x06, "Dithering").layouts(0, 207).help(
+                "Makes the low throttle steps finer: the ESC alternates between two power \
+                values. It gives smoother motors at low throttle. Bluejay 0.21 and later \
+                do not have this setting.",
+            ),
             values(
                 0x0a,
                 "PWM frequency",
                 &[(24, "24 kHz"), (48, "48 kHz"), (96, "96 kHz"), (0, "Dynamic")],
             )
-            .layouts(209, u8::MAX),
-            num(0x2c, "Dynamic PWM: 96 to 48 kHz threshold", 0, 255, "").layouts(209, u8::MAX),
-            num(0x2b, "Dynamic PWM: 48 to 24 kHz threshold", 0, 255, "").layouts(209, u8::MAX),
+            .layouts(209, u8::MAX)
+            .help(
+                "How often the ESC switches the motor power each second. 24 kHz gives the \
+                finest throttle steps and the most low-speed torque. 96 kHz gives \
+                smoother and quieter motors, with coarser throttle steps and more heat \
+                in the ESC. 48 kHz is between the two. Dynamic changes the frequency \
+                with the throttle: 96 kHz at low throttle, 48 kHz at medium throttle and \
+                24 kHz at high throttle.",
+            ),
+            num(0x2c, "Dynamic PWM: 96 to 48 kHz threshold", 0, 255, "")
+                .layouts(209, u8::MAX)
+                .help(
+                    "With dynamic PWM: the throttle at which the ESC changes from 96 kHz to \
+                    48 kHz, from 0 to 255 (255 is full throttle). This value must not be \
+                    above the 48 to 24 kHz threshold.",
+                ),
+            num(0x2b, "Dynamic PWM: 48 to 24 kHz threshold", 0, 255, "")
+                .layouts(209, u8::MAX)
+                .help(
+                    "With dynamic PWM: the throttle at which the ESC changes from 48 kHz to \
+                    24 kHz, from 0 to 255 (255 is full throttle).",
+                ),
         ],
     ),
     (
@@ -909,27 +992,68 @@ const BLUEJAY_GROUPS: Groups = &[
         &[
             choice(0x29, "Power rating", &["1S", "2S+"])
                 .from(1)
-                .layouts(206, u8::MAX),
+                .layouts(206, u8::MAX)
+                .help(
+                    "Select 1S only for a 1S battery. With 1S, the ESC does not reset when \
+                    the supply voltage drops under load. For 2S and more, keep 2S+: then the \
+                    ESC resets safely at a voltage that is too low.",
+                ),
             choice(
                 0x23,
                 "Temperature protection",
                 &[
                     "Off", "80 °C", "90 °C", "100 °C", "110 °C", "120 °C", "130 °C", "140 °C",
                 ],
+            )
+            .help(
+                "The ESC reduces the motor power when its temperature is above this \
+                limit. This protects the ESC, but the model can lose thrust in the air. \
+                Off gives full power at all temperatures.",
             ),
-            switch(0x2a, "Force EDT arm").layouts(207, u8::MAX),
+            switch(0x2a, "Force EDT arm").layouts(207, u8::MAX).help(
+                "The ESC arms only after the flight controller turns on extended DShot \
+                telemetry (EDT). This prevents a start of the motors by a wrong signal. \
+                If the flight controller does not turn on EDT (ArduPilot: \
+                SERVO_DSHOT_ESC), the motors do not start.",
+            ),
         ],
     ),
     (
         "Brake",
-        &[switch(0x27, "Brake on stop"), num(0x10, "Braking strength", 0, 255, "")],
+        &[
+            switch(0x27, "Brake on stop").help(
+                "At zero throttle, the ESC brakes the motor with the braking strength: \
+                the motor stops fast and resists turning. Keep it off on a multicopter.",
+            ),
+            num(0x10, "Braking strength", 0, 255, "").help(
+                "How strongly the ESC brakes the motor when the throttle decreases, and \
+                at zero throttle with brake on stop. 255 gives the fastest response. \
+                Lower values give softer stops and smaller current spikes, for example \
+                with large propellers.",
+            ),
+        ],
     ),
     (
         "Beeps",
         &[
-            num(0x1b, "Beep strength", 0, 255, ""),
-            num(0x1c, "Beacon strength", 0, 255, ""),
-            choice(0x1d, "Beacon delay", &["1 min", "2 min", "5 min", "10 min", "Infinite"]).from(1),
+            num(0x1b, "Beep strength", 0, 255, "").help(
+                "The loudness of the beeps at power-on and arming. Low values are quiet. \
+                The beeps drive current through the motor: high values make the ESC and \
+                the motor warm when the beeps continue for a long time. 0 turns the \
+                beeps off.",
+            ),
+            num(0x1c, "Beacon strength", 0, 255, "").help(
+                "The loudness of the beacon: the beeps that help you find a lost model. \
+                The beacon starts when the ESC gets no signal for the beacon delay. A \
+                loud beacon is easier to find, but it uses more battery and makes the \
+                motor warm. 0 turns the beacon off.",
+            ),
+            choice(0x1d, "Beacon delay", &["1 min", "2 min", "5 min", "10 min", "Infinite"])
+                .from(1)
+                .help(
+                    "The time without a throttle signal before the beacon starts. Infinite \
+                    turns the beacon off.",
+                ),
         ],
     ),
 ];
@@ -948,31 +1072,77 @@ const BLHELI_S_GROUPS: Groups = &[
                     "1.25", "1.50",
                 ],
             )
-            .from(1),
+            .from(1)
+            .help(
+                "The maximum power while the motor starts from a stop. Increase it if a \
+                motor with large or heavy propellers does not start or shakes at the \
+                start. Too much power can cause a desync or a hard jerk at the start.",
+            ),
             choice(
                 0x15,
                 "Motor timing",
                 &["Low", "Medium low", "Medium", "Medium high", "High"],
             )
-            .from(1),
-            choice(0x1f, "Demag compensation", &["Off", "Low", "High"]).from(1),
-            switch(0x24, "Low RPM power protection"),
-            switch(0x27, "Brake on stop"),
+            .from(1)
+            .help(
+                "When the ESC switches to the next motor coil, before the rotor reaches \
+                it. More timing gives more speed and power, but more current and heat. \
+                Less timing is more efficient and smooth. Medium high suits most \
+                multicopter motors. Increase it only if a motor desyncs at high speed.",
+            ),
+            choice(0x1f, "Demag compensation", &["Off", "Low", "High"])
+                .from(1)
+                .help(
+                    "Protects against desync: after a fast throttle increase, the motor coils \
+                    can stay magnetised and hide the rotor position from the ESC. Demag \
+                    compensation then cuts the power for a short time. High gives the most \
+                    protection, with a little less punch. Use High for large propellers or \
+                    low-KV motors that desync.",
+                ),
+            switch(0x24, "Low RPM power protection").help(
+                "Limits the power at low motor speed, which protects a blocked or slow \
+                motor from too much current. Turn it off only if a low-KV motor on a low \
+                battery voltage cannot get to full power.",
+            ),
+            switch(0x27, "Brake on stop").help(
+                "At zero throttle, the ESC shorts the motor coils: the motor stops fast \
+                and resists turning. Keep it off on a multicopter. Use it for folding \
+                propellers on an aeroplane.",
+            ),
             choice(
                 0x23,
                 "Temperature protection",
                 &[
                     "Off", "80 °C", "90 °C", "100 °C", "110 °C", "120 °C", "130 °C", "140 °C",
                 ],
+            )
+            .help(
+                "The ESC reduces the motor power when its temperature is above this \
+                limit. This protects the ESC, but the model can lose thrust in the air. \
+                Off gives full power at all temperatures.",
             ),
         ],
     ),
     (
         "Beeps",
         &[
-            num(0x1b, "Beep strength", 1, 255, ""),
-            num(0x1c, "Beacon strength", 1, 255, ""),
-            choice(0x1d, "Beacon delay", &["1 min", "2 min", "5 min", "10 min", "Infinite"]).from(1),
+            num(0x1b, "Beep strength", 1, 255, "").help(
+                "The loudness of the beeps at power-on and arming. Low values are quiet. \
+                The beeps drive current through the motor: high values make the ESC and \
+                the motor warm when the beeps continue for a long time.",
+            ),
+            num(0x1c, "Beacon strength", 1, 255, "").help(
+                "The loudness of the beacon: the beeps that help you find a lost model. \
+                The beacon starts when the ESC gets no signal for the beacon delay. A \
+                loud beacon is easier to find, but it uses more battery and makes the \
+                motor warm.",
+            ),
+            choice(0x1d, "Beacon delay", &["1 min", "2 min", "5 min", "10 min", "Infinite"])
+                .from(1)
+                .help(
+                    "The time without a throttle signal before the beacon starts. Infinite \
+                    turns the beacon off.",
+                ),
         ],
     ),
 ];
@@ -981,72 +1151,194 @@ const AM32_GROUPS: Groups = &[
     (
         "Essentials",
         &[
-            choice(0x2e, "Protocol", &["Auto", "DShot", "Servo", "Serial", "EDT arm"]),
-            switch(0x07, "Disable stick calibration"),
+            choice(0x2e, "Protocol", &["Auto", "DShot", "Servo", "Serial", "EDT arm"]).help(
+                "The throttle signal from the flight controller. Auto finds the signal at \
+                power-on. Select a protocol only if the automatic detection fails. EDT \
+                arm: DShot, and the ESC arms only after the flight controller turns on \
+                extended DShot telemetry.",
+            ),
+            switch(0x07, "Disable stick calibration").help(
+                "With a servo PWM signal, the ESC learns the throttle range at power-on \
+                when the throttle is high. Turn on this setting to prevent an accidental \
+                calibration. DShot does not use it.",
+            ),
         ],
     ),
     (
         "Motor",
         &[
-            switch(0x16, "Stuck rotor protection"),
-            switch(0x1d, "Stall protection"),
-            switch(0x27, "Hall sensors"),
-            switch(0x1f, "30 ms interval telemetry"),
-            switch(0x14, "Complementary PWM"),
-            choice(0x15, "PWM type", &["Fixed", "Variable", "By RPM"]),
-            switch(0x2f, "Auto timing advance"),
-            num(0x17, "Timing advance", 10, 42, "°").scaled(0.9375, -9.375, 1),
-            num(0x19, "Startup power", 50, 150, "%"),
-            num(0x1a, "Motor KV", 0, 255, "").scaled(40.0, 20.0, 0),
-            num(0x1b, "Motor poles", 2, 36, "").step(2),
-            num(0x1e, "Beep volume", 0, 11, ""),
-            num(0x18, "PWM frequency", 8, 144, "kHz"),
+            switch(0x16, "Stuck rotor protection").help(
+                "Stops the motor when it does not turn after some start attempts, for \
+                example when the propeller is blocked. This protects the motor and the \
+                ESC from heat.",
+            ),
+            switch(0x1d, "Stall protection").help(
+                "Increases the power when the motor speed becomes too low under load, so \
+                that the motor does not stop. This is for crawlers and other slow \
+                vehicles. Keep it off on a multicopter.",
+            ),
+            switch(0x27, "Hall sensors").help(
+                "Uses the hall sensors of a sensored motor for the rotor position. Turn \
+                it on only if the motor has hall sensors and they are connected.",
+            ),
+            switch(0x1f, "30 ms interval telemetry").help(
+                "Sends the telemetry (voltage, current, temperature, speed) on the \
+                telemetry wire every 30 ms without a request. Use it only if the flight \
+                controller does not request the telemetry.",
+            ),
+            switch(0x14, "Complementary PWM").help(
+                "Drives the low-side switches while the power is off (active \
+                freewheeling). This gives less heat and a faster response when the \
+                throttle decreases. Keep it on unless the ESC hardware needs it off.",
+            ),
+            choice(0x15, "PWM type", &["Fixed", "Variable", "By RPM"]).help(
+                "Fixed: the ESC always uses the PWM frequency. Variable and By RPM: the \
+                ESC changes the frequency with the motor speed, and By RPM does not use \
+                the PWM frequency setting.",
+            ),
+            switch(0x2f, "Auto timing advance").help(
+                "The ESC sets the timing advance automatically from the motor behaviour. \
+                The timing advance setting then has no effect.",
+            ),
+            num(0x17, "Timing advance", 10, 42, "°").scaled(0.9375, -9.375, 1).help(
+                "When the ESC switches to the next motor coil, before the rotor reaches \
+                it. More timing gives more speed and power, but more current and heat. \
+                15 to 22.5° suits most multicopter motors. Increase it only if a motor \
+                desyncs at high speed.",
+            ),
+            num(0x19, "Startup power", 50, 150, "%").help(
+                "The power while the motor starts from a stop. Increase it if a motor \
+                with large or heavy propellers does not start or shakes at the start. \
+                Too much power can cause a desync or a jerk.",
+            ),
+            num(0x1a, "Motor KV", 0, 255, "").scaled(40.0, 20.0, 0).help(
+                "The KV value on the motor label (speed in rpm per volt). Set the value \
+                of your motor: AM32 uses it to calculate the motor speed.",
+            ),
+            num(0x1b, "Motor poles", 2, 36, "").step(2).help(
+                "The number of magnets in the motor bell. Count them, or refer to the \
+                motor data: most 22xx and larger motors have 14, small motors often 12. \
+                AM32 uses it to calculate the motor speed.",
+            ),
+            num(0x1e, "Beep volume", 0, 11, "")
+                .help("The loudness of the beeps at power-on and arming, from 0 (off) to 11."),
+            num(0x18, "PWM frequency", 8, 144, "kHz").help(
+                "How often the ESC switches the motor power each second. Higher values \
+                give smoother and quieter motors, but more heat in the ESC. Lower values \
+                give more low-speed torque. 24 kHz suits most multicopters.",
+            ),
             choice(
                 0x0e,
                 "Demag compensation",
                 &["Off", "Coast only", "1/32 power cut", "1/16 power cut", "1/8 power cut"],
             )
-            .since(4, 222),
+            .since(4, 222)
+            .help(
+                "Protects against desync: after a fast throttle increase, the motor coils \
+                can stay magnetised and hide the rotor position. Coast only lets the \
+                motor coast; the power cuts are stronger protection with less punch. Use \
+                a stronger value for large propellers or low-KV motors that desync.",
+            ),
         ],
     ),
     (
         "Extended",
         &[
-            num(0x05, "Ramp rate", 1, 250, "% duty cycle per ms").scaled(0.1, 0.0, 1),
-            num(0x06, "Minimum duty cycle", 0, 50, "%").scaled(0.5, 0.0, 1),
+            num(0x05, "Ramp rate", 1, 250, "% duty cycle per ms")
+                .scaled(0.1, 0.0, 1)
+                .help(
+                    "The maximum power increase per millisecond. Lower values give a softer \
+                    throttle response and prevent a desync with heavy propellers. Higher \
+                    values give a faster response.",
+                ),
+            num(0x06, "Minimum duty cycle", 0, 50, "%").scaled(0.5, 0.0, 1).help(
+                "The lowest power while the motor turns. Increase it if the motor stops \
+                or stutters at low throttle.",
+            ),
         ],
     ),
     (
         "Limits",
         &[
-            choice(0x24, "Low voltage cutoff", &["Off", "Cell based", "Absolute"]),
-            num(0x25, "Cutoff voltage per cell", 0, 100, "V").scaled(0.01, 2.5, 2),
-            num(0x08, "Absolute cutoff voltage", 2, 200, "V").scaled(0.5, 0.0, 1),
-            num(0x2b, "Temperature limit", 70, 141, "°C").off_at(141),
-            num(0x2c, "Current limit", 1, 101, "A").scaled(2.0, 0.0, 0).off_at(101),
+            choice(0x24, "Low voltage cutoff", &["Off", "Cell based", "Absolute"]).help(
+                "Reduces the power when the battery voltage is too low. Cell based uses \
+                the cell count that the ESC finds at power-on; Absolute uses a fixed \
+                voltage. On an aircraft, a cutoff in the air can cause a crash: use the \
+                battery failsafe of the flight controller instead, and keep this off.",
+            ),
+            num(0x25, "Cutoff voltage per cell", 0, 100, "V")
+                .scaled(0.01, 2.5, 2)
+                .help(
+                    "With a cell-based cutoff: the voltage of one cell at which the ESC \
+                    reduces the power.",
+                ),
+            num(0x08, "Absolute cutoff voltage", 2, 200, "V")
+                .scaled(0.5, 0.0, 1)
+                .help(
+                    "With an absolute cutoff: the battery voltage at which the ESC reduces \
+                    the power.",
+                ),
+            num(0x2b, "Temperature limit", 70, 141, "°C").off_at(141).help(
+                "The ESC reduces the motor power above this temperature. This protects \
+                the ESC, but the model can lose thrust in the air. The highest value \
+                turns the limit off.",
+            ),
+            num(0x2c, "Current limit", 1, 101, "A")
+                .scaled(2.0, 0.0, 0)
+                .off_at(101)
+                .help(
+                    "The ESC reduces the motor power above this current. It needs a current \
+                    sensor on the ESC. The highest value turns the limit off.",
+                ),
         ],
     ),
     (
         "Current control",
         &[
-            num(0x09, "Current P", 0, 255, "").scaled(2.0, 0.0, 0),
-            num(0x0a, "Current I", 0, 255, ""),
-            num(0x0b, "Current D", 0, 255, "").scaled(2.0, 0.0, 0),
+            num(0x09, "Current P", 0, 255, "").scaled(2.0, 0.0, 0).help(
+                "The proportional gain of the current limit. Keep the default unless the \
+                current limit oscillates. Only used with a current limit.",
+            ),
+            num(0x0a, "Current I", 0, 255, "").help(
+                "The integral gain of the current limit. Keep the default unless the \
+                current limit oscillates. Only used with a current limit.",
+            ),
+            num(0x0b, "Current D", 0, 255, "").scaled(2.0, 0.0, 0).help(
+                "The derivative gain of the current limit. Keep the default unless the \
+                current limit oscillates. Only used with a current limit.",
+            ),
         ],
     ),
     (
         "Sinusoidal startup",
         &[
-            switch(0x13, "Sinusoidal startup"),
-            num(0x28, "Sine mode range", 5, 25, "%"),
-            num(0x2d, "Sine mode power", 1, 10, ""),
+            switch(0x13, "Sinusoidal startup").help(
+                "Starts the motor with a smooth sine drive up to the sine mode range, \
+                then changes to the normal drive. It gives a quiet and smooth start, for \
+                example for gimbals, cars or large propellers.",
+            ),
+            num(0x28, "Sine mode range", 5, 25, "%").help(
+                "With sinusoidal startup: the throttle in percent up to which the ESC \
+                uses the sine drive.",
+            ),
+            num(0x2d, "Sine mode power", 1, 10, "").help(
+                "With sinusoidal startup: the power of the sine drive. Increase it if the \
+                motor does not start in sine mode.",
+            ),
         ],
     ),
     (
         "Brake",
         &[
-            choice(0x1c, "Brake on stop", &["Off", "Brake on stop", "Active brake"]),
-            switch(0x26, "Car type reverse braking"),
+            choice(0x1c, "Brake on stop", &["Off", "Brake on stop", "Active brake"]).help(
+                "At zero throttle: Off lets the motor turn freely. Brake on stop shorts \
+                the motor coils, so the motor stops fast. Active brake holds the motor \
+                with the active brake power. Keep it off on a multicopter.",
+            ),
+            switch(0x26, "Car type reverse braking").help(
+                "In bidirectional mode, like a car ESC: the first reverse throttle \
+                brakes, and reverse starts only after the throttle returned to neutral.",
+            ),
             choice(
                 0x0d,
                 "Brake on zero throttle",
@@ -1063,21 +1355,44 @@ const AM32_GROUPS: Groups = &[
                     "Brake on stop after 7 s",
                 ],
             )
-            .since(4, 0),
-            num(0x29, "Brake strength", 1, 10, ""),
-            num(0x2a, "Running brake level", 1, 10, ""),
+            .since(4, 0)
+            .help(
+                "What the ESC does at zero throttle: coast, brake, or coast first and \
+                brake after the selected time. Default uses the brake on stop setting.",
+            ),
+            num(0x29, "Brake strength", 1, 10, "").help(
+                "In bidirectional car mode: the brake force at neutral throttle (drag \
+                brake).",
+            ),
+            num(0x2a, "Running brake level", 1, 10, "").help(
+                "In bidirectional car mode: the brake force when the throttle decreases \
+                while the motor turns.",
+            ),
             num(0x0c, "Active brake power", 0, 10, "%")
                 .scaled(0.5, 0.0, 1)
-                .off_at(0),
+                .off_at(0)
+                .help("With active brake: the power that holds the stopped motor."),
         ],
     ),
     (
         "Servo",
         &[
-            num(0x20, "Low threshold", 0, 255, "µs").scaled(2.0, 750.0, 0),
-            num(0x21, "High threshold", 0, 255, "µs").scaled(2.0, 1750.0, 0),
-            num(0x22, "Neutral", 0, 255, "µs").scaled(1.0, 1374.0, 0),
-            num(0x23, "Dead band", 0, 100, ""),
+            num(0x20, "Low threshold", 0, 255, "µs").scaled(2.0, 750.0, 0).help(
+                "With a servo PWM signal: the pulse width for zero throttle. Stick \
+                calibration sets it automatically.",
+            ),
+            num(0x21, "High threshold", 0, 255, "µs").scaled(2.0, 1750.0, 0).help(
+                "With a servo PWM signal: the pulse width for full throttle. Stick \
+                calibration sets it automatically.",
+            ),
+            num(0x22, "Neutral", 0, 255, "µs").scaled(1.0, 1374.0, 0).help(
+                "With a servo PWM signal in bidirectional mode: the pulse width at which \
+                the motor stops.",
+            ),
+            num(0x23, "Dead band", 0, 100, "").help(
+                "With a servo PWM signal in bidirectional mode: the range around neutral \
+                in which the motor stays stopped.",
+            ),
         ],
     ),
 ];
@@ -1720,6 +2035,25 @@ mod tests {
         blheli[2] = 208;
         assert_eq!(family(&blheli), Some(Family::BlheliS), "a short block is not Bluejay");
         assert!(editable(&blheli).is_err());
+    }
+
+    #[test]
+    fn every_setting_has_help() {
+        let groups = [AM32_GROUPS, BLHELI_S_GROUPS, BLUEJAY_GROUPS];
+        let per_esc = [AM32_PER_ESC, BLHELI_S_PER_ESC, BLUEJAY_PER_ESC];
+        let fields = groups
+            .iter()
+            .flat_map(|g| g.iter().flat_map(|(_, f)| f.iter()))
+            .chain(per_esc.iter().flat_map(|f| f.iter()));
+        for f in fields {
+            assert!(f.help.len() > 40, "{} has no help", f.label);
+            assert!(
+                f.help.ends_with('.') && !f.help.contains("  "),
+                "{}: {:?}",
+                f.label,
+                f.help
+            );
+        }
     }
 
     #[test]

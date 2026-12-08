@@ -138,11 +138,12 @@ link. OGC shows them in the top bar and in the Telemetry radio window.
   </tr>
 </table>
 
-The ESC settings use the ArduPilot pass-through. OGC does these steps:
+The ESC settings use the pass-through of ArduPilot or Betaflight (experimental, not tested on hardware). OGC does
+these steps:
 
 ```mermaid
 flowchart TD
-    check{"USB link to the flight controller?<br>Vehicle disarmed?<br>SERVO_BLH pass-through set?<br>Propellers removed?"}
+    check{"USB link to the flight controller?<br>Vehicle disarmed?<br>SERVO_BLH pass-through set (ArduPilot)?<br>Propellers removed?"}
     check -->|No| stop["Connect stays disabled"]
     check -->|Yes| connect["Connect: the telemetry pauses"]
     connect --> read["Read the settings of each ESC"]
@@ -213,6 +214,7 @@ Test a function with motors only with the propellers removed.
 | NTRIP | Mountpoint list of a public caster; RTCM messages of a real network as test data | ✅ |
 | RTK fix with an RTK receiver | | ⏳ Not tested |
 | Missions, formation flight, live video | | ⏳ Not tested |
+| Betaflight board and ESC pass-through | | ⏳ Not tested |
 
 > [!IMPORTANT]
 > Test a new function on the ground first, with the propellers removed. The procedures for the open tests are in
@@ -224,7 +226,8 @@ Test a function with motors only with the propellers removed.
 Planned features. [TODO.md](TODO.md) has the details. Tell us what you need in the
 [issues](https://github.com/Reutertu3/oxidegroundcontrol/issues).
 
-- [ ] **Betaflight** over MSP: setup, ESC settings, OSD, Blackbox logs in the flight review, firmware
+- [ ] **Betaflight** over MSP: setup, OSD, Blackbox logs in the flight review, firmware. Started: board detection,
+  attitude, battery and the ESC settings
 - [ ] **ArduPilot and PX4**: ArduPilot mission items (DO_JUMP, conditions), MAVLink signing, a log browser
 - [ ] **Tools**: flight logbook, preflight checklists, Remote ID, ArduPilot Lua scripts
 - [ ] **Links**: ExpressLRS as a MAVLink link, SiK radio firmware

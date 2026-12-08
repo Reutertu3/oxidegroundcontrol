@@ -172,26 +172,29 @@ impl App {
                 });
         });
 
-        theme::card(ctx, "actions", Align2::RIGHT_TOP, [-theme::EDGE, top], |ui| {
-            ui.set_width(COMMAND_WIDTH);
-            let connected = v.connected();
-            let arm = if v.armed { Action::Disarm } else { Action::Arm };
-            ui.horizontal(|ui| {
-                ui.label("Takeoff alt").on_hover_text("Takeoff altitude");
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.add(units::distance_field(&mut self.takeoff_alt).range(1.0..=500.0));
+        // The vehicle commands are MAVLink. A Betaflight board flies from its transmitter only.
+        if v.firmware != crate::vehicle::Firmware::Betaflight {
+            theme::card(ctx, "actions", Align2::RIGHT_TOP, [-theme::EDGE, top], |ui| {
+                ui.set_width(COMMAND_WIDTH);
+                let connected = v.connected();
+                let arm = if v.armed { Action::Disarm } else { Action::Arm };
+                ui.horizontal(|ui| {
+                    ui.label("Takeoff alt").on_hover_text("Takeoff altitude");
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.add(units::distance_field(&mut self.takeoff_alt).range(1.0..=500.0));
+                    });
                 });
+                ui.columns(2, |c| {
+                    self.action_button(&mut c[0], arm, connected);
+                    self.action_button(&mut c[1], Action::Takeoff, connected && v.armed);
+                    self.action_button(&mut c[0], Action::Land, connected);
+                    self.action_button(&mut c[1], Action::ReturnHome, connected);
+                });
+                self.action_button(ui, Action::StartMission, connected && !s.vehicle_mission.is_empty());
+                ui.separator();
+                self.camera_section(ui, v);
             });
-            ui.columns(2, |c| {
-                self.action_button(&mut c[0], arm, connected);
-                self.action_button(&mut c[1], Action::Takeoff, connected && v.armed);
-                self.action_button(&mut c[0], Action::Land, connected);
-                self.action_button(&mut c[1], Action::ReturnHome, connected);
-            });
-            self.action_button(ui, Action::StartMission, connected && !s.vehicle_mission.is_empty());
-            ui.separator();
-            self.camera_section(ui, v);
-        });
+        }
 
         self.messages_card(ctx, v);
         self.video_card(ctx);

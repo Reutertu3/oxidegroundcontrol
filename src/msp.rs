@@ -1,0 +1,323 @@
+//! MSP, the MultiWii Serial Protocol of Betaflight and INAV: frames in version 1 (`$M`) and version 2 (`$X`), and
+//! the messages that the ground station reads.
+//!
+//! The decoders follow `src/main/msp/msp.c` of Betaflight 4.5. They read only the fields that they need, and they
+//! accept longer data: a newer firmware adds fields at the end.
+
+use std::time::Duration;
+
+use crate::comms::RawPort;
+
+pub const API_VERSION: u16 = 1;
+pub const FC_VARIANT: u16 = 2;
+pub const FC_VERSION: u16 = 3;
+pub const BOARD_INFO: u16 = 4;
+pub const NAME: u16 = 10;
+pub const STATUS: u16 = 101;
+pub const ATTITUDE: u16 = 108;
+pub const ANALOG: u16 = 110;
+pub const SET_PASSTHROUGH: u16 = 245;
+
+/// A reply of the flight controller. `error` is true for a `!` frame: the flight controller does not know the
+/// command, or refused it.
+#[derive(Debug, PartialEq)]
+pub struct Frame {
+    pub cmd: u16,
+    pub data: Vec<u8>,
+    pub error: bool,
+}
+
+/// A version 1 request. Its command and length are one byte each.
+pub fn request_v1(cmd: u8, data: &[u8]) -> Vec<u8> {
+    let mut frame = vec![b'$', b'M', b'<', data.len() as u8, cmd];
+    frame.extend_from_slice(data);
+    frame.push(frame[3..].iter().fold(0, |c, b| c ^ b));
+    frame
+}
+
+/// A version 2 request, for commands above 255 and data longer than 255 bytes.
+pub fn request_v2(cmd: u16, data: &[u8]) -> Vec<u8> {
+    let mut frame = vec![b'$', b'X', b'<', 0];
+    frame.extend_from_slice(&cmd.to_le_bytes());
+    frame.extend_from_slice(&(data.len() as u16).to_le_bytes());
+    frame.extend_from_slice(data);
+    frame.push(crc8_dvb_s2(&frame[3..]));
+    frame
+}
+
+/// A request in version 1 when the command and the data fit, else in version 2.
+pub fn request(cmd: u16, data: &[u8]) -> Vec<u8> {
+    match u8::try_from(cmd) {
+        Ok(c) if data.len() < 255 => request_v1(c, data),
+        _ => request_v2(cmd, data),
+    }
+}
+
+fn crc8_dvb_s2(data: &[u8]) -> u8 {
+    data.iter().fold(0u8, |mut crc, b| {
+        crc ^= b;
+        for _ in 0..8 {
+            crc = if crc & 0x80 != 0 { (crc << 1) ^ 0xd5 } else { crc << 1 };
+        }
+        crc
+    })
+}
+
+/// Finds the first reply (`$M>`, `$M!`, `$X>` or `$X!`) and returns it and the bytes used. A reply with a bad
+/// checksum is skipped. None until a complete reply is in `buf`.
+pub fn reply(buf: &[u8]) -> Option<(Frame, usize)> {
+    let mut from = 0;
+    loop {
+        let start = from
+            + buf[from..]
+                .windows(3)
+                .position(|w| w[0] == b'$' && matches!(w[1], b'M' | b'X') && matches!(w[2], b'>' | b'!'))?;
+        let frame = &buf[start..];
+        let error = frame[2] == b'!';
+        let parsed = if frame[1] == b'M' {
+            let len = usize::from(*frame.get(3)?);
+            let body = frame.get(3..5 + len)?;
+            let check = *frame.get(5 + len)?;
+            (body.iter().fold(0, |c, b| c ^ b) == check).then(|| (u16::from(body[1]), body[2..].to_vec(), 6 + len))
+        } else {
+            let len = usize::from(u16::from_le_bytes([*frame.get(6)?, *frame.get(7)?]));
+            let body = frame.get(3..8 + len)?;
+            let check = *frame.get(8 + len)?;
+            (crc8_dvb_s2(body) == check).then(|| (u16::from_le_bytes([body[1], body[2]]), body[5..].to_vec(), 9 + len))
+        };
+        match parsed {
+            Some((cmd, data, used)) => return Some((Frame { cmd, data, error }, start + used)),
+            None => from = start + 1,
+        }
+    }
+}
+
+/// Sends a request and waits for its reply. Replies to other commands are skipped.
+pub fn ask(port: &mut RawPort, cmd: u16, data: &[u8], timeout: Duration) -> Result<Vec<u8>, String> {
+    port.write(&request(cmd, data)).map_err(|e| e.to_string())?;
+    let until = std::time::Instant::now() + timeout;
+    loop {
+        let left = until
+            .checked_duration_since(std::time::Instant::now())
+            .ok_or_else(|| format!("no answer to MSP command {cmd}"))?;
+        let frame = port
+            .read(left, reply)
+            .ok_or_else(|| format!("no answer to MSP command {cmd}"))?;
+        if frame.cmd == cmd {
+            return if frame.error {
+                Err(format!("the flight controller refused MSP command {cmd}"))
+            } else {
+                Ok(frame.data)
+            };
+        }
+    }
+}
+
+fn u16_at(d: &[u8], at: usize) -> Option<u16> {
+    Some(u16::from_le_bytes([*d.get(at)?, *d.get(at + 1)?]))
+}
+
+fn i16_at(d: &[u8], at: usize) -> Option<i16> {
+    u16_at(d, at).map(|v| v as i16)
+}
+
+fn u32_at(d: &[u8], at: usize) -> Option<u32> {
+    Some(u32::from_le_bytes(d.get(at..at + 4)?.try_into().ok()?))
+}
+
+fn text(d: &[u8]) -> String {
+    String::from_utf8_lossy(d).trim_end_matches('\0').trim().to_string()
+}
+
+/// A string with its length byte in front, at `at`. Returns the string and the position after it.
+fn counted(d: &[u8], at: usize) -> Option<(String, usize)> {
+    let len = usize::from(*d.get(at)?);
+    Some((text(d.get(at + 1..at + 1 + len)?), at + 1 + len))
+}
+
+/// MSP_API_VERSION: protocol version, then the API version.
+pub fn api_version(d: &[u8]) -> Option<(u8, u8)> {
+    Some((*d.get(1)?, *d.get(2)?))
+}
+
+/// MSP_FC_VARIANT: four letters, `BTFL` for Betaflight, `INAV`, `EMUF` for EmuFlight.
+pub fn fc_variant(d: &[u8]) -> Option<String> {
+    Some(text(d.get(..4)?))
+}
+
+/// MSP_FC_VERSION: major, minor, patch.
+pub fn fc_version(d: &[u8]) -> Option<(u8, u8, u8)> {
+    Some((*d.first()?, *d.get(1)?, *d.get(2)?))
+}
+
+#[derive(Debug, Default, PartialEq)]
+pub struct BoardInfo {
+    /// Four letters, for example `S7X2`.
+    pub id: String,
+    /// The firmware target, for example `STM32F7X2`. Empty before API 1.37.
+    pub target: String,
+    /// The board of a unified target, for example `SPEEDYBEEF7V3`. Empty when the firmware has no board config.
+    pub board: String,
+}
+
+/// MSP_BOARD_INFO: id[4], hardware revision u16, OSD type u8, capabilities u8, target name, board name, ...
+pub fn board_info(d: &[u8]) -> Option<BoardInfo> {
+    let id = text(d.get(..4)?);
+    let Some((target, at)) = counted(d, 8) else {
+        return Some(BoardInfo {
+            id,
+            ..Default::default()
+        });
+    };
+    let board = counted(d, at).map(|(b, _)| b).unwrap_or_default();
+    Some(BoardInfo { id, target, board })
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Status {
+    /// The time of one control loop, in µs.
+    pub cycle_us: u16,
+    pub armed: bool,
+}
+
+/// MSP_STATUS: cycle time u16, I2C errors u16, sensors u16, flight mode flags u32, ... Bit 0 of the flight mode
+/// flags is ARM: Betaflight puts BOXARM first in its list of active boxes.
+pub fn status(d: &[u8]) -> Option<Status> {
+    Some(Status {
+        cycle_us: u16_at(d, 0)?,
+        armed: u32_at(d, 6)? & 1 != 0,
+    })
+}
+
+/// MSP_ATTITUDE: roll and pitch in 0.1°, heading in degrees.
+pub fn attitude(d: &[u8]) -> Option<(f32, f32, f32)> {
+    Some((
+        f32::from(i16_at(d, 0)?) / 10.0,
+        f32::from(i16_at(d, 2)?) / 10.0,
+        f32::from(i16_at(d, 4)?),
+    ))
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Analog {
+    pub volts: f32,
+    pub used_mah: u16,
+    /// 0 to 1023.
+    pub rssi: u16,
+    pub amps: f32,
+}
+
+/// MSP_ANALOG: voltage u8 (0.1 V), mAh drawn u16, RSSI u16, current i16 (0.01 A), and since API 1.41 the voltage
+/// u16 in 0.01 V.
+pub fn analog(d: &[u8]) -> Option<Analog> {
+    let volts = u16_at(d, 7).map_or(f32::from(*d.first()?) / 10.0, |v| f32::from(v) / 100.0);
+    Some(Analog {
+        volts,
+        used_mah: u16_at(d, 1)?,
+        rssi: u16_at(d, 3)?,
+        amps: f32::from(i16_at(d, 5)?) / 100.0,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn version_1_frames() {
+        assert_eq!(request_v1(245, &[]), vec![b'$', b'M', b'<', 0, 245, 245]);
+        let reply_frame = [b'$', b'M', b'>', 1, 245, 4, 1 ^ 245 ^ 4];
+        let mut buf = vec![0x00, b'$', b'M']; // A false start.
+        buf.extend_from_slice(&reply_frame);
+        let f = Frame {
+            cmd: 245,
+            data: vec![4],
+            error: false,
+        };
+        assert_eq!(reply(&buf), Some((f, buf.len())));
+        assert_eq!(reply(&reply_frame[..6]), None);
+        let mut bad = reply_frame;
+        bad[6] ^= 1;
+        assert_eq!(reply(&bad), None);
+    }
+
+    #[test]
+    fn version_2_frames() {
+        // Betaflight Configurator: MSP2_COMMON_SETTING_INFO (0x1007) with no data.
+        let frame = request_v2(0x1007, &[]);
+        assert_eq!(&frame[..8], &[b'$', b'X', b'<', 0, 0x07, 0x10, 0, 0]);
+        assert_eq!(frame[8], crc8_dvb_s2(&frame[3..8]));
+        let mut answer = frame.clone();
+        answer[2] = b'!';
+        let f = Frame {
+            cmd: 0x1007,
+            data: vec![],
+            error: true,
+        };
+        assert_eq!(reply(&answer), Some((f, 9)));
+        assert_eq!(request(5000, &[]), request_v2(5000, &[]));
+        assert_eq!(request(2, &[]), request_v1(2, &[]));
+    }
+
+    #[test]
+    fn a_bad_frame_does_not_hide_the_next() {
+        let mut buf = vec![b'$', b'M', b'>', 1, 2, 9, 0]; // Bad checksum.
+        let good = [b'$', b'M', b'>', 1, 3, 7, 1 ^ 3 ^ 7];
+        buf.extend_from_slice(&good);
+        let (f, used) = reply(&buf).unwrap();
+        assert_eq!((f.cmd, f.data, used), (3, vec![7], buf.len()));
+    }
+
+    #[test]
+    fn decodes_the_identification() {
+        assert_eq!(api_version(&[0, 1, 46]), Some((1, 46)));
+        assert_eq!(fc_variant(b"BTFL"), Some("BTFL".into()));
+        assert_eq!(fc_version(&[4, 5, 1]), Some((4, 5, 1)));
+        let mut d = b"S7X2".to_vec();
+        d.extend_from_slice(&[0, 0, 2, 0x37]);
+        d.push(9);
+        d.extend_from_slice(b"STM32F7X2");
+        d.push(13);
+        d.extend_from_slice(b"SPEEDYBEEF7V3");
+        d.extend_from_slice(&[4, b'S', b'P', b'B', b'E']); // Manufacturer, ignored.
+        let info = board_info(&d).unwrap();
+        assert_eq!(
+            (info.id.as_str(), info.target.as_str(), info.board.as_str()),
+            ("S7X2", "STM32F7X2", "SPEEDYBEEF7V3")
+        );
+        // Before API 1.37: only the id and the revision.
+        assert_eq!(board_info(b"OMNB\0\0").unwrap().target, "");
+    }
+
+    #[test]
+    fn decodes_the_telemetry() {
+        let mut s = vec![0x7d, 0x00, 0, 0, 0x23, 0x00];
+        s.extend_from_slice(&1u32.to_le_bytes());
+        assert_eq!(
+            status(&s),
+            Some(Status {
+                cycle_us: 125,
+                armed: true
+            })
+        );
+        s[6] = 0b10;
+        assert!(!status(&s).unwrap().armed);
+
+        let mut a = Vec::new();
+        for v in [-125i16, 300, 270] {
+            a.extend_from_slice(&v.to_le_bytes());
+        }
+        assert_eq!(attitude(&a), Some((-12.5, 30.0, 270.0)));
+
+        // 16.8 V in the old byte, 16.83 V in the new field, 1500 mAh, RSSI 512, 12.34 A.
+        let mut an = vec![168];
+        an.extend_from_slice(&1500u16.to_le_bytes());
+        an.extend_from_slice(&512u16.to_le_bytes());
+        an.extend_from_slice(&1234i16.to_le_bytes());
+        let old = analog(&an).unwrap();
+        assert_eq!((old.volts, old.used_mah, old.rssi), (16.8, 1500, 512));
+        an.extend_from_slice(&1683u16.to_le_bytes());
+        assert_eq!(analog(&an).unwrap().volts, 16.83);
+        assert_eq!(analog(&an).unwrap().amps, 12.34);
+    }
+}

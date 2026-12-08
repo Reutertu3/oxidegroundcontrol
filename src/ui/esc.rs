@@ -60,6 +60,9 @@ impl EscEdit {
     }
 }
 
+const USB: &str = "Connect the flight controller by USB. The ESC pass-through does not work through a telemetry radio.";
+const DISARM: &str = "Disarm the vehicle.";
+
 impl App {
     pub(super) fn esc_tab(&mut self, ui: &mut egui::Ui, sh: &Shared, s: &VehicleCtx) {
         ui.horizontal(|ui| {
@@ -67,10 +70,11 @@ impl App {
             theme::chip(ui, "EXPERIMENTAL", theme::caution());
         });
         ui.label(theme::caption(
-            "Reads and writes the settings of AM32, BLHeli_S and Bluejay ESCs through the flight controller. ArduPilot only, by USB.",
+            "Reads and writes the settings of AM32, BLHeli_S and Bluejay ESCs through the flight controller. ArduPilot and Betaflight, by USB.",
         ));
         let running = sh.esc.running.is_some();
-        let system = s.vehicle.target.map(|t| t.system);
+        // A Betaflight board has no MAVLink target. It is the active vehicle.
+        let system = s.vehicle.target.map(|t| t.system).or(self.active);
         let connected = sh.esc.connected.is_some() && sh.esc.connected == system;
         // A write needs an open session that does nothing else.
         let ready = connected && !running;
@@ -208,11 +212,18 @@ impl App {
 
     /// The conditions for a session. Returns if a session can start, or None when this vehicle has no pass-through.
     fn esc_checks(&mut self, ui: &mut egui::Ui, sh: &Shared, s: &VehicleCtx) -> Option<bool> {
-        if s.vehicle.firmware != Firmware::ArduPilot {
-            ui.label(theme::caption("PX4 has no ESC pass-through."));
-            return None;
-        }
         let usb = sh.on_usb(s.link);
+        match s.vehicle.firmware {
+            Firmware::ArduPilot => {}
+            Firmware::Betaflight => {
+                theme::section(ui, "Before you start");
+                return Some(self.esc_confirm(ui, &[(!usb, USB), (s.vehicle.armed, DISARM)]));
+            }
+            _ => {
+                ui.label(theme::caption("PX4 has no ESC pass-through."));
+                return None;
+            }
+        }
         let param = |n: &str| s.params.params.get(n).map(|p| p.value);
         let enabled =
             param("SERVO_BLH_AUTO").is_some_and(|v| v != 0.0) || param("SERVO_BLH_MASK").is_some_and(|v| v != 0.0);
@@ -240,16 +251,18 @@ impl App {
             return None;
         }
         let problems = [
-            (
-                !usb,
-                "Connect the flight controller by USB. The ESC pass-through does not work through a telemetry radio.",
-            ),
+            (!usb, USB),
             (
                 !enabled,
                 "Set the pass-through to the motors, write it and reboot the vehicle.",
             ),
-            (s.vehicle.armed, "Disarm the vehicle."),
+            (s.vehicle.armed, DISARM),
         ];
+        Some(self.esc_confirm(ui, &problems))
+    }
+
+    /// Shows the problems and the confirmation. True when the session can start.
+    fn esc_confirm(&mut self, ui: &mut egui::Ui, problems: &[(bool, &str)]) -> bool {
         for (_, text) in problems.iter().filter(|(p, _)| *p) {
             ui.label(RichText::new(format!("⚠ {text}")).color(theme::caution()));
         }
@@ -259,7 +272,7 @@ impl App {
             "The propellers are removed and the battery stays connected. I accept that the motors stop and the \
              telemetry pauses until I disconnect.",
         );
-        Some(self.esc_confirmed && problems.iter().all(|(p, _)| !p))
+        self.esc_confirmed && problems.iter().all(|(p, _)| !p)
     }
 
     /// Starts a new edit for each ESC whose block is new.

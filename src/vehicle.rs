@@ -16,6 +16,8 @@ pub enum Firmware {
     Generic,
     Px4,
     ArduPilot,
+    /// A Betaflight flight controller on MSP. It sends no MAVLink.
+    Betaflight,
 }
 
 /// MAVLink address of the vehicle's autopilot component.
@@ -483,6 +485,7 @@ impl Vehicle {
             Firmware::Px4 => "PX4",
             Firmware::ArduPilot => "ArduPilot",
             Firmware::Generic => "MAVLink",
+            Firmware::Betaflight => "Betaflight",
         }
     }
 

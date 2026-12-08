@@ -6,6 +6,17 @@ All important changes to OxideGroundControl are in this file. The format follows
 
 ## [Unreleased]
 
+### Added
+- **Betaflight (experimental, not tested on hardware):** A Betaflight flight controller on USB shows as a vehicle,
+  with the attitude, the battery and the armed state from MSP. Setup shows the Summary and the ESC tab: the ESC
+  settings use the pass-through of Betaflight (MSP SET_PASSTHROUGH and the 4-way interface).
+
+### Fixed
+- **Autoconnect:** A flight controller port that autoconnect opens gets no MAVLink before MAVLink comes in from it.
+  Betaflight takes some bytes of a MAVLink frame as commands: `#` opens its CLI and `R` restarts it in its
+  bootloader. A port without MAVLink for 3 s gets one MSP request; a port that is not Betaflight then gets MAVLink,
+  for example PX4 with `SYS_USB_AUTO` = 1, which starts MAVLink only when MAVLink comes in.
+
 ## [0.4.1] - 2026-12-08
 
 ### Added

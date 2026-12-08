@@ -41,6 +41,9 @@ const CAMERA_POLL: Duration = Duration::from_secs(2);
 /// CAMERA_INFORMATION requests before the GCS decides that there is no camera.
 const CAMERA_TRIES: u8 = 5;
 const CAMERA_INFORMATION: f32 = 259.0;
+/// A flight controller port without MAVLink for this time gets an MSP probe. ArduPilot and PX4 send MAVLink on USB
+/// at once.
+const MSP_PROBE_AFTER: Duration = Duration::from_secs(3);
 const CAMERA_CAPTURE_STATUS: f32 = 262.0;
 
 pub enum VehicleCmd {
@@ -336,6 +339,19 @@ struct Worker {
     esc: Option<Sender<EscStep>>,
     /// The link of the ESC session and its thread.
     esc_thread: Option<(u32, std::thread::JoinHandle<()>)>,
+    /// The MSP probe or Betaflight board thread of each link that has one.
+    boards: HashMap<u32, BoardThread>,
+}
+
+enum BoardCmd {
+    /// Run an ESC session with these steps.
+    Esc(Receiver<EscStep>),
+}
+
+struct BoardThread {
+    tx: Sender<BoardCmd>,
+    /// None after the thread has ended and was joined. The thread returns true for a Betaflight board.
+    thread: Option<std::thread::JoinHandle<bool>>,
 }
 
 enum EscStep {
@@ -426,6 +442,7 @@ impl Worker {
             rtcm_sequence: 0,
             esc: None,
             esc_thread: None,
+            boards: HashMap::new(),
         }
     }
 
@@ -433,6 +450,25 @@ impl Worker {
     /// exit of the pass-through while the link is open, else the flight controller stays in the pass-through and
     /// sends no MAVLink until a power cycle.
     fn end_esc(&mut self, on: impl Fn(u32) -> bool) {
+        let ended: Vec<u32> = self.boards.keys().copied().filter(|l| on(*l)).collect();
+        if !ended.is_empty() {
+            // A board thread in an ESC session waits for the end of the session first.
+            let esc_link = {
+                let s = self.shared.lock().unwrap();
+                s.esc.connected.and_then(|id| s.vehicles.get(&id)).map(|v| v.link)
+            };
+            if esc_link.is_some_and(|l| ended.contains(&l)) {
+                self.esc = None;
+            }
+            for link in ended {
+                if let Some(BoardThread { tx, thread }) = self.boards.remove(&link) {
+                    drop(tx);
+                    if let Some(t) = thread {
+                        let _ = t.join();
+                    }
+                }
+            }
+        }
         if self.esc_thread.as_ref().is_some_and(|(link, _)| on(*link)) {
             self.esc = None;
             if let Some((_, t)) = self.esc_thread.take() {
@@ -462,7 +498,6 @@ impl Worker {
     /// Opens the ESC pass-through on the serial link of the vehicle in a thread, which keeps it open until the
     /// disconnect, a failed keep-alive or the end of the link.
     fn esc_connect(&mut self, system: u8) {
-        use crate::esc;
         // A session that failed to open or lost the ESCs has ended its thread, but its sender stays.
         let ended = {
             let s = self.shared.lock().unwrap();
@@ -474,10 +509,11 @@ impl Worker {
         if self.esc.is_some() {
             return self.esc_fail("The ESCs are connected already.");
         }
-        let (link, usb) = {
+        let (link, usb, firmware) = {
             let s = self.shared.lock().unwrap();
-            let link = s.vehicles.get(&system).map(|v| v.link);
-            (link, link.is_some_and(|l| s.on_usb(l)))
+            let v = s.vehicles.get(&system);
+            let link = v.map(|v| v.link);
+            (link, link.is_some_and(|l| s.on_usb(l)), v.map(|v| v.vehicle.firmware))
         };
         let Some(link) = self.links.iter().find(|l| Some(l.id) == link) else {
             return self.esc_fail("The vehicle has no link.");
@@ -485,86 +521,173 @@ impl Worker {
         if !usb {
             return self.esc_fail("Connect the flight controller by USB. A telemetry radio is too slow and not safe for ESC pass-through.");
         }
+        if firmware == Some(Firmware::Betaflight) {
+            // The board thread owns the port: it runs the session between its polls.
+            let (tx, rx) = mpsc::channel();
+            let sent = self
+                .boards
+                .get(&link.id)
+                .is_some_and(|b| b.tx.send(BoardCmd::Esc(rx)).is_ok());
+            if !sent {
+                return self.esc_fail("The Betaflight board is not connected.");
+            }
+            self.esc = Some(tx);
+            return self.notify().update(|s| {
+                s.esc.running = Some("Starting".into());
+                s.esc.outcome = None;
+            });
+        }
         let Some(port) = link.raw() else {
             return self.esc_fail("An ESC session already uses the link.");
         };
         let link = link.id;
         let (tx, rx) = mpsc::channel();
         self.esc = Some(tx);
-        let (shared, ctx) = (self.shared.clone(), self.ctx.clone());
-        let update = move |f: &mut dyn FnMut(&mut Shared)| {
-            f(&mut shared.lock().unwrap());
-            ctx.request_repaint();
-        };
-        update(&mut |s| {
+        let notify = self.notify();
+        notify.update(|s| {
             s.esc.running = Some("Starting".into());
             s.esc.outcome = None;
         });
         self.esc_thread = Some((
             link,
             std::thread::spawn(move || {
-                let progress = |step: String| update.clone()(&mut |s| s.esc.running = Some(step.clone()));
-                let mut lost = None;
-                match esc::Session::open(port, &progress) {
-                    Err(e) => lost = Some(e),
-                    Ok(mut session) => {
-                        update.clone()(&mut |s| s.esc.connected = Some(system));
-                        let mut step = Some(EscStep::Read);
-                        loop {
-                            match step.take() {
-                                Some(EscStep::Read) => {
-                                    let mut escs = Some(session.read_all(progress));
-                                    update.clone()(&mut |s| {
-                                        s.esc.escs = escs.take().unwrap_or_default();
-                                        s.esc.running = None;
-                                        s.esc.outcome = None;
-                                    });
-                                }
-                                Some(EscStep::Write(jobs, dir)) => {
-                                    let mut result = Some(session.write_all(&jobs, progress));
-                                    update.clone()(&mut |s| {
-                                        s.esc.running = None;
-                                        s.esc.outcome = result
-                                            .take()
-                                            .map(|r| write_outcome(&mut s.esc.escs, Ok(r), jobs.len(), &dir));
-                                    });
-                                }
-                                None => {}
+                let mut port = port;
+                esc_session(&mut port, Firmware::ArduPilot, system, &rx, &notify);
+            }),
+        ));
+    }
+
+    fn notify(&self) -> Notify {
+        Notify {
+            shared: self.shared.clone(),
+            ctx: self.ctx.clone(),
+        }
+    }
+
+    /// Asks a silent flight controller port for MSP, after it sent no MAVLink for some time. A port that is not
+    /// Betaflight gets MAVLink from then on. Ends the board threads of links that are gone.
+    fn manage_boards(&mut self, now: Instant) {
+        self.boards.retain(|id, _| self.links.iter().any(|l| l.id == *id));
+        let mut probe = Vec::new();
+        for l in self
+            .links
+            .iter()
+            .filter(|l| l.listen_first && !self.boards.contains_key(&l.id))
+        {
+            let info = l.info.lock().unwrap();
+            let silent = info.state == comms::LinkState::Open
+                && info.rx_msgs == 0
+                && info.opened.is_some_and(|t| now - t >= MSP_PROBE_AFTER);
+            drop(info);
+            if silent && let Some(port) = l.raw() {
+                probe.push((l.id, port));
+            }
+        }
+        for (link, port) in probe {
+            self.spawn_board(link, port);
+        }
+        for (id, board) in &mut self.boards {
+            if board.thread.as_ref().is_some_and(|t| t.is_finished()) {
+                let betaflight = board.thread.take().is_some_and(|t| t.join().unwrap_or(false));
+                if !betaflight && let Some(l) = self.links.iter_mut().find(|l| l.id == *id) {
+                    l.listen_first = false;
+                }
+            }
+        }
+    }
+
+    /// Identifies the board on `port`. A Betaflight board becomes a vehicle; the thread then polls it and runs its
+    /// ESC sessions until the board is lost or the manager drops its sender. The thread returns true for Betaflight.
+    fn spawn_board(&mut self, link: u32, mut port: comms::RawPort) {
+        use crate::betaflight;
+        let (tx, rx) = mpsc::channel();
+        self.generation += 1;
+        let generation = self.generation;
+        let notify = self.notify();
+        let thread = std::thread::spawn(move || {
+            let board = match betaflight::identify(&mut port) {
+                Ok(b) => b,
+                Err(e) => {
+                    log::info!("Link {link}: no MSP answer ({e}), MAVLink from now on");
+                    return false;
+                }
+            };
+            if !board.is_betaflight() {
+                log::info!("Link {link}: MSP firmware {}, not Betaflight", board.variant);
+                return false;
+            }
+            log::info!("Link {link}: {board:?}");
+            let now = Instant::now();
+            let mut system = None;
+            notify.update(|s| {
+                // MSP has no system ID. The board takes the highest free one, away from the usual MAVLink IDs.
+                system = (1..GCS_SYSTEM_ID).rev().find(|id| !s.vehicles.contains_key(id));
+                if let Some(id) = system {
+                    s.vehicles.insert(
+                        id,
+                        VehicleCtx {
+                            vehicle: betaflight::vehicle(&board, now),
+                            generation,
+                            link,
+                            ..Default::default()
+                        },
+                    );
+                }
+            });
+            let Some(system) = system else {
+                return true;
+            };
+            let (mut round, mut failed) = (0u32, 0);
+            loop {
+                match rx.recv_timeout(betaflight::POLL) {
+                    Ok(BoardCmd::Esc(steps)) => esc_session(&mut port, Firmware::Betaflight, system, &steps, &notify),
+                    Err(RecvTimeoutError::Timeout) => {}
+                    Err(RecvTimeoutError::Disconnected) => break,
+                }
+                match betaflight::poll(&mut port, round) {
+                    Ok(sample) => {
+                        failed = 0;
+                        notify.update(|s| {
+                            if let Some(v) = s.vehicles.get_mut(&system) {
+                                sample.apply(&mut v.vehicle, Instant::now());
                             }
-                            match rx.recv_timeout(esc::KEEP_ALIVE) {
-                                Ok(next) => step = Some(next),
-                                Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                                Err(mpsc::RecvTimeoutError::Timeout) => {
-                                    if let Err(e) = session.keep_alive() {
-                                        lost = Some(format!("The connection to the ESCs is lost: {e}."));
-                                        break;
-                                    }
-                                }
-                            }
+                        });
+                    }
+                    Err(e) => {
+                        failed += 1;
+                        if failed >= betaflight::LOST_AFTER {
+                            log::warn!("Link {link}: the Betaflight board does not answer: {e}");
+                            break;
                         }
                     }
                 }
-                update(&mut |s| {
-                    s.esc.connected = None;
-                    s.esc.running = None;
-                    if let Some(e) = lost.take() {
-                        s.esc.outcome = Some(Err(e));
-                    }
-                    // MAVLink starts again now: the vehicle gets the full time to send a heartbeat before it expires.
-                    if let Some(v) = s.vehicles.get_mut(&system) {
-                        v.vehicle.last_heartbeat = Some(Instant::now());
-                    }
-                });
-            }),
-        ));
+                round = round.wrapping_add(1);
+            }
+            true
+        });
+        self.boards.insert(
+            link,
+            BoardThread {
+                tx,
+                thread: Some(thread),
+            },
+        );
     }
 
     fn add_link(&mut self, kind: LinkKind, auto: bool) {
         let tx = self.tx.clone();
         let link = self.next_link_id;
         let deliver = Box::new(move |h, m| tx.send(Event::Mav(link, h, Box::new(m))).is_ok());
-        self.links
-            .push(LinkHandle::spawn(self.next_link_id, kind, auto, deliver));
+        // Saved links open before the first port scan, so the ports are scanned here.
+        let listen_first = match &kind {
+            LinkKind::Serial { port, .. } => comms::scan_ports()
+                .iter()
+                .any(|p| &p.name == port && p.flight_controller),
+            _ => false,
+        };
+        let mut handle = LinkHandle::spawn(self.next_link_id, kind, auto, deliver);
+        handle.listen_first = listen_first;
+        self.links.push(handle);
         self.next_link_id += 1;
     }
 
@@ -947,6 +1070,7 @@ impl Worker {
     fn tick(&mut self) {
         let now = Instant::now();
         self.manage_ports(now);
+        self.manage_boards(now);
         self.sync_links(now);
 
         let mut out = Vec::new();
@@ -1020,6 +1144,75 @@ impl Worker {
         }
         self.send(out);
     }
+}
+
+/// Changes the shared state from a worker thread and redraws the UI.
+#[derive(Clone)]
+struct Notify {
+    shared: Arc<Mutex<Shared>>,
+    ctx: egui::Context,
+}
+
+impl Notify {
+    fn update(&self, f: impl FnOnce(&mut Shared)) {
+        f(&mut self.shared.lock().unwrap());
+        self.ctx.request_repaint();
+    }
+}
+
+/// Runs an ESC session on `port` until the UI closes `rx`, or the ESCs are lost.
+fn esc_session(port: &mut comms::RawPort, firmware: Firmware, system: u8, rx: &Receiver<EscStep>, notify: &Notify) {
+    use crate::esc;
+    let progress = |step: String| notify.update(|s| s.esc.running = Some(step));
+    let mut lost = None;
+    match esc::Session::open(port, firmware, &progress) {
+        Err(e) => lost = Some(e),
+        Ok(mut session) => {
+            notify.update(|s| s.esc.connected = Some(system));
+            let mut step = Some(EscStep::Read);
+            loop {
+                match step.take() {
+                    Some(EscStep::Read) => {
+                        let escs = session.read_all(progress);
+                        notify.update(|s| {
+                            s.esc.escs = escs;
+                            s.esc.running = None;
+                            s.esc.outcome = None;
+                        });
+                    }
+                    Some(EscStep::Write(jobs, dir)) => {
+                        let result = session.write_all(&jobs, progress);
+                        notify.update(|s| {
+                            s.esc.running = None;
+                            s.esc.outcome = Some(write_outcome(&mut s.esc.escs, Ok(result), jobs.len(), &dir));
+                        });
+                    }
+                    None => {}
+                }
+                match rx.recv_timeout(esc::KEEP_ALIVE) {
+                    Ok(next) => step = Some(next),
+                    Err(RecvTimeoutError::Disconnected) => break,
+                    Err(RecvTimeoutError::Timeout) => {
+                        if let Err(e) = session.keep_alive() {
+                            lost = Some(format!("The connection to the ESCs is lost: {e}."));
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    notify.update(|s| {
+        s.esc.connected = None;
+        s.esc.running = None;
+        if let Some(e) = lost {
+            s.esc.outcome = Some(Err(e));
+        }
+        // MAVLink starts again now: the vehicle gets the full time to send a heartbeat before it expires.
+        if let Some(v) = s.vehicles.get_mut(&system) {
+            v.vehicle.last_heartbeat = Some(Instant::now());
+        }
+    });
 }
 
 fn radio_target(system: u8) -> Target {
@@ -1404,6 +1597,55 @@ mod tests {
             mavtype: apm::MavType::MAV_TYPE_QUADROTOR,
             ..Default::default()
         })
+    }
+
+    /// A silent flight controller port gets an MSP probe. A Betaflight board becomes a vehicle; another port gets
+    /// MAVLink from then on.
+    #[cfg(unix)]
+    #[test]
+    fn a_silent_port_is_probed_for_betaflight() {
+        use serialport::SerialPort;
+
+        let (silent, silent_host) = serialport::TTYPort::pair().unwrap();
+        let board = crate::betaflight::tests::fake_board(false);
+        let (tx, _rx) = mpsc::channel();
+        let shared = Arc::new(Mutex::new(Shared::default()));
+        let mut w = Worker::new(shared.clone(), egui::Context::default(), tx);
+        for (id, port) in [(1, silent_host.name().unwrap()), (2, board.port.clone())] {
+            let mut link = LinkHandle::spawn(id, LinkKind::Serial { port, baud: 115200 }, true, Box::new(|_, _| true));
+            link.listen_first = true;
+            w.links.push(link);
+        }
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let open = |w: &Worker| {
+            w.links
+                .iter()
+                .all(|l| l.info.lock().unwrap().state == comms::LinkState::Open)
+        };
+        while !open(&w) {
+            assert!(Instant::now() < deadline, "links did not open");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        // Not yet: the ports are new.
+        w.manage_boards(Instant::now());
+        assert!(w.boards.is_empty());
+        let later = Instant::now() + MSP_PROBE_AFTER;
+        loop {
+            w.manage_boards(later);
+            let betaflight =
+                shared.lock().unwrap().vehicles.values().any(|v| {
+                    v.link == 2 && v.vehicle.firmware == Firmware::Betaflight && v.vehicle.attitude_at.is_some()
+                });
+            if betaflight && !w.links[0].listen_first {
+                break;
+            }
+            assert!(Instant::now() < deadline, "no probe result");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(w.links[1].listen_first, "no MAVLink to the Betaflight board");
+        w.end_esc(|_| true);
+        assert!(w.boards.is_empty());
+        drop(silent);
     }
 
     #[test]

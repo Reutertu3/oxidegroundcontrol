@@ -112,6 +112,8 @@ pub struct LinkInfo {
     pub rx_msgs: u64,
     pub lost_msgs: u64,
     pub last_rx: Option<Instant>,
+    /// When the port or socket last opened.
+    pub opened: Option<Instant>,
     /// One sample each second, the newest last.
     pub history: VecDeque<LinkSample>,
     /// The counters at the last sample.
@@ -196,6 +198,9 @@ pub struct LinkHandle {
     pub kind: LinkKind,
     /// Created by autoconnect rather than by the user.
     pub auto: bool,
+    /// Sends nothing until a MAVLink message comes in. A flight controller with another protocol on the port can
+    /// take bytes of a MAVLink frame as a command: Betaflight opens its CLI on `#` and reboots on `R`.
+    pub listen_first: bool,
     pub info: Arc<Mutex<LinkInfo>>,
     writer: Arc<Mutex<Option<Writer>>>,
     tap: Tap,
@@ -209,6 +214,7 @@ impl LinkHandle {
             id,
             kind: kind.clone(),
             auto,
+            listen_first: false,
             info: Arc::default(),
             writer: Arc::default(),
             tap: Arc::default(),
@@ -253,7 +259,7 @@ impl LinkHandle {
     }
 
     pub fn send(&self, frame: &[u8]) {
-        if self.tap.lock().unwrap().is_some() {
+        if self.tap.lock().unwrap().is_some() || self.listen_first && self.info.lock().unwrap().rx_msgs == 0 {
             return;
         }
         let mut slot = self.writer.lock().unwrap();
@@ -350,7 +356,11 @@ fn run(
         last_failure.clear();
         log::info!("Link {} open", kind.describe());
         *writer.lock().unwrap() = Some(w);
-        info.lock().unwrap().state = LinkState::Open;
+        {
+            let mut i = info.lock().unwrap();
+            i.state = LinkState::Open;
+            i.opened = Some(Instant::now());
+        }
 
         let mut reader = MavlinkReader::new(Counting {
             inner: reader,
@@ -747,6 +757,43 @@ pub fn diagnostics() -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A link that listens first sends nothing to a silent device, for example Betaflight, which takes stray bytes as
+    /// commands. It sends after the first MAVLink message.
+    #[cfg(unix)]
+    #[test]
+    fn a_listen_first_link_sends_only_after_mavlink_came_in() {
+        use serialport::SerialPort;
+
+        let (mut fc, host) = serialport::TTYPort::pair().unwrap();
+        fc.set_timeout(Duration::from_millis(300)).unwrap();
+        let kind = LinkKind::Serial {
+            port: host.name().unwrap(),
+            baud: 115200,
+        };
+        let mut link = LinkHandle::spawn(1, kind, true, Box::new(|_, _| true));
+        link.listen_first = true;
+        let until = Instant::now() + Duration::from_secs(3);
+        while link.info.lock().unwrap().state != LinkState::Open {
+            assert!(Instant::now() < until, "link did not open");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let mut buf = [0u8; 64];
+        link.send(b"#R");
+        assert!(fc.read(&mut buf).is_err(), "nothing goes to a silent device");
+
+        let mut frame = Vec::new();
+        let heartbeat = mavlink::dialects::ardupilotmega::MavMessage::HEARTBEAT(Default::default());
+        mavlink::write_v2_msg(&mut frame, MavHeader::default(), &heartbeat).unwrap();
+        fc.write_all(&frame).unwrap();
+        while link.info.lock().unwrap().rx_msgs == 0 {
+            assert!(Instant::now() < until, "heartbeat not received");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        link.send(b"ok");
+        assert_eq!(fc.read(&mut buf).unwrap(), 2);
+        link.close();
+    }
 
     #[test]
     fn sequence_gaps_after_the_warmup_are_loss() {

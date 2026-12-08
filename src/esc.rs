@@ -15,8 +15,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use crate::comms::RawPort;
-
-const MSP_SET_PASSTHROUGH: u8 = 245;
+use crate::msp;
+use crate::vehicle::Firmware;
 
 const FOUR_WAY_REQUEST: u8 = 0x2f;
 const FOUR_WAY_REPLY: u8 = 0x2e;
@@ -57,33 +57,13 @@ const FILE_NAME_OFFSET: u16 = 32;
 const REPLY_TIMEOUT: Duration = Duration::from_secs(3);
 const RETRIES: usize = 3;
 /// Four requests per second for 10 s: more than the 4 s that ArduPilot waits after the last MAVLink message.
+/// Betaflight answers the first request.
 const PASSTHROUGH_TRIES: usize = 40;
 /// The wait before a keep-alive frame makes ArduPilot send its answer.
 const NUDGE: Duration = Duration::from_millis(100);
 /// How long a connect to the bootloader of an ESC can be refused, and the pause between two tries.
 const INIT_PATIENCE: Duration = Duration::from_secs(3);
 const INIT_PAUSE: Duration = Duration::from_millis(200);
-
-pub fn msp_request(cmd: u8, data: &[u8]) -> Vec<u8> {
-    let mut frame = vec![b'$', b'M', b'<', data.len() as u8, cmd];
-    frame.extend_from_slice(data);
-    frame.push(frame[3..].iter().fold(0, |c, b| c ^ b));
-    frame
-}
-
-/// Finds an MSP v1 reply (`$M>`) and returns its command and data, and the bytes used.
-pub fn msp_reply(buf: &[u8]) -> Option<((u8, Vec<u8>), usize)> {
-    let start = buf.windows(3).position(|w| w == b"$M>" || w == b"$M!")?;
-    let frame = &buf[start..];
-    let len = *frame.get(3)? as usize;
-    let end = 6 + len;
-    let body = frame.get(3..end)?;
-    let (data, check) = body.split_at(body.len() - 1);
-    if data.iter().fold(0, |c, b| c ^ b) != check[0] || frame[2] == b'!' {
-        return Some(((0, Vec::new()), start + end));
-    }
-    Some(((data[1], data[2..].to_vec()), start + end))
-}
 
 fn crc16_xmodem(data: &[u8]) -> u16 {
     data.iter().fold(0u16, |mut crc, b| {
@@ -234,36 +214,44 @@ pub struct State {
 /// The time between two keep-alive frames while the session is idle.
 pub const KEEP_ALIVE: Duration = Duration::from_secs(1);
 
-/// The 4-way interface of the flight controller. Dropping it gives the port back to MAVLink.
-pub struct Session {
-    port: RawPort,
+/// The 4-way interface of the flight controller. Dropping it ends the pass-through: ArduPilot then sends MAVLink
+/// again, and Betaflight answers MSP again.
+pub struct Session<'a> {
+    port: &'a mut RawPort,
     count: u8,
 }
 
-impl Session {
-    /// Asks the flight controller for the 4-way interface.
-    pub fn open(port: RawPort, progress: &impl Fn(String)) -> Result<Session, String> {
+impl<'a> Session<'a> {
+    /// Asks the flight controller for the 4-way interface. ArduPilot and Betaflight both use MSP SET_PASSTHROUGH
+    /// for it; ArduPilot copies the Betaflight protocol.
+    pub fn open(port: &'a mut RawPort, firmware: Firmware, progress: &impl Fn(String)) -> Result<Session<'a>, String> {
         let mut session = Session { port, count: 0 };
-        progress("Waiting for the flight controller to leave MAVLink".into());
+        let betaflight = firmware == Firmware::Betaflight;
+        if !betaflight {
+            progress("Waiting for the flight controller to leave MAVLink".into());
+        }
         session.port.clear();
         // ArduPilot gives the port to the ESC protocols only after 4 s without MAVLink from the ground station.
         let mut answer = None;
         for _ in 0..PASSTHROUGH_TRIES {
             session
                 .port
-                .write(&msp_request(MSP_SET_PASSTHROUGH, &[]))
+                .write(&msp::request(msp::SET_PASSTHROUGH, &[]))
                 .map_err(|e| e.to_string())?;
             // ArduPilot sends the answer when the next request arrives.
-            answer = session.port.read(Duration::from_millis(250), msp_reply);
+            answer = session.port.read(Duration::from_millis(250), msp::reply);
             if answer.is_some() {
                 break;
             }
         }
-        let (cmd, data) = answer
-            .ok_or("The flight controller did not answer. Set SERVO_BLH_AUTO to 1, reboot, and disarm the vehicle.")?;
+        let frame = answer.ok_or(if betaflight {
+            "The flight controller did not answer. Disarm the vehicle."
+        } else {
+            "The flight controller did not answer. Set SERVO_BLH_AUTO to 1, reboot, and disarm the vehicle."
+        })?;
         progress("Starting the pass-through".into());
-        match (cmd, data.first()) {
-            (MSP_SET_PASSTHROUGH, Some(n)) if *n > 0 => {
+        match (frame.cmd, frame.error, frame.data.first()) {
+            (msp::SET_PASSTHROUGH, false, Some(n)) if *n > 0 => {
                 session.count = *n;
                 Ok(session)
             }
@@ -419,7 +407,7 @@ fn same_block(back: &[u8], written: &[u8]) -> bool {
             .all(|(i, (a, b))| a == b || i == BOOTLOADER_VERSION_BYTE)
 }
 
-impl Drop for Session {
+impl Drop for Session<'_> {
     fn drop(&mut self) {
         // Gives the port back to MAVLink. ArduPilot answers, but the answer is not needed.
         let _ = self.port.write(&four_way(CMD_INTERFACE_EXIT, 0, &[0]));
@@ -430,7 +418,7 @@ impl Drop for Session {
 /// The index of an ESC, and the block it holds after the write or the reason the write failed.
 pub type Written = (u8, Result<Vec<u8>, String>);
 
-impl Session {
+impl Session<'_> {
     /// Reads the settings of all ESCs. `progress` gets a text for each step.
     pub fn read_all(&mut self, progress: impl Fn(String)) -> Vec<Result<EscInfo, String>> {
         let mut escs: Vec<_> = (0..self.count)
@@ -1641,15 +1629,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn msp_passthrough_frame_and_reply() {
-        assert_eq!(msp_request(245, &[]), vec![b'$', b'M', b'<', 0, 245, 245]);
-        // Noise before the reply, then 4 motors.
-        let reply = [0xfd, 1, b'$', b'M', b'>', 1, 245, 4, 1 ^ 245 ^ 4];
-        assert_eq!(msp_reply(&reply), Some(((245, vec![4]), reply.len())));
-        assert_eq!(msp_reply(&reply[..6]), None);
-    }
-
-    #[test]
     fn four_way_frames_have_an_xmodem_checksum() {
         assert_eq!(crc16_xmodem(b"123456789"), 0x31c3);
         let frame = four_way(CMD_DEVICE_READ, 0x7c00, &[176]);
@@ -1675,9 +1654,21 @@ mod tests {
     /// when the session did not exit.
     #[cfg(unix)]
     fn with_fake_fc<T>(
+        flash: Vec<u8>,
+        writes_fail: bool,
+        silabs: bool,
+        session: impl FnOnce(RawPort) -> T,
+    ) -> (T, Option<Vec<u8>>) {
+        fake_fc(flash, writes_fail, silabs, false, session)
+    }
+
+    /// The fake flight controller of [`with_fake_fc`]. With `betaflight`, it answers each frame at once.
+    #[cfg(unix)]
+    fn fake_fc<T>(
         mut flash: Vec<u8>,
         writes_fail: bool,
         silabs: bool,
+        betaflight: bool,
         session: impl FnOnce(RawPort) -> T,
     ) -> (T, Option<Vec<u8>>) {
         use std::io::{Read, Write};
@@ -1728,7 +1719,8 @@ mod tests {
                 // Like ArduPilot on USB: an answer goes out only when the next frame arrives.
                 if buf.starts_with(b"$M<") && buf.len() >= 6 {
                     buf.drain(..6);
-                    if let Some(h) = held.replace(vec![b'$', b'M', b'>', 1, 245, 1, 1 ^ 245 ^ 1]) {
+                    let answer = vec![b'$', b'M', b'>', 1, 245, 1, 1 ^ 245 ^ 1];
+                    if let Some(h) = if betaflight { Some(answer) } else { held.replace(answer) } {
                         fc.write_all(&h).unwrap();
                     }
                 }
@@ -1785,7 +1777,7 @@ mod tests {
                     _ => panic!("unexpected command {cmd:#x}"),
                 };
                 buf.drain(..start + 7 + len);
-                if let Some(h) = held.replace(answer) {
+                if let Some(h) = if betaflight { Some(answer) } else { held.replace(answer) } {
                     fc.write_all(&h).unwrap();
                 }
             }
@@ -1815,8 +1807,8 @@ mod tests {
     #[test]
     fn reads_an_am32_esc_through_a_fake_flight_controller() {
         let (flash, settings) = esc_flash();
-        let (escs, flash) = with_fake_fc(flash, false, false, |port| {
-            Session::open(port, &|_| {})
+        let (escs, flash) = with_fake_fc(flash, false, false, |mut port| {
+            Session::open(&mut port, Firmware::ArduPilot, &|_| {})
                 .map(|mut s| s.keep_alive().map(|_| s.read_all(|_| {})))
                 .unwrap()
                 .unwrap()
@@ -1826,6 +1818,27 @@ mod tests {
         assert_eq!(esc.signature, 0x1f06);
         assert_eq!(esc.file_name.as_deref(), Some("SEQURE_4IN1_F421"));
         assert_eq!(esc.settings, settings);
+    }
+
+    /// Betaflight answers at once and needs no wait for the end of MAVLink.
+    #[cfg(unix)]
+    #[test]
+    fn reads_and_writes_an_am32_esc_through_a_fake_betaflight_board() {
+        let (flash, settings) = esc_flash();
+        let mut new = settings.clone();
+        new[0x17] = 42;
+        let job = Job::edit(&esc_info(settings.clone()), new.clone()).unwrap();
+        let t = std::time::Instant::now();
+        let ((escs, written), flash) = fake_fc(flash, false, false, true, |mut port| {
+            let mut s = Session::open(&mut port, Firmware::Betaflight, &|_| {}).unwrap();
+            (s.read_all(|_| {}), s.write_all(&[job], |_| {}))
+        });
+        assert!(t.elapsed() < Duration::from_secs(2), "no wait for MAVLink to stop");
+        assert_eq!(escs[0].as_ref().unwrap().settings, settings);
+        let mut back = new.clone();
+        back[BOOTLOADER_VERSION_BYTE] = 9;
+        assert_eq!(written[0].1.as_ref().unwrap(), &back);
+        assert_eq!(&flash.unwrap()[0x7c00..0x7c00 + SETTINGS_SIZE], &back[..]);
     }
 
     fn esc_info(settings: Vec<u8>) -> EscInfo {
@@ -1845,8 +1858,8 @@ mod tests {
         new[0x17] = 42; // timing advance 30 degrees
         new[0x11] = 1; // reversed
         let job = Job::edit(&esc_info(settings.clone()), new.clone()).unwrap();
-        let (results, after) = with_fake_fc(flash.clone(), false, false, |port| {
-            Session::open(port, &|_| {})
+        let (results, after) = with_fake_fc(flash.clone(), false, false, |mut port| {
+            Session::open(&mut port, Firmware::ArduPilot, &|_| {})
                 .map(|mut s| s.write_all(&[job], |_| {}))
                 .unwrap()
         });
@@ -1866,8 +1879,8 @@ mod tests {
         let mut new = settings.clone();
         new[0x19] = 100;
         let job = Job::edit(&esc_info(settings), new).unwrap();
-        let (results, after) = with_fake_fc(flash.clone(), true, false, |port| {
-            Session::open(port, &|_| {})
+        let (results, after) = with_fake_fc(flash.clone(), true, false, |mut port| {
+            Session::open(&mut port, Firmware::ArduPilot, &|_| {})
                 .map(|mut s| s.write_all(&[job], |_| {}))
                 .unwrap()
         });
@@ -1883,8 +1896,8 @@ mod tests {
         let mut new = settings.clone();
         new[0x19] = 100;
         let job = Job::edit(&esc_info(settings), new).unwrap();
-        let (results, after) = with_fake_fc(flash.clone(), false, false, |port| {
-            Session::open(port, &|_| {})
+        let (results, after) = with_fake_fc(flash.clone(), false, false, |mut port| {
+            Session::open(&mut port, Firmware::ArduPilot, &|_| {})
                 .map(|mut s| s.write_all(&[job], |_| {}))
                 .unwrap()
         });
@@ -2102,16 +2115,20 @@ mod tests {
         let mut flash: Vec<u8> = (0..0xf800).map(|i| (i % 251) as u8).collect();
         flash[0x3000..0x3800].fill(0xff);
         flash[0x3000..0x3000 + BLUEJAY_SIZE].copy_from_slice(&bluejay_block());
-        let (escs, _) = with_fake_fc(flash.clone(), false, true, |port| {
-            Session::open(port, &|_| {}).unwrap().read_all(|_| {})
+        let (escs, _) = with_fake_fc(flash.clone(), false, true, |mut port| {
+            Session::open(&mut port, Firmware::ArduPilot, &|_| {})
+                .unwrap()
+                .read_all(|_| {})
         });
         let esc = escs[0].clone().unwrap();
         assert_eq!((esc.signature, esc.settings.clone()), (0xe8b5, bluejay_block()));
         let mut new = esc.settings.clone();
         new[0x1b] = 100;
         let job = Job::edit(&esc, new.clone()).unwrap();
-        let (results, after) = with_fake_fc(flash.clone(), false, true, |port| {
-            Session::open(port, &|_| {}).unwrap().write_all(&[job], |_| {})
+        let (results, after) = with_fake_fc(flash.clone(), false, true, |mut port| {
+            Session::open(&mut port, Firmware::ArduPilot, &|_| {})
+                .unwrap()
+                .write_all(&[job], |_| {})
         });
         assert_eq!(results[0].1.as_ref().unwrap(), &new);
         let after = after.unwrap();
@@ -2126,8 +2143,10 @@ mod tests {
         let mut flash: Vec<u8> = (0..0x2000).map(|i| (i % 251) as u8).collect();
         flash[0x1a00..0x1c00].fill(0xff);
         flash[0x1a00..0x1a00 + BLUEJAY_SIZE].copy_from_slice(&bluejay_block());
-        let (escs, _) = with_fake_fc(flash.clone(), false, true, |port| {
-            Session::open(port, &|_| {}).unwrap().read_all(|_| {})
+        let (escs, _) = with_fake_fc(flash.clone(), false, true, |mut port| {
+            Session::open(&mut port, Firmware::ArduPilot, &|_| {})
+                .unwrap()
+                .read_all(|_| {})
         });
         let esc = escs[0].clone().unwrap();
         assert_eq!(esc.file_name.as_deref(), Some("S_H_90"));
@@ -2146,8 +2165,10 @@ mod tests {
             "the PWM frequency is not a setting that Oxide changes"
         );
         let job = Job::edit(&esc, new.clone()).unwrap();
-        let (results, after) = with_fake_fc(flash.clone(), false, true, |port| {
-            Session::open(port, &|_| {}).unwrap().write_all(&[job], |_| {})
+        let (results, after) = with_fake_fc(flash.clone(), false, true, |mut port| {
+            Session::open(&mut port, Firmware::ArduPilot, &|_| {})
+                .unwrap()
+                .write_all(&[job], |_| {})
         });
         assert_eq!(results[0].1.as_ref().unwrap(), &new);
         let after = after.unwrap();
@@ -2197,8 +2218,10 @@ mod tests {
     #[test]
     fn reads_and_writes_a_blheli_s_esc_through_a_fake_flight_controller() {
         let flash = blheli_s_flash();
-        let (escs, _) = with_fake_fc(flash.clone(), false, true, |port| {
-            Session::open(port, &|_| {}).unwrap().read_all(|_| {})
+        let (escs, _) = with_fake_fc(flash.clone(), false, true, |mut port| {
+            Session::open(&mut port, Firmware::ArduPilot, &|_| {})
+                .unwrap()
+                .read_all(|_| {})
         });
         let esc = escs[0].clone().unwrap();
         assert_eq!((esc.signature, esc.file_name.as_deref()), (0xe8b2, Some("C_H_15")));
@@ -2208,8 +2231,10 @@ mod tests {
         new[0x1b] = 40; // beep strength: needs bits set, so only an erase before the write gives it
         new[0x0b] = 2;
         let job = Job::edit(&esc, new.clone()).unwrap();
-        let (results, after) = with_fake_fc(flash.clone(), false, true, |port| {
-            Session::open(port, &|_| {}).unwrap().write_all(&[job], |_| {})
+        let (results, after) = with_fake_fc(flash.clone(), false, true, |mut port| {
+            Session::open(&mut port, Firmware::ArduPilot, &|_| {})
+                .unwrap()
+                .write_all(&[job], |_| {})
         });
         assert_eq!(results[0].1.as_ref().unwrap(), &new);
         let after = after.unwrap();
@@ -2232,8 +2257,10 @@ mod tests {
         let mut new = esc.settings.clone();
         new[0x1b] = 40;
         let job = Job::edit(&esc, new).unwrap();
-        let (results, after) = with_fake_fc(flash.clone(), false, true, |port| {
-            Session::open(port, &|_| {}).unwrap().write_all(&[job], |_| {})
+        let (results, after) = with_fake_fc(flash.clone(), false, true, |mut port| {
+            Session::open(&mut port, Firmware::ArduPilot, &|_| {})
+                .unwrap()
+                .write_all(&[job], |_| {})
         });
         assert!(results[0].1.as_ref().unwrap_err().contains("other data"));
         assert_eq!(after.unwrap(), flash);
@@ -2437,7 +2464,7 @@ mod tests {
 /// Tests on a real drone with powered ESCs. Refer to testing/README.md. Run them one at a time (`--test-threads 1`
 /// or one test name): each one opens the serial port.
 #[cfg(test)]
-mod hardware {
+pub(crate) mod hardware {
     use std::time::{Duration, Instant};
 
     use mavlink::dialects::ardupilotmega as apm;
@@ -2445,15 +2472,19 @@ mod hardware {
     use super::*;
     use crate::comms::{LinkHandle, LinkKind, LinkState};
 
-    /// OXIDE_PORT, else the first ArduPilot or PX4 board in /dev/serial/by-id.
-    fn port() -> String {
+    /// OXIDE_PORT, else the first ArduPilot, PX4 or Betaflight board in /dev/serial/by-id.
+    pub(crate) fn port() -> String {
         if let Ok(port) = std::env::var("OXIDE_PORT") {
             return port;
         }
         let mut boards: Vec<_> = std::fs::read_dir("/dev/serial/by-id")
             .map(|d| d.flatten().map(|e| e.path()).collect())
             .unwrap_or_default();
-        boards.retain(|p| p.to_string_lossy().contains("ArduPilot") || p.to_string_lossy().contains("PX4"));
+        boards.retain(|p| {
+            ["ArduPilot", "PX4", "Betaflight"]
+                .iter()
+                .any(|n| p.to_string_lossy().contains(n))
+        });
         boards.sort();
         let board = boards.first().expect("no flight controller; set OXIDE_PORT");
         board.to_string_lossy().into_owned()
@@ -2520,7 +2551,8 @@ mod hardware {
     fn read_escs() {
         let link = link();
         let t = Instant::now();
-        let mut session = Session::open(link.raw().unwrap(), &progress(t)).unwrap();
+        let mut port = link.raw().unwrap();
+        let mut session = Session::open(&mut port, Firmware::ArduPilot, &progress(t)).unwrap();
         let first = read(&mut session, t);
         for e in &first {
             println!(
@@ -2572,7 +2604,8 @@ mod hardware {
         };
         let link = link();
         let t = Instant::now();
-        let mut session = Session::open(link.raw().unwrap(), &progress(t)).unwrap();
+        let mut port = link.raw().unwrap();
+        let mut session = Session::open(&mut port, Firmware::ArduPilot, &progress(t)).unwrap();
         let before = read(&mut session, t);
         let esc = before.get(number - 1).expect("no ESC with this number");
         // The beep strength of BLHeli_S and Bluejay, the beep volume of AM32.

@@ -75,6 +75,31 @@ const TABS: [(Tab, &str); 16] = [
     (Tab::Firmware, "Firmware"),
 ];
 
+/// The summary of a Betaflight board: what MSP gives. The MAVLink summary would ask for data that the board does
+/// not send.
+fn betaflight_summary(ui: &mut egui::Ui, v: &crate::vehicle::Vehicle) {
+    ui.label(RichText::new("Flight controller").strong());
+    ui.add_space(theme::SPACE_1);
+    let mut short = Vec::new();
+    let version = v.version.map_or(String::new(), |(a, b, c)| format!(" {a}.{b}.{c}"));
+    short.push(("Firmware".to_string(), format!("Betaflight{version}").into()));
+    if let Some((board, _)) = &v.board {
+        short.push(("Board".to_string(), board.clone().into()));
+    }
+    short.push(("State".to_string(), if v.armed { "Armed" } else { "Disarmed" }.into()));
+    if let Some(volts) = v.battery_v {
+        short.push(("Battery".to_string(), theme::data(format!("{volts:.2} V"))));
+    }
+    summary_grid(ui, "summary", short, Vec::new());
+    ui.add_space(theme::SPACE_2);
+    ui.label(theme::caption(
+        "Betaflight support is experimental. Oxide reads the attitude, the battery and the ESC settings.",
+    ));
+}
+
+/// The tabs that operate on a Betaflight board. The others need MAVLink.
+const BETAFLIGHT_TABS: &[Tab] = &[Tab::Summary, Tab::Esc];
+
 const NAV_WIDTH: f32 = 160.0;
 /// Settings grids: labels on one keyline, controls on the next.
 pub(super) const GRID: [f32; 2] = [theme::SPACE_6, theme::SPACE_2];
@@ -767,7 +792,14 @@ impl App {
                     ui.set_width(NAV_WIDTH);
                     theme::title(ui, "Setup");
                     ui.add_space(theme::SPACE_2);
-                    for (tab, label) in TABS {
+                    let betaflight = s.vehicle.firmware == Firmware::Betaflight;
+                    if betaflight && !BETAFLIGHT_TABS.contains(&self.setup_tab) {
+                        self.setup_tab = Tab::Summary;
+                    }
+                    for (tab, label) in TABS
+                        .into_iter()
+                        .filter(|(t, _)| !betaflight || BETAFLIGHT_TABS.contains(t))
+                    {
                         let selected = self.setup_tab == tab;
                         let button = egui::Button::selectable(selected, label)
                             .min_size(egui::vec2(NAV_WIDTH, theme::COMMAND_HEIGHT));
@@ -979,6 +1011,9 @@ impl App {
 
     fn summary_tab(&mut self, ui: &mut egui::Ui, s: &VehicleCtx) {
         let v = &s.vehicle;
+        if v.firmware == Firmware::Betaflight {
+            return betaflight_summary(ui, v);
+        }
         let p = |name: &str| s.params.params.get(name).map(|p| p.value);
         let (got, total) = s.params.progress();
         let frame = match (p("FRAME_CLASS"), p("SYS_AUTOSTART")) {

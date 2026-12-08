@@ -5,6 +5,7 @@
 /// frames per second. Without such requests, egui draws a frame only for input.
 pub const FRAME: std::time::Duration = std::time::Duration::from_micros(16_667);
 
+mod betaflight;
 mod calibration;
 mod comms;
 #[cfg(all(debug_assertions, unix))]
@@ -21,6 +22,7 @@ mod joystick;
 mod logs;
 mod manager;
 mod mission;
+mod msp;
 mod ntrip;
 mod param_meta;
 mod params;

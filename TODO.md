@@ -294,6 +294,25 @@ against a simulated u-blox receiver on a pseudo-terminal only.
     autopilot sends GPS_STATUS, make sure that the signal bars show.
 12. Start the F9P and the M8P base. Make sure that the GPS tab shows the satellites of the receiver (UBX-NAV-SAT).
 
+### 1.11 Betaflight
+
+The board detection, the polls and the ESC pass-through were examined only with a fake board on a pseudo-terminal
+(`betaflight::tests`, `esc::tests`). The read-only check is `hardware::betaflight_board` (testing/README.md).
+
+1. Connect a Betaflight 4.4 or 4.5 board by USB. Make sure that the vehicle shows after about 3 s, with the board
+   name, the firmware version, the attitude and the battery voltage. Make sure that the board does not go to its
+   bootloader or to the CLI.
+2. Arm the board with the propellers removed (for example with a switch and `set small_angle = 180`). Make sure that
+   the vehicle shows as armed. Betaflight puts ARM as bit 0 of the flight mode flags of MSP_STATUS.
+3. Setup, ESC, with the battery connected and the propellers removed: connect and read BLHeli_S, Bluejay and AM32
+   ESCs. Make sure that the values agree with the ESC configurator. Disconnect: the attitude must continue.
+4. Write one setting, power-cycle and read again.
+5. Connect an ArduPilot board and a PX4 board by USB. Make sure that they connect as before. If one of them sends no
+   MAVLink for 3 s, the probe asks it for MSP: ArduPilot answers with the variant ARDU. Make sure that Oxide then
+   shows no Betaflight vehicle and connects with MAVLink.
+6. PX4 with `SYS_USB_AUTO` = 1: make sure that the vehicle connects after the probe (about 4 s).
+7. INAV: the probe gets the variant INAV. Oxide shows nothing. Decide if INAV is in scope.
+
 ## 2. Work that is not done
 
 ### 2.1 Missing functions
@@ -346,7 +365,9 @@ do the work of QGroundControl. Still to do:
 
 The README roadmap gives these features. They have no design yet.
 
-- Betaflight over MSP: setup, ESC settings, OSD, Blackbox logs in the flight review, firmware. `src/esc.rs` has
-  the MSP v1 frames.
+- Betaflight over MSP (branch `dev-betaflight`). Done: the board detection, the attitude, battery and armed state,
+  and the ESC pass-through (`src/msp.rs`, `src/betaflight.rs`). Still to do: the hardware tests in 1.11, the setup
+  pages (ports, receiver, modes, rates and PIDs: MSP and the CLI `diff`), the OSD, Blackbox logs in the flight
+  review, and the firmware flash (DFU). Betaflight sends no position: the map shows no vehicle.
 - A flight logbook, preflight checklists, Remote ID and ArduPilot Lua scripts (upload with MAVLink FTP).
 - A macOS package.

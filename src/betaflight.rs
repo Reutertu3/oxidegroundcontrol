@@ -1,0 +1,341 @@
+//! Betaflight flight controllers on USB, over MSP.
+//!
+//! Autoconnect listens first on the USB port of a flight controller. When no MAVLink comes in, the manager asks the
+//! port for MSP_API_VERSION. A Betaflight board then shows as a vehicle with [`Firmware::Betaflight`]: the board
+//! thread polls its attitude, battery and armed state, and it runs the ESC pass-through on the same port.
+
+use std::time::{Duration, Instant};
+
+use crate::comms::RawPort;
+use crate::msp;
+use crate::vehicle::{Firmware, Vehicle};
+
+/// The wait for a reply. Betaflight answers on USB in some milliseconds.
+const REPLY_TIMEOUT: Duration = Duration::from_millis(500);
+/// The time between two attitude requests. The battery and the status are read at each fifth.
+pub const POLL: Duration = Duration::from_millis(100);
+const SLOW_EVERY: u32 = 5;
+/// Failed polls in sequence after which the board is lost.
+pub const LOST_AFTER: u32 = 3;
+
+#[derive(Debug, PartialEq)]
+pub struct Board {
+    /// MSP_FC_VARIANT: `BTFL` for Betaflight.
+    pub variant: String,
+    pub version: (u8, u8, u8),
+    pub api: (u8, u8),
+    pub board: msp::BoardInfo,
+    /// The craft name of the pilot.
+    pub name: String,
+}
+
+impl Board {
+    pub fn is_betaflight(&self) -> bool {
+        self.variant == "BTFL"
+    }
+}
+
+/// Asks the port for MSP identification. An error when the port does not speak MSP.
+pub fn identify(port: &mut RawPort) -> Result<Board, String> {
+    port.clear();
+    let mut ask = |cmd| msp::ask(port, cmd, &[], REPLY_TIMEOUT);
+    let api = msp::api_version(&ask(msp::API_VERSION)?).ok_or("short MSP_API_VERSION")?;
+    let variant = msp::fc_variant(&ask(msp::FC_VARIANT)?).ok_or("short MSP_FC_VARIANT")?;
+    let version = msp::fc_version(&ask(msp::FC_VERSION)?).ok_or("short MSP_FC_VERSION")?;
+    // ArduPilot answers the identification for its BLHeli pass-through, but not the rest.
+    let board = ask(msp::BOARD_INFO)
+        .ok()
+        .and_then(|d| msp::board_info(&d))
+        .unwrap_or_default();
+    let name = ask(msp::NAME)
+        .map(|d| String::from_utf8_lossy(&d).trim().to_string())
+        .unwrap_or_default();
+    Ok(Board {
+        variant,
+        version,
+        api,
+        board,
+        name,
+    })
+}
+
+/// The vehicle as it shows before the first poll.
+pub fn vehicle(board: &Board, now: Instant) -> Vehicle {
+    let mut v = Vehicle {
+        firmware: Firmware::Betaflight,
+        version: Some(board.version),
+        last_heartbeat: Some(now),
+        ..Default::default()
+    };
+    let label = [&board.board.board, &board.board.target, &board.board.id]
+        .into_iter()
+        .find(|t| !t.is_empty())
+        .cloned()
+        .unwrap_or_default();
+    v.board = Some((label.clone(), String::new()));
+    v.log(
+        mavlink::dialects::ardupilotmega::MavSeverity::MAV_SEVERITY_INFO,
+        format!(
+            "Betaflight {}.{}.{} on {label}{}",
+            board.version.0,
+            board.version.1,
+            board.version.2,
+            if board.name.is_empty() {
+                String::new()
+            } else {
+                format!(", craft name {}", board.name)
+            }
+        ),
+    );
+    v
+}
+
+/// One poll of the board. The status and the battery are read only in some polls.
+#[derive(Debug, Default, PartialEq)]
+pub struct Sample {
+    pub attitude: (f32, f32, f32),
+    pub status: Option<msp::Status>,
+    pub analog: Option<msp::Analog>,
+}
+
+impl Sample {
+    pub fn apply(&self, v: &mut Vehicle, now: Instant) {
+        (v.roll_deg, v.pitch_deg, v.heading_deg) = self.attitude;
+        v.attitude_at = Some(now);
+        if let Some(s) = &self.status {
+            v.armed = s.armed;
+        }
+        if let Some(a) = &self.analog {
+            v.battery_v = Some(a.volts);
+            v.battery_a = Some(a.amps);
+            v.battery_used_mah = Some(f32::from(a.used_mah));
+        }
+        v.last_heartbeat = Some(now);
+    }
+}
+
+/// Polls the board. `round` counts the polls; the status and the battery are read at each fifth.
+pub fn poll(port: &mut RawPort, round: u32) -> Result<Sample, String> {
+    let mut ask = |cmd| msp::ask(port, cmd, &[], REPLY_TIMEOUT);
+    let attitude = msp::attitude(&ask(msp::ATTITUDE)?).ok_or("short MSP_ATTITUDE")?;
+    let (status, analog) = if round.is_multiple_of(SLOW_EVERY) {
+        (
+            ask(msp::STATUS).ok().and_then(|d| msp::status(&d)),
+            ask(msp::ANALOG).ok().and_then(|d| msp::analog(&d)),
+        )
+    } else {
+        (None, None)
+    };
+    Ok(Sample {
+        attitude,
+        status,
+        analog,
+    })
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+
+    /// A fake board on a pseudo-terminal. Dropping it stops the board.
+    #[cfg(unix)]
+    pub struct FakeBoard {
+        /// The port to open, as a link would.
+        pub port: String,
+        /// Keeps the port open.
+        _host: serialport::TTYPort,
+        stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        thread: Option<std::thread::JoinHandle<()>>,
+    }
+
+    #[cfg(unix)]
+    impl Drop for FakeBoard {
+        fn drop(&mut self) {
+            self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            if let Some(t) = self.thread.take() {
+                let _ = t.join();
+            }
+        }
+    }
+
+    /// A Betaflight 4.5.1 board. It answers the MSP requests it knows and refuses the rest. With `ardupilot`, it
+    /// answers as the BLHeli emulation of ArduPilot: variant ARDU, nothing after FC_VERSION.
+    #[cfg(unix)]
+    pub fn fake_board(ardupilot: bool) -> FakeBoard {
+        use std::io::{Read, Write};
+
+        use serialport::SerialPort;
+
+        let (mut fc, host) = serialport::TTYPort::pair().unwrap();
+        fc.set_timeout(Duration::from_millis(50)).unwrap();
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let thread = std::thread::spawn({
+            let stop = stop.clone();
+            move || {
+                let mut buf = Vec::new();
+                while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    let mut chunk = [0u8; 256];
+                    if let Ok(n) = fc.read(&mut chunk) {
+                        buf.extend_from_slice(&chunk[..n]);
+                    }
+                    while let Some(start) = buf.windows(3).position(|w| w == b"$M<") {
+                        let Some(&len) = buf.get(start + 3) else { break };
+                        let end = start + 6 + usize::from(len);
+                        if buf.len() < end {
+                            break;
+                        }
+                        let cmd = u16::from(buf[start + 4]);
+                        buf.drain(..end);
+                        let mut board = b"S7X2\0\0\x02\x37".to_vec();
+                        board.push(9);
+                        board.extend_from_slice(b"STM32F7X2");
+                        board.push(13);
+                        board.extend_from_slice(b"SPEEDYBEEF7V3");
+                        let data: Option<Vec<u8>> = match cmd {
+                            msp::API_VERSION => Some(vec![0, 1, 46]),
+                            msp::FC_VARIANT if ardupilot => Some(b"ARDU".to_vec()),
+                            msp::FC_VARIANT => Some(b"BTFL".to_vec()),
+                            msp::FC_VERSION => Some(vec![4, 5, 1]),
+                            _ if ardupilot => None,
+                            msp::BOARD_INFO => Some(board),
+                            msp::NAME => Some(b"Whoop".to_vec()),
+                            msp::ATTITUDE => Some([-125i16, 300, 270].iter().flat_map(|v| v.to_le_bytes()).collect()),
+                            msp::STATUS => Some(vec![0x7d, 0, 0, 0, 0x23, 0, 1, 0, 0, 0, 0]),
+                            msp::ANALOG => Some(vec![168, 0xdc, 0x05, 0, 2, 0xd2, 0x04, 0x93, 0x06]),
+                            _ => None,
+                        };
+                        let frame = match data {
+                            Some(d) => {
+                                let mut f = msp::request_v1(cmd as u8, &d);
+                                f[2] = b'>';
+                                f
+                            }
+                            None => {
+                                let mut f = msp::request_v1(cmd as u8, &[]);
+                                f[2] = b'!';
+                                f
+                            }
+                        };
+                        let _ = fc.write_all(&frame);
+                    }
+                }
+            }
+        });
+        FakeBoard {
+            port: host.name().unwrap_or_default(),
+            _host: host,
+            stop,
+            thread: Some(thread),
+        }
+    }
+
+    #[cfg(unix)]
+    fn with_fake_board<T>(ardupilot: bool, test: impl FnOnce(RawPort) -> T) -> T {
+        use crate::comms::{LinkHandle, LinkKind, LinkState};
+
+        let board = fake_board(ardupilot);
+        let kind = LinkKind::Serial {
+            port: board.port.clone(),
+            baud: 115200,
+        };
+        let link = LinkHandle::spawn(1, kind, true, Box::new(|_, _| true));
+        let until = Instant::now() + Duration::from_secs(3);
+        while link.info.lock().unwrap().state != LinkState::Open {
+            assert!(Instant::now() < until, "link did not open");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        test(link.raw().unwrap())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn identifies_and_polls_a_betaflight_board() {
+        let (board, samples) = with_fake_board(false, |mut port| {
+            let board = identify(&mut port).unwrap();
+            (board, [poll(&mut port, 0).unwrap(), poll(&mut port, 1).unwrap()])
+        });
+        assert!(board.is_betaflight());
+        assert_eq!(
+            (board.version, board.api, board.name.as_str()),
+            ((4, 5, 1), (1, 46), "Whoop")
+        );
+        assert_eq!(board.board.board, "SPEEDYBEEF7V3");
+
+        let [first, second] = samples;
+        assert_eq!(first.attitude, (-12.5, 30.0, 270.0));
+        assert!(first.status.as_ref().unwrap().armed);
+        assert_eq!(first.analog.as_ref().unwrap().volts, 16.83);
+        assert_eq!(
+            (second.status, second.analog),
+            (None, None),
+            "status and battery at each fifth poll"
+        );
+
+        let now = Instant::now();
+        let mut v = vehicle(&board, now);
+        assert_eq!(v.firmware, Firmware::Betaflight);
+        assert_eq!(v.board.as_ref().unwrap().0, "SPEEDYBEEF7V3");
+        first.apply(&mut v, now);
+        assert!(v.armed && v.connected());
+        assert_eq!((v.roll_deg, v.battery_v), (-12.5, Some(16.83)));
+    }
+
+    /// ArduPilot answers the identification for its BLHeli pass-through. It is not a Betaflight board.
+    #[cfg(unix)]
+    #[test]
+    fn ardupilot_is_not_a_betaflight_board() {
+        let board = with_fake_board(true, |mut port| identify(&mut port).unwrap());
+        assert!(!board.is_betaflight());
+        assert_eq!(board.board, msp::BoardInfo::default());
+    }
+}
+
+/// Checks on a real Betaflight board. They only read. Refer to testing/README.md.
+#[cfg(test)]
+#[cfg(unix)]
+mod hardware {
+    use super::*;
+    use crate::comms::{LinkHandle, LinkKind, LinkState};
+
+    /// Identifies the board, polls it for 2 s, and reads the ESCs through the pass-through.
+    #[test]
+    #[ignore = "needs a Betaflight board on USB"]
+    fn betaflight_board() {
+        let kind = LinkKind::Serial {
+            port: crate::esc::hardware::port(),
+            baud: 115200,
+        };
+        // A link that listens first never sends MAVLink to the board.
+        let mut link = LinkHandle::spawn(1, kind, true, Box::new(|_, _| true));
+        link.listen_first = true;
+        let until = Instant::now() + Duration::from_secs(10);
+        while link.info.lock().unwrap().state != LinkState::Open {
+            assert!(Instant::now() < until, "the port does not open; is Oxide running?");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let mut port = link.raw().unwrap();
+        let board = identify(&mut port).unwrap();
+        eprintln!("{board:#?}");
+        assert!(board.is_betaflight());
+        for round in 0..20 {
+            let sample = poll(&mut port, round).unwrap();
+            if round % SLOW_EVERY == 0 {
+                eprintln!("{sample:?}");
+            }
+            std::thread::sleep(POLL);
+        }
+        let t = Instant::now();
+        let progress = |s: String| eprintln!("[{:5.1}s] {s}", t.elapsed().as_secs_f32());
+        let escs = crate::esc::Session::open(&mut port, Firmware::Betaflight, &progress)
+            .map(|mut s| s.read_all(progress))
+            .unwrap();
+        for esc in &escs {
+            match esc {
+                Ok(e) => eprintln!("ESC {}: {:?} {:04x}", e.index + 1, e.file_name, e.signature),
+                Err(e) => eprintln!("{e}"),
+            }
+        }
+        // MSP answers again after the session.
+        poll(&mut port, 0).unwrap();
+    }
+}

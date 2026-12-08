@@ -43,17 +43,13 @@ pub fn parse(text: &str) -> Result<BTreeMap<u32, u8>, String> {
     Err("The HEX file has no end record. It is possibly incomplete.".into())
 }
 
-/// The bytes of `flash`, with 0xff where the file has no data. Data in `forbidden` is an error; data outside the two
-/// ranges is ignored.
-pub fn image(data: &BTreeMap<u32, u8>, flash: Range<u32>, forbidden: Range<u32>) -> Result<Vec<u8>, String> {
-    if let Some(a) = data.range(forbidden).next().map(|(a, _)| a) {
-        return Err(format!("The HEX file has data at {a:#06x}, in the bootloader area."));
-    }
+/// The bytes of `flash`, with 0xff where the file has no data. Data outside `flash` is ignored.
+pub fn image(data: &BTreeMap<u32, u8>, flash: Range<u32>) -> Vec<u8> {
     let mut out = vec![0xff; flash.len()];
     for (a, b) in data.range(flash.clone()) {
         out[(a - flash.start) as usize] = *b;
     }
-    Ok(out)
+    out
 }
 
 #[cfg(test)]
@@ -67,8 +63,8 @@ mod tests {
         assert_eq!(data.get(&0), Some(&0x02));
         assert_eq!(data.get(&2), Some(&0x90));
         assert_eq!(data.get(&0x10011), Some(&0xbb));
-        assert_eq!(image(&data, 0..4, 0x100..0x200).unwrap(), [0x02, 0x0d, 0x90, 0xff]);
-        assert!(image(&data, 0..4, 0x10000..0x10400).unwrap_err().contains("0x10010"));
+        assert_eq!(image(&data, 0..4), [0x02, 0x0d, 0x90, 0xff]);
+        assert_eq!(image(&data, 0x10010..0x10012), [0xaa, 0xbb]);
     }
 
     #[test]

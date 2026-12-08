@@ -274,6 +274,7 @@ pub struct App {
     /// Setup, ESC: the user accepts that the motors stop and the telemetry pauses.
     esc_confirmed: bool,
     esc_edit: Vec<esc::EscEdit>,
+    esc_flash: esc::EscFlash,
     /// A write that Oxide refused before the session.
     esc_error: Option<String>,
     /// Setup, ESC: the startup tune page, not the settings page.
@@ -442,6 +443,7 @@ impl App {
             props_off: false,
             esc_confirmed: false,
             esc_edit: Vec::new(),
+            esc_flash: esc::EscFlash::default(),
             esc_error: None,
             esc_tunes: false,
             esc_same_tune: false,

@@ -47,6 +47,7 @@ pub enum Tab {
     Motors,
     Outputs,
     Esc,
+    EscFirmware,
     Osd,
     Safety,
     Hardware,
@@ -56,7 +57,7 @@ pub enum Tab {
     Firmware,
 }
 
-const TABS: [(Tab, &str); 16] = [
+const TABS: [(Tab, &str); 17] = [
     (Tab::Summary, "Summary"),
     (Tab::Sensors, "Sensors"),
     (Tab::Radio, "Radio"),
@@ -66,6 +67,7 @@ const TABS: [(Tab, &str); 16] = [
     (Tab::Motors, "Motors"),
     (Tab::Outputs, "Outputs"),
     (Tab::Esc, "ESC"),
+    (Tab::EscFirmware, "ESC firmware"),
     (Tab::Osd, "OSD"),
     (Tab::Safety, "Safety"),
     (Tab::Hardware, "Optional hardware"),
@@ -98,7 +100,7 @@ fn betaflight_summary(ui: &mut egui::Ui, v: &crate::vehicle::Vehicle) {
 }
 
 /// The tabs that operate on a Betaflight board. The others need MAVLink.
-const BETAFLIGHT_TABS: &[Tab] = &[Tab::Summary, Tab::Esc];
+const BETAFLIGHT_TABS: &[Tab] = &[Tab::Summary, Tab::Esc, Tab::EscFirmware];
 
 const NAV_WIDTH: f32 = 160.0;
 /// Settings grids: labels on one keyline, controls on the next.
@@ -820,8 +822,8 @@ impl App {
                         let connected = s.vehicle.connected();
                         // An ESC session pauses the telemetry, so the vehicle shows as lost.
                         let esc_session = sh.esc.running.is_some() || sh.esc.connected.is_some();
-                        if !connected && self.setup_tab != Tab::Firmware && !(esc_session && self.setup_tab == Tab::Esc)
-                        {
+                        let esc_tab = matches!(self.setup_tab, Tab::Esc | Tab::EscFirmware);
+                        if !connected && self.setup_tab != Tab::Firmware && !(esc_session && esc_tab) {
                             ui.label(theme::caption("Connect a vehicle to set it up."));
                             return;
                         }
@@ -847,6 +849,7 @@ impl App {
                             Tab::Motors => self.motors_tab(ui, s),
                             Tab::Outputs => self.outputs_tab(ui, s),
                             Tab::Esc => self.esc_tab(ui, sh, s),
+                            Tab::EscFirmware => self.esc_firmware_tab(ui, sh),
                             Tab::Osd => self.osd_tab(ui, s),
                             Tab::Joystick => self.joystick_tab(ui, sh, s),
                             Tab::Logs => self.logs_tab(ui, s),

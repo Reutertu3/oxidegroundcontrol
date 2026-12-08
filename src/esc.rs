@@ -524,8 +524,6 @@ impl Session<'_> {
 
     /// Reads the flash of one ESC that [`flash_size`] gives. Only reads: a backup before a firmware change.
     /// Stops at the first read that fails and keeps what it read before.
-    // The firmware flash of TODO.md 3.2 uses it; until then only the tests and the hardware checks do.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn read_flash(&mut self, index: u8, progress: impl Fn(String)) -> Result<FlashDump, String> {
         let (signature, _, _) = self.init(index)?;
         let size = flash_size(signature).ok_or(format!("unknown flash size (signature {signature:#06x})"))?;
@@ -555,6 +553,70 @@ impl Session<'_> {
             }
         }
         Ok(dump)
+    }
+
+    /// Flashes a BLHeli_S or Bluejay file into a SiLabs ESC (see [`silabs_flash_plan`]). First it saves the whole
+    /// flash as a backup, and it refuses a file for another chip or with another layout tag. Returns the backup.
+    pub fn flash_silabs(
+        &mut self,
+        index: u8,
+        fw: &SilabsFirmware,
+        progress: impl Fn(String),
+    ) -> Result<PathBuf, String> {
+        let dump = self.read_flash(index, &progress)?;
+        if let Some(e) = &dump.error {
+            return Err(format!("The backup read failed {e}. Oxide did not change the ESC."));
+        }
+        let backup = save_dump(&dump)?;
+        let (Some((settings, page)), true) = (silabs_flash(dump.signature), dump.signature == fw.signature) else {
+            return Err("The file is for another chip. Oxide did not change the ESC.".into());
+        };
+        let at = usize::from(settings);
+        let tags = at + 0x40..at + 0x60;
+        if dump.bytes[tags.clone()] != fw.image[tags.clone()] {
+            let esc = blheli_name(&dump.bytes[at + 0x40..at + 0x50]).unwrap_or_else(|| "no tag".into());
+            return Err(format!(
+                "The ESC has the layout {esc}, the file {}. Oxide did not change the ESC.",
+                fw.layout
+            ));
+        }
+        let bootloader = silabs_bootloader(dump.signature).ok_or("Oxide does not know the bootloader of this chip")?;
+        let ops = silabs_flash_plan(
+            &fw.image,
+            &dump.bytes[at..at + BLHELI_S_SIZE],
+            usize::from(page),
+            at,
+            bootloader,
+        )?;
+        let total = ops.len();
+        for (n, op) in ops.into_iter().enumerate() {
+            if n % 8 == 0 {
+                progress(format!("Flashing ESC {}: {}%", index + 1, n * 100 / total));
+            }
+            let result = match &op {
+                Op::Erase(a) => self.request(CMD_DEVICE_PAGE_ERASE, 0, &[(a / 512) as u8]).map(|_| ()),
+                Op::Write(a, data) => self.request(CMD_DEVICE_WRITE, *a as u16, data).map(|_| ()),
+                Op::Verify(a, data) => self.read(*a as u16, data.len()).and_then(|back| {
+                    (back == *data)
+                        .then_some(())
+                        .ok_or_else(|| "the read-back is different".to_string())
+                }),
+            };
+            let step = match op {
+                Op::Erase(a) => format!("the erase at {a:#06x}"),
+                Op::Write(a, _) => format!("the write at {a:#06x}"),
+                Op::Verify(a, _) => format!("the read-back at {a:#06x}"),
+            };
+            result.map_err(|e| {
+                format!(
+                    "The flash of ESC {} stopped at {step}: {e}. The ESC needs a new flash; its bootloader is \
+                     not changed. Backup: {}",
+                    index + 1,
+                    backup.display()
+                )
+            })?;
+        }
+        Ok(backup)
     }
 
     /// Keeps the 4-way interface open. Fails when the flight controller no longer answers.
@@ -1681,11 +1743,9 @@ pub fn restore_all(escs: &[Result<EscInfo, String>], file: &[u8]) -> Result<Vec<
         .collect()
 }
 
-// The firmware flash of TODO.md 3.2 uses it; until then only the tests and the hardware checks do.
-#[cfg_attr(not(test), allow(dead_code))]
 /// The flash that the bootloader reads, in bytes from address 0 of the 4-way interface: the firmware and the
-/// settings. The BLHeli bootloader of a SiLabs chip is at the end of the flash, and it refuses to read itself
-/// (EFM8BB51: from 0x3800, 2026-12-08). The AM32 bootloader is at the start and is included.
+/// settings. A SiLabs bootloader refuses reads above (EFM8BB51: from 0x3800, 2026-12-08). The AM32 bootloader is at
+/// the start and is included.
 pub fn flash_size(signature: u16) -> Option<usize> {
     match signature {
         0xe8b1 | 0xe8b2 => Some(0x1c00),
@@ -1696,8 +1756,6 @@ pub fn flash_size(signature: u16) -> Option<usize> {
     }
 }
 
-// The firmware flash of TODO.md 3.2 uses it; until then only the tests and the hardware checks do.
-#[cfg_attr(not(test), allow(dead_code))]
 /// The flash of one ESC as its bootloader reads it.
 pub struct FlashDump {
     pub index: u8,
@@ -1707,8 +1765,6 @@ pub struct FlashDump {
     pub error: Option<String>,
 }
 
-// The firmware flash of TODO.md 3.2 uses it; until then only the tests and the hardware checks do.
-#[cfg_attr(not(test), allow(dead_code))]
 /// Saves a flash dump in the backup folder and returns its path. The name tells the ESC, the chip and, for a
 /// dump that is not complete, "part".
 pub fn save_dump(dump: &FlashDump) -> Result<PathBuf, String> {
@@ -1727,14 +1783,111 @@ pub fn save_dump(dump: &FlashDump) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-// The firmware flash of TODO.md 3.2 uses it; until then only the tests do.
-#[cfg_attr(not(test), allow(dead_code))]
 /// A BLHeli_S or Bluejay release file for a SiLabs chip, as it goes into the flash.
+#[derive(Clone, Debug)]
 pub struct SilabsFirmware {
     /// The flash below the bootloader, with 0xff where the file has no data.
     pub image: Vec<u8>,
     /// The layout tag in the file, for example B_X_20. It must agree with the tag in the ESC.
     pub layout: String,
+    /// The chip that the file is for.
+    pub signature: u16,
+}
+
+impl SilabsFirmware {
+    /// The firmware and its version, for example "Bluejay 0.21", from the settings in the file.
+    pub fn name(&self) -> String {
+        let at = silabs_flash(self.signature).map_or(0, |(a, _)| usize::from(a));
+        let block = |size: usize| self.image.get(at..at + size).unwrap_or_default();
+        [BLUEJAY_SIZE, BLHELI_S_SIZE]
+            .into_iter()
+            .find_map(|size| version_text(block(size)))
+            .map_or_else(|| "Unknown firmware".into(), |(name, _)| name)
+    }
+}
+
+/// One step of a firmware flash. Addresses are in the flash of the ESC.
+#[derive(Debug, PartialEq)]
+enum Op {
+    /// Erases the page that holds the address.
+    Erase(usize),
+    Write(usize, Vec<u8>),
+    /// Reads back and compares.
+    Verify(usize, Vec<u8>),
+}
+
+/// The settings name that tells that a flash did not complete, as the ESC configurator writes it.
+const FLASH_FAILED: &[u8; 16] = b"**FLASH*FAILED**";
+/// The 8051 long jump.
+const LJMP: u8 = 0x02;
+
+/// The steps to flash `image` into a SiLabs ESC whose BLHeli_S settings block is `old`, in the order of the ESC
+/// configurator (FourWay.js, flashSiLabs). An interrupted flash leaves the bootloader reachable, except in two short
+/// windows: while page 1 gets the jump (step 2), and while pages 0 and 1 are written again (step 4):
+/// 1. The settings page gets the old settings with the name **FLASH*FAILED**: the tags stay for a new try.
+/// 2. Page 1 starts with a jump to the bootloader, then page 0 is erased: from address 0, the chip runs through the
+///    erased page 0 (0xff is a one-byte instruction) to that jump.
+/// 3. Pages 2 to the page before the settings, 4. pages 0 and 1, 5. the settings page.
+fn silabs_flash_plan(
+    image: &[u8],
+    old: &[u8],
+    page: usize,
+    settings: usize,
+    bootloader: usize,
+) -> Result<Vec<Op>, String> {
+    let end = image.len();
+    let pages = end / page;
+    if pages < 4 || !end.is_multiple_of(page) || settings != (pages - 1) * page || old.len() != BLHELI_S_SIZE {
+        return Err("Oxide does not know the flash layout of this chip".into());
+    }
+    let mut ops = Vec::new();
+    let write = |ops: &mut Vec<Op>, range: std::ops::Range<usize>| {
+        for at in range.clone().step_by(256) {
+            let chunk = &image[at..(at + 256).min(range.end)];
+            // Writing 0xff changes nothing in erased flash.
+            if chunk.iter().any(|b| *b != 0xff) {
+                ops.push(Op::Write(at, chunk.to_vec()));
+            }
+        }
+        for at in range.clone().step_by(256) {
+            ops.push(Op::Verify(at, image[at..(at + 256).min(range.end)].to_vec()));
+        }
+    };
+    let mut marked = old.to_vec();
+    marked[0x60..0x70].copy_from_slice(FLASH_FAILED);
+    ops.push(Op::Erase(settings));
+    ops.push(Op::Write(settings, marked.clone()));
+    ops.push(Op::Verify(settings, marked));
+
+    let jump = vec![LJMP, (bootloader >> 8) as u8, bootloader as u8];
+    ops.push(Op::Erase(page));
+    ops.push(Op::Write(page, jump.clone()));
+    ops.push(Op::Verify(page, jump));
+    ops.push(Op::Erase(0));
+    for at in (0..page).step_by(256) {
+        ops.push(Op::Verify(at, vec![0xff; 256.min(page - at)]));
+    }
+
+    for p in 2..pages - 1 {
+        ops.push(Op::Erase(p * page));
+    }
+    write(&mut ops, 2 * page..settings);
+    ops.push(Op::Erase(0));
+    ops.push(Op::Erase(page));
+    write(&mut ops, 0..2 * page);
+    ops.push(Op::Erase(settings));
+    write(&mut ops, settings..end);
+    Ok(ops)
+}
+
+/// The address of the BLHeli bootloader of a SiLabs chip, as in the ESC configurator (Hardware/Silabs.js). On the
+/// EFM8BB51 it is not next to the firmware: the release files have it at 0xF000.
+fn silabs_bootloader(signature: u16) -> Option<usize> {
+    match signature {
+        0xe8b1 | 0xe8b2 => Some(0x1c00),
+        0xe8b5 => Some(0xf000),
+        _ => None,
+    }
 }
 
 /// The MCU tag of BLHeli_S and Bluejay for a SiLabs chip.
@@ -1757,9 +1910,8 @@ fn layout_from_name(name: &str) -> Option<String> {
     (letter(a) && letter(b) && number(c)).then(|| format!("{a}_{b}_{c}"))
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
-/// Reads a BLHeli_S or Bluejay release file for the chip with `signature`. It refuses a file for another chip, a
-/// file with data in the bootloader area, and a file whose name and layout tag do not agree.
+/// Reads a BLHeli_S or Bluejay release file for the chip with `signature`. It refuses a file for another chip and a
+/// file whose name and layout tag do not agree. It keeps only the flash below [`flash_size`].
 pub fn silabs_hex(name: &str, text: &str, signature: u16) -> Result<SilabsFirmware, String> {
     let (Some(flash), Some((settings, _)), Some(mcu)) = (
         flash_size(signature),
@@ -1769,9 +1921,8 @@ pub fn silabs_hex(name: &str, text: &str, signature: u16) -> Result<SilabsFirmwa
         return Err(format!("Oxide cannot flash a chip with the signature {signature:04x}."));
     };
     let data = crate::ihex::parse(text)?;
-    // The bootloader goes from `flash` to the end of the chip, the lock byte included.
-    let flash = flash as u32;
-    let image = crate::ihex::image(&data, 0..flash, flash..flash.next_power_of_two())?;
+    // Release files also hold the bootloader and the lock byte, above the flash that Oxide writes.
+    let image = crate::ihex::image(&data, 0..flash as u32);
     if image[0] == 0xff {
         return Err("The HEX file has no firmware at address 0.".into());
     }
@@ -1788,7 +1939,11 @@ pub fn silabs_hex(name: &str, text: &str, signature: u16) -> Result<SilabsFirmwa
         Some(n) if n != layout => Err(format!(
             "The file name tells {n}, the layout tag in the file is {layout}."
         )),
-        _ => Ok(SilabsFirmware { image, layout }),
+        _ => Ok(SilabsFirmware {
+            image,
+            layout,
+            signature,
+        }),
     }
 }
 
@@ -1829,6 +1984,10 @@ impl Job {
 }
 
 pub fn backup_dir() -> Option<PathBuf> {
+    // The tests do not fill the backup folder of the user.
+    if cfg!(test) {
+        return Some(std::env::temp_dir().join("oxide-test-esc-backups"));
+    }
     Some(crate::diag::data_dir()?.join("esc-backups"))
 }
 
@@ -1907,12 +2066,6 @@ mod tests {
             ("C_H_15_REV16_7.HEX", file.clone(), 0xe8b5, "file name tells C_H_15"),
             ("B_X_20_REV16_7.HEX", file.clone(), 0xe8b2, "MCU"),
             ("B_X_20_REV16_7.HEX", file.clone(), 0x1f06, "cannot flash"),
-            (
-                "x.hex",
-                hex_file(&[(0, code), (0x3040, tags), (0x3fff, &[0])]),
-                0xe8b5,
-                "bootloader",
-            ),
             (
                 "x.hex",
                 hex_file(&[(0, code), (0x3050, &tags[16..])]),
@@ -2600,6 +2753,130 @@ mod tests {
         assert_eq!(after[0x1c00..], flash[0x1c00..], "the bootloader stays");
     }
 
+    /// A BLHeli_S ESC (EFM8BB51, B_X_20) and a Bluejay file for it: other code and other settings, the same tags.
+    fn bb51_and_bluejay() -> (Vec<u8>, SilabsFirmware) {
+        let (mut flash, old) = untagged_bb51();
+        flash[0x3040..0x3070].copy_from_slice(&old.image[0x3040..0x3070]);
+        let mut image: Vec<u8> = (0..0x3800).map(|i| (i * 13 % 241) as u8).collect();
+        image[0..3].copy_from_slice(&[LJMP, 0x2f, 0xfd]);
+        image[0x2800..0x3000].fill(0xff); // a gap in the code: the plan skips writes of 0xff
+        image[0x3000..0x3800].fill(0xff);
+        image[0x3000..0x3003].copy_from_slice(&[0, 21, 208]);
+        image[0x3040..0x3060].copy_from_slice(&old.image[0x3040..0x3060]);
+        image[0x3060..0x3070].copy_from_slice(b"Bluejay (.0)    ");
+        let fw = SilabsFirmware {
+            image,
+            layout: "B_X_20".into(),
+            signature: 0xe8b5,
+        };
+        (flash, fw)
+    }
+
+    /// Runs the plan on a copy of the flash, as the bootloader does, and returns the flash after each step.
+    fn run_plan(flash: &[u8], ops: &[Op], page: usize) -> Vec<Vec<u8>> {
+        let mut f = flash.to_vec();
+        let mut states = Vec::new();
+        for op in ops {
+            match op {
+                Op::Erase(a) => f[a / page * page..(a / page + 1) * page].fill(0xff),
+                Op::Write(a, d) => f[*a..a + d.len()].iter_mut().zip(d).for_each(|(f, d)| *f &= d),
+                Op::Verify(a, d) => assert_eq!(&f[*a..a + d.len()], &d[..], "read-back at {a:#x}"),
+            }
+            states.push(f.clone());
+        }
+        states
+    }
+
+    #[test]
+    fn the_flash_plan_keeps_the_bootloader_reachable() {
+        let (flash, fw) = bb51_and_bluejay();
+        let (page, settings) = (2048, 0x3000);
+        let ops = silabs_flash_plan(&fw.image, &flash[0x3000..0x3070], page, settings, 0xf000).unwrap();
+        assert!(
+            ops.iter().all(|op| match op {
+                Op::Erase(a) | Op::Write(a, _) | Op::Verify(a, _) => *a < 0x3800,
+            }),
+            "nothing goes above the flash that the bootloader reads"
+        );
+        let states = run_plan(&flash, &ops, page);
+        assert_eq!(states.last().unwrap(), &fw.image, "the ESC holds the file");
+
+        // From address 0 the chip reaches the bootloader, or the old or the new firmware is whole.
+        let code = |f: &[u8]| f[..settings].to_vec();
+        let safe = |f: &[u8]| {
+            let first = f.iter().position(|b| *b != 0xff).unwrap_or(0);
+            // The BB51 bootloader is at 0xF000 (ESC configurator, Hardware/Silabs.js).
+            let to_bootloader = first == page && f[page..page + 3] == [LJMP, 0xf0, 0x00];
+            to_bootloader || code(f) == code(&flash) || code(f) == code(&fw.image)
+        };
+        let unsafe_steps: Vec<usize> = (0..ops.len()).filter(|&i| !safe(&states[i])).collect();
+        // Two windows, as in the ESC configurator: flash programming only clears bits, so the old reset vector
+        // cannot become a jump to the bootloader without an erase.
+        let windows: Vec<&[usize]> = unsafe_steps.chunk_by(|a, b| *b == a + 1).collect();
+        assert_eq!(windows.len(), 2, "{windows:?}");
+        // 1: page 1 gets the jump while page 0 still has the old reset vector, which goes into page 1.
+        let jump = windows[0].iter().map(|&i| &ops[i]);
+        assert!(
+            jump.clone()
+                .all(|op| matches!(op, Op::Erase(a) | Op::Write(a, _) | Op::Verify(a, _) if *a == page))
+        );
+        assert_eq!(windows[0].len(), 3);
+        // 2: the second write of pages 0 and 1, from their erase to their last write.
+        let (first, last) = (windows[1][0], *windows[1].last().unwrap());
+        assert_eq!(ops[first], Op::Erase(page));
+        assert!(
+            ops[first + 1..=last]
+                .iter()
+                .all(|op| matches!(op, Op::Write(a, _) if *a < 2 * page))
+        );
+        assert!(
+            ops[..first].contains(&Op::Erase(0)),
+            "page 0 was erased before, behind the jump"
+        );
+        // An interrupted flash keeps the tags, so the same file can flash the ESC again.
+        for s in &states {
+            assert!(s[0x3040..0x3060] == flash[0x3040..0x3060] || s[0x3040..0x3060] == [0xff; 32]);
+        }
+        let marked = states.iter().position(|s| s[0x3060..0x3070] == *FLASH_FAILED).unwrap();
+        assert!(marked < first, "the settings tell that the flash did not complete");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn flashes_bluejay_into_a_blheli_s_esc_through_a_fake_betaflight_board() {
+        let (flash, fw) = bb51_and_bluejay();
+        let ((backup, escs), after) = fake_fc(flash.clone(), false, true, true, |mut port| {
+            let mut s = Session::open(&mut port, Firmware::Betaflight, &|_| {}).unwrap();
+            (s.flash_silabs(0, &fw, |_| {}), s.read_all(|_| {}))
+        });
+        let backup = backup.unwrap();
+        assert_eq!(std::fs::read(&backup).unwrap(), flash, "the backup is the flash before");
+        let _ = std::fs::remove_file(backup);
+        assert_eq!(after.unwrap()[..0x3800], fw.image[..], "the ESC holds the file");
+        let esc = escs[0].as_ref().unwrap();
+        assert_eq!(family(&esc.settings), Some(Family::Bluejay));
+        assert_eq!(fw.name(), "Bluejay 0.21");
+
+        // Another layout or another chip: no change at all.
+        for (layout, signature, error) in [
+            (b"#C_H_15#", 0xe8b5, "layout B_X_20, the file C_H_15"),
+            (b"#B_X_20#", 0xe8b2, "another chip"),
+        ] {
+            let mut other = fw.clone();
+            other.image[0x3040..0x3048].copy_from_slice(layout);
+            other.layout = blheli_name(layout).unwrap();
+            other.signature = signature;
+            let (result, after) = fake_fc(flash.clone(), false, true, true, |mut port| {
+                Session::open(&mut port, Firmware::Betaflight, &|_| {})
+                    .unwrap()
+                    .flash_silabs(0, &other, |_| {})
+            });
+            let err = result.unwrap_err();
+            assert!(err.contains(error), "{err}");
+            assert_eq!(after.unwrap(), flash);
+        }
+    }
+
     /// An EFM8BB51 with BLHeli_S B_X_20 whose tags were erased, as the test ESCs of TODO.md 1.11, and its release
     /// file.
     fn untagged_bb51() -> (Vec<u8>, SilabsFirmware) {
@@ -2614,6 +2891,7 @@ mod tests {
         let fw = SilabsFirmware {
             image,
             layout: "B_X_20".into(),
+            signature: 0xe8b5,
         };
         (flash, fw)
     }
@@ -3048,6 +3326,47 @@ pub(crate) mod hardware {
             esc.map(|e| e.file_name)
         );
         assert!(results[0].1.is_ok());
+    }
+
+    /// Flashes a BLHeli_S or Bluejay file into one ESC (TODO.md 3.2, step 4). FLASHES the ESC, only with
+    /// OXIDE_WRITE=flash. OXIDE_HEX is the release file, OXIDE_ESC the ESC (1 is the first).
+    #[test]
+    #[ignore = "flashes an ESC"]
+    fn flash_firmware() {
+        assert_eq!(
+            std::env::var("OXIDE_WRITE").as_deref(),
+            Ok("flash"),
+            "a flash needs OXIDE_WRITE"
+        );
+        let hex = std::env::var("OXIDE_HEX").expect("OXIDE_HEX");
+        let index = std::env::var("OXIDE_ESC")
+            .ok()
+            .and_then(|e| e.parse::<u8>().ok())
+            .unwrap_or(1)
+            .saturating_sub(1);
+        let firmware = if port().contains("Betaflight") {
+            Firmware::Betaflight
+        } else {
+            Firmware::ArduPilot
+        };
+        let text = std::fs::read_to_string(&hex).unwrap();
+        let link = link();
+        let t = Instant::now();
+        let mut port = link.raw().unwrap();
+        let mut session = Session::open(&mut port, firmware, &progress(t)).unwrap();
+        let before = session.read_all(progress(t)).remove(usize::from(index)).unwrap();
+        let fw = silabs_hex(&hex, &text, before.signature).unwrap();
+        eprintln!(
+            "ESC {}: {:?} -> {}",
+            index + 1,
+            version_text(&before.settings),
+            fw.name()
+        );
+        let result = session.flash_silabs(index, &fw, progress(t));
+        let after = session.read_all(progress(t)).remove(usize::from(index));
+        drop(session);
+        eprintln!("flash {result:?}, now {:?}", after.map(|e| version_text(&e.settings)));
+        assert!(result.is_ok());
     }
 
     #[test]

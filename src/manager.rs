@@ -87,6 +87,8 @@ pub enum Command {
     ReadEscs,
     /// Write AM32 ESC settings to the connected ESCs, then show them as read back.
     WriteEscs(Vec<crate::esc::Job>),
+    /// Highly experimental: flash a BLHeli_S or Bluejay file into one connected ESC (by its index).
+    FlashEsc(u8, Box<crate::esc::SilabsFirmware>),
     EscDisconnect,
     RemoveLink(u32),
     SetAutoconnect {
@@ -359,6 +361,7 @@ struct BoardThread {
 enum EscStep {
     Read,
     Write(Vec<crate::esc::Job>, std::path::PathBuf),
+    Flash(u8, Box<crate::esc::SilabsFirmware>),
 }
 
 pub fn command(target: Target, command: MavCmd, p: [f32; 7]) -> MavMessage {
@@ -879,6 +882,7 @@ impl Worker {
                     Err(e) => self.esc_fail(&e),
                 }
             }
+            Command::FlashEsc(index, fw) => self.esc_step(EscStep::Flash(index, fw)),
             // Closing the channel ends the session.
             Command::EscDisconnect => self.esc = None,
             Command::Forget(id) => forget(&mut self.shared.lock().unwrap(), &[id]),
@@ -1196,6 +1200,23 @@ fn esc_session(port: &mut comms::RawPort, firmware: Firmware, system: u8, rx: &R
                         notify.update(|s| {
                             s.esc.running = None;
                             s.esc.outcome = Some(write_outcome(&mut s.esc.escs, Ok(result), jobs.len(), &dir));
+                        });
+                    }
+                    Some(EscStep::Flash(index, fw)) => {
+                        let result = session.flash_silabs(index, &fw, progress).map(|backup| {
+                            format!(
+                                "ESC {} has {} now, with its default settings. Backup of the flash before: {}",
+                                index + 1,
+                                fw.name(),
+                                backup.display()
+                            )
+                        });
+                        // The ESCs as they are now, also after a flash that stopped.
+                        let escs = session.read_all(progress);
+                        notify.update(|s| {
+                            s.esc.escs = escs;
+                            s.esc.running = None;
+                            s.esc.outcome = Some(result);
                         });
                     }
                     None => {}

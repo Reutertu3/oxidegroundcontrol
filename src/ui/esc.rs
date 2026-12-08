@@ -159,26 +159,12 @@ impl App {
                 }
             }
         });
-        if let Some(step) = &sh.esc.running {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label(step);
-            });
-        }
+        self.esc_status(ui, sh);
         if connected || running {
             ui.label(theme::caption(
                 "MAVLink pauses while the ESCs are connected, so the vehicle shows as lost. The ESCs load written \
                  settings at the next power cycle.",
             ));
-        }
-        match (&self.esc_error, &sh.esc.outcome) {
-            (Some(e), _) | (None, Some(Err(e))) => {
-                ui.label(RichText::new(format!("⚠ {e}")).color(theme::warning()));
-            }
-            (None, Some(Ok(text))) => {
-                ui.label(RichText::new(text).color(theme::engaged()));
-            }
-            (None, None) => {}
         }
         if escs.is_empty() {
             return;
@@ -207,6 +193,134 @@ impl App {
             .any(|e| e.as_ref().is_ok_and(|e| esc::editable(&e.settings).is_ok()))
         {
             esc_table(ui, escs);
+        }
+    }
+
+    /// The step that runs, and the result of the last step or the refusal before it.
+    fn esc_status(&self, ui: &mut egui::Ui, sh: &Shared) {
+        if let Some(step) = &sh.esc.running {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(step);
+            });
+        }
+        match (&self.esc_error, &sh.esc.outcome) {
+            (Some(e), _) | (None, Some(Err(e))) => {
+                ui.label(RichText::new(format!("⚠ {e}")).color(theme::warning()));
+            }
+            (None, Some(Ok(text))) => {
+                ui.label(RichText::new(text).color(theme::engaged()));
+            }
+            (None, None) => {}
+        }
+    }
+
+    /// Setup, ESC firmware: flashes BLHeli_S and Bluejay files into SiLabs ESCs of the session of the ESC tab.
+    pub(super) fn esc_firmware_tab(&mut self, ui: &mut egui::Ui, sh: &Shared) {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("ESC firmware").strong());
+            theme::chip(ui, "HIGHLY EXPERIMENTAL", theme::warning());
+            theme::chip(ui, "DANGEROUS", theme::warning());
+        });
+        ui.label(
+            RichText::new(
+                "⚠ A wrong or interrupted flash can make an ESC unserviceable or burn it. Flash only an ESC that you \
+                 can replace, with the propellers removed. Do not disconnect the battery or USB during the flash.",
+            )
+            .color(theme::warning()),
+        );
+        ui.label(theme::caption(
+            "Flashes BLHeli_S and Bluejay release files (.hex) into SiLabs ESCs (EFM8) through the flight controller. \
+             Oxide flashes only a file whose layout and MCU tags agree with the ESC, saves the whole flash first and \
+             never writes the bootloader. The settings go back to the defaults of the firmware. Release files: \
+             github.com/bird-sanctuary/bluejay (Bluejay), github.com/bitdump/BLHeli (BLHeli_S 16.7).",
+        ));
+        ui.add_space(theme::SPACE_2);
+        let running = sh.esc.running.is_some();
+        if sh.esc.connected.is_none() && !running {
+            ui.label(theme::caption("Connect the ESCs in the ESC tab first."));
+            if ui.button("Open the ESC tab").clicked() {
+                self.setup_tab = super::setup::Tab::Esc;
+            }
+            return;
+        }
+        let ready = sh.esc.connected.is_some() && !running;
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(!running, egui::Button::new("Choose a HEX file…"))
+                .clicked()
+            {
+                match pick_hex() {
+                    Ok(file) => {
+                        self.esc_error = None;
+                        self.esc_flash = EscFlash {
+                            file: Some(file),
+                            ..EscFlash::default()
+                        };
+                    }
+                    Err(e) => self.esc_error = (!e.is_empty()).then_some(e),
+                }
+            }
+            if let Some((name, _)) = &self.esc_flash.file {
+                ui.label(theme::data(name.clone()));
+            }
+        });
+        self.esc_status(ui, sh);
+        let Some((name, text)) = self.esc_flash.file.clone() else {
+            return;
+        };
+        ui.add_space(theme::SPACE_2);
+        let mut flash = None;
+        let confirmed = self.esc_flash.confirmed;
+        egui::Grid::new("esc_firmware")
+            .num_columns(4)
+            .spacing(super::setup::GRID)
+            .striped(true)
+            .show(ui, |ui| {
+                for label in ["", "Now", "The file", ""] {
+                    ui.label(RichText::new(label).strong());
+                }
+                ui.end_row();
+                for (i, esc) in sh.esc.escs.iter().enumerate() {
+                    ui.label(format!("ESC {}", i + 1));
+                    let Ok(esc) = esc else {
+                        ui.label(theme::caption("Not read"));
+                        ui.end_row();
+                        continue;
+                    };
+                    let now = esc::version_text(&esc.settings).map_or("Unknown firmware".into(), |(f, _)| f);
+                    let layout = esc.file_name.as_deref().unwrap_or("no layout tag");
+                    ui.label(theme::data(format!("{now}, {layout}")));
+                    let fw = self.esc_flash.parsed(esc.signature, &name, &text);
+                    let check = fw.and_then(|fw| match esc.file_name.as_deref() == Some(fw.layout.as_str()) {
+                        true => Ok(fw),
+                        false => Err(format!("The file is for {}, the ESC is {layout}.", fw.layout)),
+                    });
+                    match &check {
+                        Ok(fw) => ui.label(theme::data(format!("{}, {}", fw.name(), fw.layout))),
+                        Err(e) => ui.label(RichText::new(format!("⚠ {e}")).color(theme::caution())),
+                    };
+                    let can = ready && confirmed && check.is_ok();
+                    if ui
+                        .add_enabled(can, theme::primary(&format!("Flash ESC {}", i + 1)))
+                        .clicked()
+                        && let Ok(fw) = check
+                    {
+                        flash = Some((i as u8, fw.clone()));
+                    }
+                    ui.end_row();
+                }
+            });
+        ui.add_space(theme::SPACE_2);
+        ui.checkbox(
+            &mut self.esc_flash.confirmed,
+            "I accept that this flash can make the ESC unserviceable or burn it. The propellers are removed.",
+        );
+        if let Some((index, fw)) = flash {
+            // Each flash needs its own confirmation.
+            self.esc_flash.confirmed = false;
+            self.esc_error = None;
+            self.manager.send(Command::FlashEsc(index, Box::new(fw)));
         }
     }
 
@@ -657,6 +771,46 @@ fn control(ui: &mut egui::Ui, id: usize, f: &Field, v: &mut u8) -> bool {
             .inner
         }
     }
+}
+
+/// Setup, ESC firmware: the chosen file, the file as read for each chip, and the confirmation of one flash.
+#[derive(Default)]
+pub(super) struct EscFlash {
+    /// The file name and its text.
+    file: Option<(String, String)>,
+    parsed: Vec<(u16, Result<esc::SilabsFirmware, String>)>,
+    confirmed: bool,
+}
+
+impl EscFlash {
+    fn parsed(&mut self, signature: u16, name: &str, text: &str) -> Result<&esc::SilabsFirmware, String> {
+        if !self.parsed.iter().any(|(s, _)| *s == signature) {
+            self.parsed.push((signature, esc::silabs_hex(name, text, signature)));
+        }
+        match self.parsed.iter().find(|(s, _)| *s == signature).map(|(_, r)| r) {
+            Some(Ok(fw)) => Ok(fw),
+            Some(Err(e)) => Err(e.clone()),
+            None => Err(String::new()),
+        }
+    }
+}
+
+/// Asks for a firmware file. An empty error means that the user cancelled.
+fn pick_hex() -> Result<(String, String), String> {
+    let path = rfd::FileDialog::new()
+        .set_title("Choose ESC firmware")
+        .add_filter("Intel HEX", &["hex", "HEX"])
+        .pick_file()
+        .ok_or_else(String::new)?;
+    // A release file is about 40 KB.
+    if std::fs::metadata(&path).map_or(0, |m| m.len()) > 1 << 20 {
+        return Err(format!("{} is too large for ESC firmware.", path.display()));
+    }
+    let text = std::fs::read_to_string(&path).map_err(|e| format!("Cannot read {}: {e}", path.display()))?;
+    let name = path
+        .file_name()
+        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    Ok((name, text))
 }
 
 /// Asks for a backup or configuration file. An empty error means that the user cancelled.

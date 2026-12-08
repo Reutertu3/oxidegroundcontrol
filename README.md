@@ -20,6 +20,7 @@
   <a href="#features">Features</a> ·
   <a href="#screenshots">Screenshots</a> ·
   <a href="#tests-on-real-hardware">Hardware tests</a> ·
+  <a href="#roadmap">Roadmap</a> ·
   <a href="#download">Download</a> ·
   <a href="#build-from-source">Build</a>
 </p>
@@ -30,23 +31,16 @@
 
 <p align="center"><sub>Three Holybro X500 in ArduCopter SITL from <a href="https://github.com/Reutertu3/oxidesim">OxideSim</a>. Vehicle 1 hovers at 20 m.</sub></p>
 
-## Reel
-
-<p align="center">
-  <a href="docs/reel/oxide-reel.mp4"><img src="docs/reel/poster.jpg" width="720" alt="Reel: the attitude indicator of Oxide in a close-up, with the caption Smooth attitude"></a>
-</p>
-
-<p align="center"><sub>Push the picture to open the reel (89 s, 1080p, 60 fps): arm and take-off of three vehicles, live graphs, smooth attitude, the three
-themes, OpenIPC video on a second screen, setup and parameters of a real MicoAir743 v2, flight review and settings. All pictures are
-recordings of Oxide. The vehicles are OxideSim SITL vehicles. The video is a recorded OpenIPC flight, sent again as
-RTP.</sub></p>
-
 > [!NOTE]
 > Oxide is in active development. The main ground functions operate on two real ArduPilot flight controllers:
 > connection, parameters, sensor calibration, arm, disarm, flight modes, firmware flash, ESC settings and a
 > DroneBridge telemetry link, on Linux and on Windows. Refer to [Tests on real hardware](#tests-on-real-hardware).
 > Flight and missions were tested in SITL only.
 > The tests that are still open are in [TODO.md](TODO.md).
+
+## Reel
+
+https://github.com/user-attachments/assets/96f17246-87e3-48d8-95e2-150498486848
 
 ## Features
 
@@ -223,6 +217,74 @@ The vehicles did not fly in these tests. Test a function with motors only with t
 > Test a new function on the ground first, with the propellers removed. The procedures for the open tests are in
 > [TODO.md](TODO.md), and the safety rules for tests with a real vehicle are in
 > [testing/README.md](testing/README.md).
+
+## Roadmap
+
+The roadmap shows the features in the order of the work. [TODO.md](TODO.md) has the details of each item. The
+order can change: tell us what you need in the [issues](https://github.com/Reutertu3/oxidegroundcontrol/issues).
+
+```mermaid
+flowchart LR
+    ap["<b>Next</b><br>ArduPilot mode<br>and PX4 mode"]
+    bf["<b>Next</b><br>Betaflight"]
+    later["<b>Later</b><br>Tools, Plan<br>and macOS"]
+    ap --> later
+    bf --> later
+
+    classDef next fill:#B34C2A,stroke:#B34C2A,color:#F7EDDC
+    class ap,bf next
+```
+
+### Next: ArduPilot mode and PX4 mode
+
+Oxide must replace Mission Planner for ArduPilot users. A mode for each autopilot selects the setup pages, the
+parameter groups, the flight modes and the mission items of that autopilot.
+
+- [ ] ArduPilot mission items: DO_JUMP, the conditional commands and splines
+- [ ] MAVLink signing in Setup
+- [ ] A log browser in the application: a chart of each field of a log
+- [ ] ExpressLRS as a MAVLink link: a 460800 baud preset, and "DTR low" for TX modules on Windows
+- [ ] Firmware for SiK radios
+- [ ] AM32 ESCs with 128 KB flash (STM32G431)
+- [ ] H.265 and RTSP video in the Windows package
+
+### Next: Betaflight
+
+Betaflight uses MSP for all of its configuration. Oxide already sends MSP to the flight controller for the ESC
+pass-through, and many parts of Oxide apply to a Betaflight quad without large changes:
+
+| Part | Oxide has | Betaflight needs |
+| --- | --- | --- |
+| Link | MSP v1 frames | MSP v2, and the status, attitude and battery messages |
+| ESC | BLHeli 4-way pass-through (MSP 245): AM32, BLHeli_S and Bluejay | The same pass-through, without MAVLink before it |
+| OSD | Layout editor for analogue, SD and HD MSP DisplayPort | The Betaflight OSD items and profiles |
+| Logs | Flight review with the gyro spectrum and a notch suggestion | A decoder for Blackbox `.bbl` logs |
+| Firmware | PX4 serial bootloader | STM32 DFU and the Betaflight cloud build |
+
+The steps:
+
+1. **Connect:** find Betaflight on USB. Show the status, the attitude, the battery and the arming flags, in words:
+   why the quad does not arm.
+2. **Backup:** a CLI window. Oxide saves a `diff all` before each write, and restores it with one click.
+3. **ESC:** the ESC tab of Oxide through Betaflight.
+4. **Setup:** ports, receiver, modes, PID and rates, filters, motor order and direction, VTX.
+5. **Blackbox:** Blackbox logs in the flight review, with the filter review and the notch suggestion.
+6. **Firmware:** flash a Betaflight cloud build through DFU.
+
+INAV also uses MSP. It can follow when Betaflight operates.
+
+### Later
+
+- [ ] A macOS package
+- [ ] A flight logbook from the downloaded logs: flight time and battery cycles for each vehicle
+- [ ] Preflight checklists for each vehicle
+- [ ] Remote ID: the status and the settings of OpenDroneID
+- [ ] ArduPilot Lua scripts: edit, upload and start them through MAVLink FTP
+- [ ] Corridor and structure scans in the Plan view
+- [ ] Camera settings from the camera definition file, and more than one camera
+- [ ] Formation flight without the ground station: a timetable in an ArduPilot Lua script
+- [ ] OpenIPC: MAVLink to the vehicle (WFB-ng transmit path), a channel scan, and RTL8812EU adapters
+- [ ] RTK base stations from Septentrio, Trimble and Quectel
 
 ## Download
 

@@ -18,6 +18,7 @@ mod firmware;
 mod flightlog;
 mod formation;
 mod ftp;
+mod ihex;
 mod joystick;
 mod logs;
 mod manager;

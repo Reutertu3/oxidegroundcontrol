@@ -403,7 +403,9 @@ burn the ESC. Thus:
 Steps, each one with a test against the fake flight controller (`esc::tests`) before hardware:
 
 1. Read-only dump of the flash: done (`esc::hardware::dump_flash`), on the four EFM8BB51 ESCs of 1.11.
-2. Intel HEX reader, target from the file name and from the tags in the file.
+2. Intel HEX reader, target from the file name and from the tags in the file: done (`ihex`, `esc::silabs_hex`).
+   The official `B_X_20_REV16_7.HEX` agrees with the dumps of 1.11, except for the erased tags and the byte at
+   0x300c.
 3. Restore the settings page of an ESC from a release file of its target (the test ESCs of 1.11 lost their tags).
 4. Flash Bluejay on one test ESC, then BLHeli_S 16.7 again. Then AM32 on the AM32 ESC of the MicoAir743.
 

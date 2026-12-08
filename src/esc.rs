@@ -1726,6 +1726,71 @@ pub fn save_dump(dump: &FlashDump) -> Result<PathBuf, String> {
     Ok(path)
 }
 
+// The firmware flash of TODO.md 3.2 uses it; until then only the tests do.
+#[cfg_attr(not(test), allow(dead_code))]
+/// A BLHeli_S or Bluejay release file for a SiLabs chip, as it goes into the flash.
+pub struct SilabsFirmware {
+    /// The flash below the bootloader, with 0xff where the file has no data.
+    pub image: Vec<u8>,
+    /// The layout tag in the file, for example B_X_20. It must agree with the tag in the ESC.
+    pub layout: String,
+}
+
+/// The MCU tag of BLHeli_S and Bluejay for a SiLabs chip.
+fn silabs_mcu_tag(signature: u16) -> Option<&'static [u8; 16]> {
+    match signature {
+        0xe8b1 => Some(b"#BLHELI$EFM8B10#"),
+        0xe8b2 => Some(b"#BLHELI$EFM8B21#"),
+        0xe8b5 => Some(b"#BLHELI$EFM8B51#"),
+        _ => None,
+    }
+}
+
+/// The layout in a release file name: B_X_20_REV16_7.HEX and B-X-20_48_v0.21.0.hex give B_X_20.
+fn layout_from_name(name: &str) -> Option<String> {
+    let name = name.rsplit(['/', '\\']).next()?.to_ascii_uppercase().replace('-', "_");
+    let mut parts = name.split('_');
+    let (a, b, c) = (parts.next()?, parts.next()?, parts.next()?);
+    let letter = |s: &str| s.len() == 1 && s.bytes().all(|b| b.is_ascii_uppercase());
+    let number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    (letter(a) && letter(b) && number(c)).then(|| format!("{a}_{b}_{c}"))
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+/// Reads a BLHeli_S or Bluejay release file for the chip with `signature`. It refuses a file for another chip, a
+/// file with data in the bootloader area, and a file whose name and layout tag do not agree.
+pub fn silabs_hex(name: &str, text: &str, signature: u16) -> Result<SilabsFirmware, String> {
+    let (Some(flash), Some((settings, _)), Some(mcu)) = (
+        flash_size(signature),
+        silabs_flash(signature),
+        silabs_mcu_tag(signature),
+    ) else {
+        return Err(format!("Oxide cannot flash a chip with the signature {signature:04x}."));
+    };
+    let data = crate::ihex::parse(text)?;
+    // The bootloader goes from `flash` to the end of the chip, the lock byte included.
+    let flash = flash as u32;
+    let image = crate::ihex::image(&data, 0..flash, flash..flash.next_power_of_two())?;
+    if image[0] == 0xff {
+        return Err("The HEX file has no firmware at address 0.".into());
+    }
+    let tags = settings as usize + 0x40;
+    if image[tags + 16..tags + 32] != mcu[..] {
+        let found = String::from_utf8_lossy(&image[tags + 16..tags + 32]).into_owned();
+        return Err(format!(
+            "The file is for the MCU {found:?}, the ESC has {:?}.",
+            String::from_utf8_lossy(mcu)
+        ));
+    }
+    let layout = blheli_name(&image[tags..tags + 16]).ok_or("The HEX file has no layout tag.")?;
+    match layout_from_name(name) {
+        Some(n) if n != layout => Err(format!(
+            "The file name tells {n}, the layout tag in the file is {layout}."
+        )),
+        _ => Ok(SilabsFirmware { image, layout }),
+    }
+}
+
 pub fn backup_dir() -> Option<PathBuf> {
     Some(crate::diag::data_dir()?.join("esc-backups"))
 }
@@ -1772,6 +1837,73 @@ fn save_new(path: &std::path::Path, data: &[u8]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An Intel HEX file with the bytes at their addresses.
+    fn hex_file(chunks: &[(u16, &[u8])]) -> String {
+        let mut out = String::new();
+        for (address, bytes) in chunks {
+            for (i, row) in bytes.chunks(16).enumerate() {
+                let a = address + 16 * i as u16;
+                let mut rec = vec![row.len() as u8, (a >> 8) as u8, a as u8, 0];
+                rec.extend_from_slice(row);
+                rec.push(rec.iter().fold(0u8, |s, b| s.wrapping_sub(*b)));
+                out += &format!(":{}\n", rec.iter().map(|b| format!("{b:02X}")).collect::<String>());
+            }
+        }
+        out + ":00000001FF\n"
+    }
+
+    #[test]
+    fn reads_a_blheli_s_release_file() {
+        let tags = b"#B_X_20#        #BLHELI$EFM8B51#                ";
+        let code: &[u8] = &[0x02, 0x0d, 0x90];
+        let file = hex_file(&[(0, code), (0x3040, tags), (0xf000, &[0xc2, 0xaf])]);
+        let fw = silabs_hex("B_X_20_REV16_7.HEX", &file, 0xe8b5).unwrap();
+        assert_eq!((fw.layout.as_str(), fw.image.len()), ("B_X_20", 0x3800));
+        assert_eq!(&fw.image[..4], &[0x02, 0x0d, 0x90, 0xff]);
+        assert_eq!(&fw.image[0x3040..0x3070], &tags[..]);
+        // Bluejay names its files with dashes and the PWM frequency.
+        assert!(silabs_hex("/x/B-X-20_48_v0.21.0.hex", &file, 0xe8b5).is_ok());
+        assert!(silabs_hex("own.hex", &file, 0xe8b5).is_ok());
+
+        for (name, file, sig, error) in [
+            ("C_H_15_REV16_7.HEX", file.clone(), 0xe8b5, "file name tells C_H_15"),
+            ("B_X_20_REV16_7.HEX", file.clone(), 0xe8b2, "MCU"),
+            ("B_X_20_REV16_7.HEX", file.clone(), 0x1f06, "cannot flash"),
+            (
+                "x.hex",
+                hex_file(&[(0, code), (0x3040, tags), (0x3fff, &[0])]),
+                0xe8b5,
+                "bootloader",
+            ),
+            (
+                "x.hex",
+                hex_file(&[(0, code), (0x3050, &tags[16..])]),
+                0xe8b5,
+                "no layout tag",
+            ),
+            ("x.hex", hex_file(&[(0x3040, tags)]), 0xe8b5, "no firmware"),
+            ("x.hex", file.replace(":00000001FF\n", ""), 0xe8b5, "end record"),
+        ] {
+            let err = silabs_hex(name, &file, sig).err().unwrap_or_default();
+            assert!(err.contains(error), "{name} {sig:04x}: {err}");
+        }
+    }
+
+    /// Reads a real release file against a flash dump: OXIDE_HEX=<file> OXIDE_DUMP=<dump> cargo test release_file
+    /// -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn release_file_against_a_dump() {
+        let (hex, dump) = (
+            std::env::var("OXIDE_HEX").unwrap(),
+            std::env::var("OXIDE_DUMP").unwrap(),
+        );
+        let fw = silabs_hex(&hex, &std::fs::read_to_string(&hex).unwrap(), 0xe8b5).unwrap();
+        let dump = std::fs::read(dump).unwrap();
+        let differ: Vec<usize> = (0..dump.len()).filter(|&a| dump[a] != fw.image[a]).collect();
+        println!("layout {}, {} bytes differ: {:x?}", fw.layout, differ.len(), differ);
+    }
 
     #[test]
     fn four_way_frames_have_an_xmodem_checksum() {

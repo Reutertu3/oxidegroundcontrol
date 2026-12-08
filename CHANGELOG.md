@@ -10,6 +10,11 @@ All important changes to OxideGroundControl are in this file. The format follows
 - **Betaflight (experimental):** A Betaflight flight controller on USB shows as a vehicle,
   with the attitude, the battery and the armed state from MSP. Setup shows the Summary and the ESC tab: the ESC
   settings use the pass-through of Betaflight (MSP SET_PASSTHROUGH and the 4-way interface).
+- **ESC firmware (highly experimental, dangerous):** A new tab in Setup flashes BLHeli_S and Bluejay release files
+  (.hex) into SiLabs ESCs (EFM8) through ArduPilot or Betaflight. Oxide saves the whole flash first, and flashes only
+  a file whose layout and MCU tags agree with the ESC. The flash follows the order of the ESC configurator, which
+  keeps the bootloader reachable after an interrupted flash, except in two short windows. The settings go back to
+  the defaults of the firmware.
 
 ### Fixed
 - **ESC settings:** Before the end of a session, Oxide resets each ESC that it connected to, as the ESC configurators
@@ -17,8 +22,8 @@ All important changes to OxideGroundControl are in this file. The format follows
   board this probably erased the layout tags of four BLHeli_S ESCs.
 - **ESC settings:** The session waits 4 s with idle signal lines before it connects to the first ESC. Before, the
   first ESC often refused: the connect tries kept its firmware from going to the bootloader.
-- **ESC settings:** A BLHeli_S or Bluejay settings write failed with "no answer" on real flight controllers. They
-  answer a page erase with the page address, and Oxide ignored that answer.
+- **ESC settings:** A BLHeli_S or Bluejay settings write failed with "no answer" on a Betaflight board. Betaflight
+  answers a page erase with the page address, and Oxide ignored that answer.
 - **Autoconnect:** A flight controller port that autoconnect opens gets no MAVLink before MAVLink comes in from it.
   Betaflight takes some bytes of a MAVLink frame as commands: `#` opens its CLI and `R` restarts it in its
   bootloader. A port without MAVLink for 3 s gets one MSP request; a port that is not Betaflight then gets MAVLink,

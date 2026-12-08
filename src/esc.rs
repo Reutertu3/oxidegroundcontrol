@@ -74,13 +74,14 @@ const BOOTLOADER_WAIT: Duration = Duration::from_secs(4);
 
 #[cfg(test)]
 thread_local! {
-    /// The fake flight controllers of the tests have their ESCs in the bootloader at once.
-    static NO_BOOTLOADER_WAIT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// A fake flight controller of the tests: its ESCs are in the bootloader at once, and its backups go to a
+    /// temporary folder. The hardware checks keep the folder of the user.
+    static FAKE_FC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 fn bootloader_wait() -> Duration {
     #[cfg(test)]
-    if NO_BOOTLOADER_WAIT.with(|c| c.get()) {
+    if FAKE_FC.with(|c| c.get()) {
         return Duration::ZERO;
     }
     BOOTLOADER_WAIT
@@ -1984,8 +1985,8 @@ impl Job {
 }
 
 pub fn backup_dir() -> Option<PathBuf> {
-    // The tests do not fill the backup folder of the user.
-    if cfg!(test) {
+    #[cfg(test)]
+    if FAKE_FC.with(|c| c.get()) {
         return Some(std::env::temp_dir().join("oxide-test-esc-backups"));
     }
     Some(crate::diag::data_dir()?.join("esc-backups"))
@@ -2144,7 +2145,7 @@ mod tests {
 
         use crate::comms::{LinkHandle, LinkKind, LinkState};
 
-        NO_BOOTLOADER_WAIT.with(|c| c.set(true));
+        FAKE_FC.with(|c| c.set(true));
         let (mut fc, host) = serialport::TTYPort::pair().unwrap();
         fc.set_timeout(Duration::from_millis(50)).unwrap();
         let link = LinkHandle::spawn(

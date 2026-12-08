@@ -317,8 +317,9 @@ identification, attitude, armed state, battery, the pass-through, and MSP after 
   Still to do: confirm on hardware that the page does not change after many sessions (two dumps of ESC 2 with
   the reset were the same). Restore the tags of the four ESCs (3.2, step 3).
 - Flash dumps of the four ESCs (`esc::hardware::dump_flash`, in `esc-backups`): all four are the same. Firmware
-  code at 0x0000 to 0x155F, a jump to it at 0x2FFD, the settings page at 0x3000. The bootloader at 0x3800 refuses
-  reads.
+  code at 0x0000 to 0x155F, a jump to it at 0x2FFD, the settings page at 0x3000. The bootloader refuses reads
+  from 0x3800. The bootloader itself is at 0xF000 (ESC configurator, Hardware/Silabs.js; the release files have it
+  there too).
 
 1. Connect a Betaflight 4.4 or 4.5 board by USB. Make sure that the vehicle shows after about 3 s, with the board
    name, the firmware version, the attitude and the battery voltage. Make sure that the board does not go to its
@@ -395,10 +396,12 @@ burn the ESC. Thus:
 - Flash only when the layout tag in the ESC agrees with the target of the file. An ESC without a tag needs a
   separate recovery procedure with a manual target and a confirmation.
 - Before each change, read the whole flash into a backup (`Session::read_flash`, done).
-- Never erase or write the bootloader area. An interrupted flash then leaves an ESC that can be flashed again.
-- Read back each page after the write. Keep the settings that have the same meaning in the two firmwares.
-- Release files: Bluejay and AM32 from their GitHub releases, BLHeli_S 16.7 from its repository. Keep a copy in
-  the data folder for operation without network.
+- Never erase or write the bootloader area. An interrupted flash then leaves an ESC that can be flashed again,
+  except in two short windows of the order of the ESC configurator (`silabs_flash_plan`, tested step by step).
+- Read back each page after the write. Still to do: keep the settings that have the same meaning in the two
+  firmwares (the motor direction first). Now the settings go back to the defaults of the firmware.
+- Release files: Bluejay and AM32 from their GitHub releases, BLHeli_S 16.7 from its repository. Still to do: a
+  download in the tab, and a copy in the data folder for operation without network. Now the user picks a file.
 
 Steps, each one with a test against the fake flight controller (`esc::tests`) before hardware:
 
@@ -411,7 +414,13 @@ Steps, each one with a test against the fake flight controller (`esc::tests`) be
    the file, the tags must be erased, and the settings of the ESC stay. Done on the four test ESCs (2026-12-08):
    only the 48 tag bytes changed. The first try found that Oxide ignored the erase answer of a real flight
    controller (each BLHeli_S settings write failed). In that try the ESC did not erase its page.
-4. Flash Bluejay on one test ESC, then BLHeli_S 16.7 again. Then AM32 on the AM32 ESC of the MicoAir743.
+4. Flash Bluejay on one test ESC, then BLHeli_S 16.7 again: done (2026-12-08, `esc::hardware::flash_firmware`,
+   Betaflight). ESC 1 got Bluejay 0.21.0 (B_X_20, 48 kHz), then BLHeli_S 16.7; after each flash, the dump was
+   the same as the file. A flash takes 15 s after the 14 s backup. The audit found that the jump of the
+   configurator goes to the bootloader at 0xF000 on the EFM8BB51, not to 0x3800. Still to do: a flash from the
+   tab on hardware, and on ArduPilot.
+5. AM32 on the AM32 ESC of the MicoAir743 (the ARM order of the configurator: "FLASH FAIL" in the settings,
+   pages from 0x1000, then the settings).
 
 ### 3.3 Other planned features
 

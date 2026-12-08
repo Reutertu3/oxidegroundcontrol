@@ -54,6 +54,7 @@ https://github.com/user-attachments/assets/96f17246-87e3-48d8-95e2-150498486848
 | **Firmware** | Flash PX4 and ArduPilot Stable or Beta over USB. |
 | **OSD** | ArduPilot OSD editor for analogue, SD and HD screens. |
 | **ESC** <sup>experimental</sup> | AM32, BLHeli_S and Bluejay settings and startup tunes, by USB. A backup before each write. |
+| **ESC firmware** <sup>highly experimental</sup> | Flash BLHeli_S and Bluejay into SiLabs ESCs, after a backup of the whole flash. A wrong or interrupted flash can make an ESC unserviceable. |
 | **Parameters** | Groups, search and descriptions. Compare a `.param` file before you load it. |
 | **Connections** | USB, serial, UDP and TCP. Many vehicles. Link statistics and DroneBridge for ESP32 settings. |
 | **RTK** | NTRIP client and u-blox base station. |
@@ -208,6 +209,7 @@ Test a function with motors only with the propellers removed.
 | ESC (AM32) | Read of four ESCs; write of one setting with read-back; the ESCs use the new settings after a power cycle | ✅ |
 | ESC (BLHeli_S) | Read of four ESCs in the ESC tab; write of the beep strength to all four (page erase, read-back) | ✅ |
 | ESC startup tunes | Decode of the tunes on the ESCs | ✅ |
+| ESC firmware | Bluejay 0.21.0, then BLHeli_S 16.7 into one EFM8BB51 ESC through Betaflight; the flash read back is the same as the file | ✅ |
 | DroneBridge | Telemetry over ESP-NOW; read and write of the settings of the ground unit on USB and of the air unit over the radio; signal, SNR and loss from RADIO_STATUS | ✅ |
 | OSD | Read of an HD MSP DisplayPort layout (50 × 18) into the editor | ✅ |
 | NTRIP | Mountpoint list of a public caster; RTCM messages of a real network as test data | ✅ |

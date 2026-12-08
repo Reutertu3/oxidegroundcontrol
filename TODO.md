@@ -4,6 +4,16 @@ This file gives the tests that are necessary on real hardware. It also gives the
 
 The text follows ASD-STE100 (Simplified Technical English).
 
+## 0. Open first
+
+- **Betaflight pass-through right after a session.** On 2026-12-08, 3 of 7 read-only flash dumps
+  (`esc::hardware::dump_flash`, one ESC each, one after the other) failed before an ESC answered: twice
+  "Operation timed out" at the first USB write just after the previous session, and once "did not answer" for the
+  40 MSP SET_PASSTHROUGH tries (10 s), with a 5 s pause before it. The next try operated each time. The ESCs are
+  not the cause. In the app, a disconnect of the ESCs and a new connect at once can show this, and the error then
+  says "Disarm the vehicle", which is not correct. Find the cause (the board after the 4-way EXIT and the ESC
+  resets, the USB port after a close), then wait before the next request or give a correct message.
+
 ## 1. Tests on real hardware
 
 The tests that follow were not done. The software was examined only with simulated vehicles (now in OxideSim), unit
@@ -418,7 +428,9 @@ Steps, each one with a test against the fake flight controller (`esc::tests`) be
    Betaflight). ESC 1 got Bluejay 0.21.0 (B_X_20, 48 kHz), then BLHeli_S 16.7; after each flash, the dump was
    the same as the file. A flash takes 15 s after the 14 s backup. The audit found that the jump of the
    configurator goes to the bootloader at 0xF000 on the EFM8BB51, not to 0x3800. Still to do: a flash from the
-   tab on hardware, and on ArduPilot.
+   tab on hardware: done (2026-12-08, Betaflight): all four ESCs to Bluejay 0.21.0, then all four back to
+   BLHeli_S 16.7, one at a time; after each run, the dump of each ESC was the same as the file. Still to do: on
+   ArduPilot.
 5. AM32 on the AM32 ESC of the MicoAir743 (the ARM order of the configurator: "FLASH FAIL" in the settings,
    pages from 0x1000, then the settings).
 

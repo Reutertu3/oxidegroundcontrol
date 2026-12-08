@@ -271,7 +271,9 @@ impl App {
                 }
                 ui.end_row();
                 for l in &s.links {
-                    let live = l.info.last_rx.is_some_and(|t| t.elapsed() < RECEIVING_WINDOW);
+                    // A Betaflight board sends MSP, not MAVLink: its bytes count too.
+                    let live = l.info.last_rx.is_some_and(|t| t.elapsed() < RECEIVING_WINDOW)
+                        || l.info.rate().is_some_and(|r| r.rx_bytes > 0.0);
                     let (state, color) = match &l.info.state {
                         LinkState::Open if live => ("Receiving", theme::engaged()),
                         LinkState::Open => ("Open, no data", theme::caution()),

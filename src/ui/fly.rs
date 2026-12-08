@@ -226,10 +226,15 @@ impl App {
                     ui.label("Messages");
                     ui.label(theme::caption(v.messages.len().to_string()));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = theme::SPACE_1;
                         hide_button(ui, collapsed);
                         if !*collapsed {
-                            let label = if *expanded { "Shrink" } else { "Expand" };
-                            if ui.button(label).clicked() {
+                            let (icon, name) = if *expanded {
+                                (Icon::Shrink, "Make the panel small")
+                            } else {
+                                (Icon::Expand, "Make the panel large")
+                            };
+                            if theme::icon_button(ui, icon, name).clicked() {
                                 *expanded = !*expanded;
                             }
                             ui.toggle_value(times, "Time");
@@ -640,12 +645,12 @@ fn video_placeholder(ui: &egui::Ui, rect: egui::Rect, video: &crate::video::Vide
 }
 
 fn hide_button(ui: &mut egui::Ui, collapsed: &mut bool) {
-    let (label, hint) = if *collapsed {
-        ("Show", "Show the content of this panel")
+    let (icon, name) = if *collapsed {
+        (Icon::Restore, "Show the content of this panel")
     } else {
-        ("Hide", "Keep only the title of this panel")
+        (Icon::Minimize, "Keep only the title of this panel")
     };
-    if ui.button(label).on_hover_text(hint).clicked() {
+    if theme::icon_button(ui, icon, name).clicked() {
         *collapsed = !*collapsed;
     }
 }

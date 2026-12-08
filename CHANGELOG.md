@@ -32,6 +32,8 @@ All important changes to OxideGroundControl are in this file. The format follows
   map tile. No blur: a blur would render the page a second time in each frame.
 
 ### Changed
+- **Fly:** The Messages and Camera panels use the icon buttons of the Video panel for Hide, Show, Expand and
+  Shrink.
 
 - **Video:** The decoder scales the picture to the size on the screen (on the GPU with VA-API) and does not copy
   a picture while the video is not visible (panel minimized, other view). 1080p60 H.265 in the video panel: 22 %

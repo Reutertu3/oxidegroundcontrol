@@ -4,6 +4,21 @@ All important changes to OxideGroundControl are in this file. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version numbers follow
 [Semantic Versioning](https://semver.org/). The text follows ASD-STE100 (Simplified Technical English).
 
+## [Unreleased]
+
+### Changed
+
+- **Video:** The decoder scales the picture to the size on the screen (on the GPU with VA-API) and does not copy
+  a picture while the video is not visible (panel minimized, other view). 1080p60 H.265 in the video panel: 22 %
+  of one CPU core in place of 36 % (release build, VA-API).
+- **Video:** The info line shows only when there is a stream or a signal.
+- **Windows (openh264):** No conversion of a picture while the video is not visible.
+
+### Fixed
+
+- **Video:** After some changes of the stream (seen for 4:2:0 to 4:4:4), the VA-API decoder failed on each picture
+  and the video stayed frozen. Oxide now makes the decoder again when it gives no picture for 2 s.
+
 ## [0.4.0] - 2026-12-08
 
 ### Added

@@ -844,6 +844,7 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
         #[cfg(all(debug_assertions, unix))]
         self.debug_requests(&ctx);
+        self.video.begin_frame();
         let shared = Arc::clone(&self.manager.shared);
         let s = shared.lock().unwrap();
 

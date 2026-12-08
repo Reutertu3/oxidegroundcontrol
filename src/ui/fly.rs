@@ -316,7 +316,7 @@ impl App {
             if *collapsed {
                 return;
             }
-            if let Some(texture) = video.texture(ui.ctx()) {
+            if let Some(texture) = video.texture(ui.ctx(), width) {
                 let size = texture.size_vec2();
                 let height = width * size.y / size.x.max(1.0);
                 ui.add(
@@ -330,7 +330,7 @@ impl App {
                 ui.painter().rect_filled(rect, theme::RADIUS_CONTROL, fill);
                 video_placeholder(ui, rect, video);
             }
-            if show_info && !video.stopped {
+            if show_info && video.info.any() {
                 video_info(ui, video);
             }
         });
@@ -393,7 +393,8 @@ impl App {
 /// The picture with its aspect ratio on `field`, or the status text, and the info line at the bottom left.
 fn video_fill(ui: &mut egui::Ui, rect: egui::Rect, video: &mut crate::video::Video, show_info: bool) {
     ui.painter().rect_filled(rect, 0.0, ui.visuals().extreme_bg_color);
-    if let Some(texture) = video.texture(ui.ctx()) {
+    let aspect = video.size().map_or(16.0 / 9.0, |[w, h]| w as f32 / h.max(1) as f32);
+    if let Some(texture) = video.texture(ui.ctx(), rect.width().min(rect.height() * aspect)) {
         let size = texture.size_vec2();
         let scale = (rect.width() / size.x.max(1.0)).min(rect.height() / size.y.max(1.0));
         let uv = egui::Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
@@ -402,7 +403,7 @@ fn video_fill(ui: &mut egui::Ui, rect: egui::Rect, video: &mut crate::video::Vid
     } else {
         video_placeholder(ui, rect, video);
     }
-    if show_info && !video.stopped {
+    if show_info && video.info.any() {
         let line = egui::Rect::from_min_max(
             Pos2::new(
                 rect.min.x + theme::EDGE,

@@ -135,6 +135,11 @@ impl Counts {
 }
 
 impl Info {
+    /// Something to show: a stream, or the signal of an OpenIPC camera without a picture.
+    pub fn any(&self) -> bool {
+        self.codec.is_some() || self.signal.is_some()
+    }
+
     fn new(before: &Counts, now: &Counts, seconds: f32, o: &Out) -> Self {
         let lost = now.lost.saturating_sub(before.lost);
         let fragments = lost + now.packets.saturating_sub(before.packets);
@@ -160,6 +165,11 @@ struct Out {
     pictures: u64,
     codec: Option<Codec>,
     wfb: Option<crate::wfb::Stats>,
+    /// The width in pixels that the UI draws the video at, 0 when it does not draw it. The decoder scales the
+    /// picture to it and does not copy a picture that nobody sees.
+    want: u32,
+    /// The size of the decoded picture, before the scale.
+    native: Option<[usize; 2]>,
 }
 
 type Shared = Arc<Mutex<Out>>;
@@ -167,6 +177,10 @@ type Shared = Arc<Mutex<Out>>;
 fn lock(out: &Shared) -> std::sync::MutexGuard<'_, Out> {
     out.lock().unwrap_or_else(|e| e.into_inner())
 }
+
+/// A decoder that gives no picture for this time, while it gets access units, is made again.
+#[cfg(feature = "video")]
+const STALL: Duration = Duration::from_secs(2);
 
 /// How often a receiver looks for a stop request.
 const POLL: Duration = Duration::from_millis(200);
@@ -185,6 +199,8 @@ pub struct Video {
     /// The values of the last second, for the line below the picture.
     pub info: Info,
     counted: (Instant, Counts),
+    /// The largest width in pixels that this frame drew the video at.
+    drawn: u32,
     #[cfg(feature = "video")]
     pipeline: Option<gst_decode::gst::Pipeline>,
 }
@@ -240,6 +256,7 @@ impl Video {
             stopped: false,
             info: Info::default(),
             counted: (Instant::now(), Counts::default()),
+            drawn: 0,
             #[cfg(feature = "video")]
             pipeline: None,
         }
@@ -324,7 +341,19 @@ impl Video {
         }
     }
 
-    pub fn texture(&mut self, ctx: &egui::Context) -> Option<&egui::TextureHandle> {
+    /// Call at the start of each frame. A frame that did not draw the video stops the copies of the decoder, and
+    /// with them the repaints for each picture.
+    pub fn begin_frame(&mut self) {
+        if std::mem::take(&mut self.drawn) == 0 {
+            lock(&self.out).want = 0;
+        }
+    }
+
+    /// The picture, to draw `width` points wide. The decoder gets the width at once: a hidden video has no
+    /// repaints that would carry it.
+    pub fn texture(&mut self, ctx: &egui::Context, width: f32) -> Option<&egui::TextureHandle> {
+        self.drawn = self.drawn.max((width * ctx.pixels_per_point()).ceil() as u32);
+        lock(&self.out).want = self.drawn;
         self.poll();
         let image = lock(&self.out).frame.take();
         if let Some(image) = image {
@@ -341,15 +370,16 @@ impl Video {
 }
 
 impl Video {
-    /// The state of the video for the debug socket.
     /// The settings of this video.
     pub fn config(&self) -> &Config {
         &self.config
     }
 
-    /// The picture size in pixels, after the first picture.
+    /// The size of the decoded picture in pixels (the texture can be smaller).
     pub fn size(&self) -> Option<[usize; 2]> {
-        self.texture.as_ref().map(|t| t.size())
+        lock(&self.out)
+            .native
+            .or_else(|| self.texture.as_ref().map(|t| t.size()))
     }
 
     /// The frames of the OpenIPC telemetry channel, and the packets of them that went to the telemetry port.
@@ -358,6 +388,7 @@ impl Video {
         Some((wfb.telemetry_frames, wfb.telemetry))
     }
 
+    /// The state of the video for the debug socket.
     pub fn debug(&self) -> String {
         let o = lock(&self.out);
         let size = self.texture.as_ref().map(|t| t.size());
@@ -425,7 +456,21 @@ fn set_error(out: &Shared, ctx: &egui::Context, error: String) {
 fn decode(rx: mpsc::Receiver<(Codec, Vec<u8>)>, out: Shared, ctx: egui::Context) {
     use gst_decode::gst;
     let mut current: Option<(Codec, gst::Pipeline, gstreamer_app::AppSrc)> = None;
+    // The VA decoder can fail on each picture after a change of the stream (seen for 4:2:0 to 4:4:4) and only
+    // warns. A decoder that gives no picture for STALL while it gets access units is made again.
+    let mut check = (Instant::now(), 0u64, 0u64);
     for (codec, unit) in rx {
+        if check.0.elapsed() >= STALL {
+            let pictures = lock(&out).pictures;
+            if check.2 >= 20
+                && pictures == check.1
+                && let Some((_, p, _)) = current.take()
+            {
+                gst_decode::stop(&p);
+            }
+            check = (Instant::now(), pictures, 0);
+        }
+        check.2 += 1;
         if current.as_ref().is_none_or(|c| c.0 != codec) {
             if let Some((_, p, _)) = current.take() {
                 gst_decode::stop(&p);
@@ -469,15 +514,20 @@ fn decode(rx: mpsc::Receiver<(Codec, Vec<u8>)>, out: Shared, ctx: egui::Context)
         }
         let Ok(Some(yuv)) = decoder.decode(&unit) else { continue };
         let (w, h) = yuv.dimensions();
-        let mut rgba = vec![0; w * h * 4];
-        yuv.write_rgba8(&mut rgba);
-        // Outside the lock: the receiver takes it for each packet. The video is opaque.
-        let image = egui::ColorImage::from_rgba_premultiplied([w, h], &rgba);
-        {
+        let want = {
             let mut o = lock(&out);
-            o.frame = Some(image);
+            o.native = Some([w, h]);
             o.pictures += 1;
+            o.want
+        };
+        // A hidden video needs no conversion and no repaint.
+        if want == 0 {
+            continue;
         }
+        // The conversion writes the pixels directly, outside the lock. The video is opaque.
+        let mut pixels = vec![egui::Color32::BLACK; w * h];
+        yuv.write_rgba8(bytemuck::cast_slice_mut(&mut pixels));
+        lock(&out).frame = Some(egui::ColorImage::new([w, h], pixels));
         ctx.request_repaint_after(crate::FRAME);
     }
 }
@@ -532,8 +582,19 @@ mod gst_decode {
         }
     }
 
-    /// Conversion to RGBA on the CPU, after any decoder.
-    pub const CONVERT: &str = "videoconvert n-threads=0";
+    /// Conversion to RGBA and scale on the CPU, after any decoder.
+    pub const CONVERT: &str = "videoconvertscale n-threads=0";
+    const RGBA: &str = "video/x-raw,format=RGBA";
+
+    /// The output width for the width that the UI draws: a multiple of 64, so that a resize does not set new caps
+    /// for each frame, and not above the decoded width. A hidden video gets the smallest picture.
+    pub(super) fn scaled_width(want: u32, native: Option<u32>) -> Option<u32> {
+        let width = want.max(1).next_multiple_of(64);
+        match native {
+            Some(n) if width >= n => None,
+            _ => Some(width),
+        }
+    }
 
     /// A pipeline that decodes the Annex B access units of the depacketizer. With VA-API, the GPU also converts the
     /// picture to RGBA (`vapostproc`): a CPU conversion must read each picture back from video memory, which took
@@ -573,7 +634,7 @@ mod gst_decode {
         HARDWARE.call_once(prefer_hardware);
         let desc = format!(
             "{source} ! queue max-size-buffers=2 max-size-bytes=0 max-size-time=0 leaky=downstream ! \
-             {convert} ! video/x-raw,format=RGBA ! appsink name=sink sync=false max-buffers=1 drop=true"
+             {convert} name=convert ! capsfilter name=size caps={RGBA} ! appsink name=sink sync=false max-buffers=1 drop=true"
         );
         let pipeline = gst::parse::launch(&desc)
             .map_err(|e| e.to_string())?
@@ -584,10 +645,44 @@ mod gst_decode {
             .and_then(|s| s.downcast::<gst_app::AppSink>().ok())
             .ok_or("appsink missing")?;
 
+        let size = pipeline.by_name("size").ok_or("capsfilter missing")?;
+        let convert = pipeline
+            .by_name("convert")
+            .and_then(|c| c.static_pad("sink"))
+            .ok_or("converter missing")?;
+        // The width that the caps of `size` ask for; None: the decoded width.
+        let mut asked: Option<Option<u32>> = None;
         sink.set_callbacks(
             gst_app::AppSinkCallbacks::builder()
                 .new_sample(move |sink| {
                     let sample = sink.pull_sample().map_err(|_| gst::FlowError::Eos)?;
+                    let native = convert.current_caps().and_then(|c| {
+                        let s = c.structure(0)?;
+                        Some([
+                            s.get::<i32>("width").ok()? as usize,
+                            s.get::<i32>("height").ok()? as usize,
+                        ])
+                    });
+                    let want = {
+                        let mut o = lock(&out);
+                        o.native = native;
+                        o.pictures += 1;
+                        o.want
+                    };
+                    let width = scaled_width(want, native.map(|[w, _]| w as u32));
+                    if asked != Some(width) {
+                        asked = Some(width);
+                        let caps = match width {
+                            Some(w) => format!("{RGBA},width={w},pixel-aspect-ratio=1/1"),
+                            None => RGBA.into(),
+                        };
+                        if let Ok(caps) = caps.parse::<gst::Caps>() {
+                            size.set_property("caps", caps);
+                        }
+                    }
+                    if want == 0 {
+                        return Ok(gst::FlowSuccess::Ok);
+                    }
                     let caps = sample.caps().ok_or(gst::FlowError::Error)?;
                     let info = gst_video::VideoInfo::from_caps(caps).map_err(|_| gst::FlowError::Error)?;
                     let buffer = sample.buffer().ok_or(gst::FlowError::Error)?;
@@ -606,11 +701,7 @@ mod gst_decode {
                         return Err(gst::FlowError::Error);
                     }
                     let image = egui::ColorImage::new([w, h], pixels);
-                    {
-                        let mut o = lock(&out);
-                        o.frame = Some(image);
-                        o.pictures += 1;
-                    }
+                    lock(&out).frame = Some(image);
                     ctx.request_repaint_after(crate::FRAME);
                     Ok(gst::FlowSuccess::Ok)
                 })
@@ -618,5 +709,46 @@ mod gst_decode {
         );
         pipeline.set_state(gst::State::Playing).map_err(|e| e.to_string())?;
         Ok(pipeline)
+    }
+}
+
+#[cfg(all(test, feature = "video"))]
+mod tests {
+    use super::gst_decode::scaled_width;
+
+    /// The real pipeline scales on the GPU to the drawn width and copies nothing for a hidden video. Needs VA-API:
+    /// `cargo test video::tests::gpu_scale_on_hardware -- --ignored`
+    #[test]
+    #[ignore]
+    fn gpu_scale_on_hardware() {
+        use super::{Shared, gst_decode, lock};
+        use std::time::Duration;
+
+        let out = Shared::default();
+        let source = "videotestsrc is-live=true pattern=ball ! video/x-raw,width=1920,height=1080,framerate=60/1 ! \
+                      vah265enc ! h265parse ! vah265dec";
+        let pipeline = gst_decode::build(source, "vapostproc", out.clone(), eframe::egui::Context::default()).unwrap();
+        let picture = |want: u32| {
+            lock(&out).want = want;
+            std::thread::sleep(Duration::from_millis(700));
+            lock(&out).frame.take();
+            std::thread::sleep(Duration::from_millis(300));
+            let o = lock(&out);
+            (o.frame.as_ref().map(|f| f.size), o.native)
+        };
+        assert_eq!(picture(640), (Some([640, 360]), Some([1920, 1080])));
+        assert_eq!(picture(0).0, None);
+        assert_eq!(picture(4000).0, Some([1920, 1080]));
+        assert_eq!(picture(320).0, Some([320, 180]));
+        gst_decode::stop(&pipeline);
+    }
+
+    #[test]
+    fn scaled_width_steps() {
+        assert_eq!(scaled_width(0, Some(1920)), Some(64));
+        assert_eq!(scaled_width(321, Some(1920)), Some(384));
+        assert_eq!(scaled_width(1900, Some(1920)), None);
+        assert_eq!(scaled_width(2560, Some(1920)), None);
+        assert_eq!(scaled_width(640, None), Some(640));
     }
 }

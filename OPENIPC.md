@@ -222,9 +222,17 @@ The video aggregator gives RTP packets to the depacketizer. The depacketizer fin
 gives access units to the decoder:
 
 ```text
-VA-API available:  appsrc ! h265parse ! vah265dec ! queue (2 buffers, leaky) ! vapostproc ! appsink (RGBA)
-Other systems:     appsrc ! decodebin ! queue (2 buffers, leaky) ! videoconvert ! appsink (RGBA)
+VA-API available:  appsrc ! h265parse ! vah265dec ! queue (2, leaky) ! vapostproc ! capsfilter ! appsink (RGBA)
+Other systems:     appsrc ! decodebin ! queue (2, leaky) ! videoconvertscale ! capsfilter ! appsink (RGBA)
 ```
+
+- Each frame, the UI gives the width in pixels at which it draws the video. The appsink thread sets this width
+  (a multiple of 64, not above the decoded width) on the capsfilter. Thus the GPU (or `videoconvertscale`) scales
+  the picture, and the copy to the CPU is small: 448 × 252 for the video panel in place of 1920 × 1080.
+- When no frame draws the video (panel minimized, other view), the picture is 64 pixels wide, the appsink does not
+  copy it, and the UI gets no repaint for it.
+- A decoder that gives no picture for 2 s while it gets access units is made again. The VA decoder failed on each
+  picture after a change from 4:2:0 to 4:4:4 and only gave warnings.
 
 - With VA-API, the GPU converts the picture to RGBA. A conversion on the CPU must read each picture back from
   video memory. For 1080p60 H.265 this took 1.8 CPU cores, against 0.05 cores with `vapostproc`.
@@ -234,8 +242,9 @@ Other systems:     appsrc ! decodebin ! queue (2 buffers, leaky) ! videoconvert 
 - The Windows package uses openh264 (H.264 only).
 - The threads have names: `video-receive` (adapter, WFB-ng, RTP) and `video-decode` (access units to GStreamer).
 
-Measured with 1080p60 H.265 at 4 Mbit/s, release build, VA-API: about 50 % of one CPU core in total. The copy of the
-RGBA picture from video memory takes 30 %, the UI 11 %, the receive path 2 %.
+Measured with 1080p60 H.265 at 4 Mbit/s, release build, VA-API, video panel visible: 22 % of one CPU core in total.
+The UI takes 8.6 %, the GPU scale and the copy 8.1 %, the decoder 3.2 %. Without a stream, with the adapter open:
+about 3 %.
 
 The info line below the video shows the values of the last second:
 

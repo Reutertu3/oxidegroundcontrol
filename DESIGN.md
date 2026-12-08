@@ -211,7 +211,7 @@ No pill shapes. Inner radius is never larger than the outer radius.
   with Play (Stop) and Attach at the top right; the panel is not shown then. Attach, or closing that window, puts
   the video back into the panel. Without a picture, the video area shows the error or what the link waits for, in a
   caption in `muted`.
-- Video info line: while the video runs, below the picture in the panel, and at the bottom left over the picture
+- Video info line: when there is a stream or an OpenIPC signal, below the picture in the panel, and at the bottom left over the picture
   (maximized, detached) on `surface` at 80 % with `RADIUS_CONTROL`. Separate captions with `SPACE_3` between them:
   codec and size, fps, Mbit/s, signal in dBm, loss in percent, FEC fragments per second. The signal has the colour
   of its band (`Scale::Dbm`), the loss the colour of `Quality::of_loss`; the other values are `muted`. Each value

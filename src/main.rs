@@ -7,6 +7,8 @@ pub const FRAME: std::time::Duration = std::time::Duration::from_micros(16_667);
 
 mod calibration;
 mod comms;
+#[cfg(all(debug_assertions, unix))]
+mod debug;
 #[cfg(target_os = "linux")]
 mod desktop;
 mod esc;
@@ -25,7 +27,7 @@ mod radio;
 mod releases;
 mod rtcm;
 mod rtk_base;
-#[cfg(all(feature = "openh264", not(feature = "video")))]
+mod rtl8812au;
 mod rtp;
 mod sensors;
 mod speech;
@@ -35,6 +37,7 @@ mod tune;
 mod ui;
 mod vehicle;
 mod video;
+mod wfb;
 
 use eframe::egui;
 
@@ -43,14 +46,30 @@ const USAGE: &str = "usage: oxide-gcs [LINK...] [--video GST_SOURCE]
 LINK          extra mavlink address to open, e.g. serial:/dev/ttyACM0:57600, tcpout:host:5760,
               udpout:host:14550 or udpin:0.0.0.0:14551. USB flight controllers, telemetry radios
               and UDP 14550 are connected automatically; see Connections in the app.
---video       gst-launch description producing raw video, default:
-              udpsrc port=5600 ... ! rtph264depay ! decodebin
-              Builds without GStreamer use only port=N of it (RTP/H.264 on UDP).";
+--video       gst-launch description producing raw video, for this start only. The video link
+              is set in Application settings, Video. Only in builds with GStreamer.";
 
 fn main() -> eframe::Result {
     let mut extra_links = Vec::new();
     let mut video_source = None;
     let mut args = std::env::args().skip(1);
+    #[cfg(target_os = "linux")]
+    if std::env::args().nth(1).as_deref() == Some("--wfb-rx") {
+        let rest: Vec<String> = args.skip(1).collect();
+        if let Err(e) = wfb::forward(&rest) {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
+    #[cfg(target_os = "linux")]
+    if std::env::args().nth(1).as_deref() == Some("--install-usb-rule") {
+        if let Err(e) = wfb::install_usb_rule() {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--video" => video_source = args.next(),

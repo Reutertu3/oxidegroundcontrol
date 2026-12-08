@@ -4,7 +4,52 @@ All important changes to OxideGroundControl are in this file. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The version numbers follow
 [Semantic Versioning](https://semver.org/). The text follows ASD-STE100 (Simplified Technical English).
 
-## [Unreleased]
+## [0.4.0] - 2026-12-08
+
+### Added
+
+- **Video, OpenIPC:** Oxide receives an OpenIPC camera directly, without wfb-ng or Aviateur. Select "OpenIPC
+  (WFB-ng)" in Settings, Video, then the Wi-Fi adapter (RTL8812AU or equivalent), the channel and the bandwidth.
+  The default key of the OpenIPC firmware is included; a different `gs.key` can be selected. An RTL8812AU on USB
+  operates through a driver in Oxide, on Linux and on Windows (with WinUSB), without administrator rights. On
+  Linux, "Allow USB access…" installs the necessary udev rule once. On Linux, an adapter with a kernel driver also operates: Oxide asks for the administrator
+  password (polkit) to set it to monitor mode. This link does not start with the app: push Play in the video
+  panel.
+- **Video:** RTP on UDP also decodes H.265. Oxide finds the codec in the stream.
+- **Debug builds:** A Unix socket to examine and drive a running instance (`testing/debug.sh`, refer to
+  testing/README.md).
+- **Video:** "Maximize" in the video panel shows the video over the whole window. Restore or Esc go back.
+- **Video:** "Detach" shows the video in its own window. Attach, or closing that window, puts it back into the panel.
+- **Video, OpenIPC:** The MAVLink telemetry of the camera goes to UDP port 14550 (Settings, Video, Telemetry), so
+  the vehicle shows in Oxide. Receive only.
+- **Video:** A line below the video shows the codec, the picture size, the frame rate and the bit rate. For OpenIPC
+  it also shows the signal in dBm and the loss after FEC, in the colour of their quality. Settings, Video,
+  Information turns it off.
+- **Video, OpenIPC:** The built-in RTL8812AU driver sets its receiver gain from the false alarms, as rtw88 does
+  (dynamic initial gain).
+- **Video:** Play and Stop in the video panel. GStreamer uses a hardware decoder (VA-API, NVIDIA, Direct3D,
+  VideoToolbox) before the software decoder when its plugin is installed, for example `gst-plugin-va` on Arch.
+
+### Changed
+
+- **Settings, Video:** No Default button. Apply is available only when a setting is changed. The help texts are
+  tooltips. Settings, Video shows if the camera sends no telemetry or telemetry that is not MAVLink.
+- **Video, OpenIPC:** Only MAVLink goes to the telemetry port. msposd (the default router of OpenIPC) sends MSP on the
+  same radio port.
+- **Settings, Video:** The video link is a selection: RTP on UDP (with the port), OpenIPC or a GStreamer pipeline.
+  A video source that was set in an earlier version is not kept.
+
+### Fixed
+
+- **Video:** At high bit rates, the receiver lost packets while a picture was converted for the screen; H.265 then
+  showed grey areas. The conversion now runs without a lock and in its own thread.
+- **Video:** With a VA-API decoder, the conversion to RGBA ran on the CPU and read each picture back from video
+  memory (1.8 cores for 1080p60 H.265). The GPU now converts the picture (`vapostproc`). Oxide then uses about half
+  of one core for 1080p60.
+- **Video:** A 1080p video showed only about 17 of 60 pictures per second in a debug build. The copy of each
+  picture went pixel by pixel (50 ms); it now copies each row (less than 1 ms).
+- **Video:** After an error (for example, a cancelled password prompt or no USB access), the video panel showed Stop
+  and the first click did not start the link again. An error now stops the video, and Play starts it again.
 
 ## [0.3.4] - 2026-12-07
 
@@ -664,6 +709,7 @@ The first release. The functions are not yet tested on real hardware. Refer to [
 - Under Wine, the Windows exe starts only with `WGPU_BACKEND=vulkan`.
 - More limits are in [TODO.md](https://github.com/Reutertu3/oxidegroundcontrol/blob/master/TODO.md), section 2.2.
 
+[0.4.0]: https://github.com/Reutertu3/oxidegroundcontrol/releases/tag/v0.4.0
 [0.3.4]: https://github.com/Reutertu3/oxidegroundcontrol/releases/tag/v0.3.4
 [0.3.3]: https://github.com/Reutertu3/oxidegroundcontrol/releases/tag/v0.3.3
 [0.3.2]: https://github.com/Reutertu3/oxidegroundcontrol/releases/tag/v0.3.2

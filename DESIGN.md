@@ -5,7 +5,7 @@ token name in `src/ui/theme.rs`. When a value is missing, add it here and in `th
 
 The text follows ASD-STE100 (Simplified Technical English).
 
-Updated: 2026-12-07
+Updated: 2026-12-08
 
 ## Direction
 
@@ -154,6 +154,7 @@ No pill shapes. Inner radius is never larger than the outer radius.
 | Button | 28 | 12 × 4 | Raised fill. Primary: command fill. |
 | Vehicle command button | 32 | 12 × 4 | Full panel width. Second click inside 4 s confirms (confirm amber fill). |
 | Field, combo box | 28 | 8 × 4 | |
+| Icon button (`ICON_BUTTON`, `theme::icon_button`) | 24 × 24 | — | Raised fill. A 12 × 12 symbol in 1.5 pt lines in the text colour: Play, Stop, Minimize, Maximize, Restore, Expand, Shrink, Detach (a diagonal arrow that points out at both ends), Attach (two diagonal arrows that point in). The tooltip gives the name. `SPACE_1` between icon buttons. |
 | Chip / annunciator (`CHIP_HEIGHT`) | 22 | 8 × 0, text centred | Colour at 10 % fill, 1 pt frame in the same colour |
 | Progress bar | 8 | — | `RADIUS_CONTROL` |
 | Section heading (`theme::section`) | — | 16 above, 4 below | Strong body text. Splits a Setup tab into sections. |
@@ -202,6 +203,20 @@ No pill shapes. Inner radius is never larger than the outer radius.
   source in one pair of columns, then one strip graph of the signal of the last 5 minutes, a third of
   `RADIO_GRAPH_HEIGHT` high. The band is the link quality band (as ExpressLRS) when RSSI_TYPE is 3 and bit 11 of
   RC_OPTIONS is set, else the percent band.
+- Video panel: `VIDEO_WIDTH` (320) wide, or 60 % of the window width after Expand. The title row has icon buttons
+  only: Play (Stop) after the title, and at the right Detach, Expand (Shrink), Minimize and Maximize. Minimize keeps
+  only the title row, with Restore at the right. Maximize puts the video over the whole window in the `Foreground`
+  order, on `field`, with its aspect ratio, and Play (Stop) and Restore at the top right (`EDGE` from the corner).
+  Esc also restores. Detach shows the video in its own system window (960 × 540, 320 × 180 minimum), on `field`,
+  with Play (Stop) and Attach at the top right; the panel is not shown then. Attach, or closing that window, puts
+  the video back into the panel. Without a picture, the video area shows the error or what the link waits for, in a
+  caption in `muted`.
+- Video info line: while the video runs, below the picture in the panel, and at the bottom left over the picture
+  (maximized, detached) on `surface` at 80 % with `RADIUS_CONTROL`. Separate captions with `SPACE_3` between them:
+  codec and size, fps, Mbit/s, signal in dBm, loss in percent, FEC fragments per second. The signal has the colour
+  of its band (`Scale::Dbm`), the loss the colour of `Quality::of_loss`; the other values are `muted`. Each value
+  has a tooltip. Settings, Video, Information turns the line off.
+- Settings, Video: Apply is available only when the settings differ from the running video. No reset button.
 - Windows (Links, Vehicle GPS, Battery, MAVLink inspector, Offline maps) use the `Foreground` order: the Messages
   and Video panels of the Fly view must not cover them. A window with a fixed height starts below the top bar
   (`content_top` + `SPACE_6`) and gets lower on a low screen.

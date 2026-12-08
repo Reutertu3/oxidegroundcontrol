@@ -1,4 +1,6 @@
 mod battery;
+#[cfg(all(debug_assertions, unix))]
+mod debug;
 mod esc;
 mod fly;
 mod hardware;
@@ -95,6 +97,8 @@ pub struct Settings {
     pub takeoff_alt: f32,
     pub plan_alt: f32,
     pub video_collapsed: bool,
+    /// Codec, frame rate, bit rate and link values below the video.
+    pub video_info: bool,
     pub messages_collapsed: bool,
     /// The message list shows the local time of each message.
     pub message_times: bool,
@@ -117,8 +121,7 @@ pub struct Settings {
     pub cell_voltage: bool,
     /// 0: the cell count from the autopilot or estimated.
     pub battery_cells: u8,
-    /// Empty: the default source.
-    pub video_source: String,
+    pub video: crate::video::Config,
 }
 
 impl Default for Settings {
@@ -131,6 +134,7 @@ impl Default for Settings {
             takeoff_alt: 10.0,
             plan_alt: 30.0,
             video_collapsed: false,
+            video_info: true,
             messages_collapsed: false,
             message_times: false,
             ntrip: ntrip::Config::default(),
@@ -146,7 +150,7 @@ impl Default for Settings {
             speed: units::Speed::MetresPerSecond,
             cell_voltage: false,
             battery_cells: 0,
-            video_source: String::new(),
+            video: crate::video::Config::default(),
         }
     }
 }
@@ -171,8 +175,13 @@ pub struct App {
     map: map::MapView,
     video: Video,
     video_expanded: bool,
+    /// The video fills the window.
+    video_maximized: bool,
+    /// The video is in its own window of the system.
+    video_detached: bool,
     messages_expanded: bool,
     video_collapsed: bool,
+    video_info: bool,
     messages_collapsed: bool,
     message_times: bool,
     plan: Vec<PlanItem>,
@@ -306,9 +315,10 @@ pub struct App {
     light: bool,
     distance: units::Distance,
     speed: units::Speed,
-    video_source: String,
-    /// The source came from the command line, so it is not saved.
-    video_source_from_args: bool,
+    /// As saved. A pipeline from the command line is used only for this start.
+    video_config: crate::video::Config,
+    #[cfg(all(debug_assertions, unix))]
+    debug: Option<debug::Debug>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -325,11 +335,10 @@ impl App {
         theme::install(ctx);
         theme::set_light(ctx, settings.light);
         units::set(settings.distance, settings.speed);
-        let video_source_from_args = video_arg.is_some();
-        let video_source = video_arg
-            .or_else(|| Some(settings.video_source.clone()).filter(|s| !s.trim().is_empty()))
-            .unwrap_or_else(|| crate::video::DEFAULT_SOURCE.into());
-        let video = Video::start(&video_source, ctx.clone());
+        let video = match video_arg {
+            Some(arg) => Video::start(&crate::video::Config::pipeline(arg), ctx.clone()),
+            None => Video::start_quietly(&settings.video, ctx.clone()),
+        };
         let mut map = map::MapView::new(ctx);
         map.source = if settings.satellite {
             Source::Satellite
@@ -345,8 +354,11 @@ impl App {
             map,
             video,
             video_expanded: false,
+            video_maximized: false,
+            video_detached: false,
             messages_expanded: false,
             video_collapsed: settings.video_collapsed,
+            video_info: settings.video_info,
             messages_collapsed: settings.messages_collapsed,
             message_times: settings.message_times,
             plan: Vec::new(),
@@ -445,8 +457,9 @@ impl App {
             light: settings.light,
             distance: settings.distance,
             speed: settings.speed,
-            video_source,
-            video_source_from_args,
+            video_config: settings.video.clone(),
+            #[cfg(all(debug_assertions, unix))]
+            debug: debug::Debug::start(ctx),
         };
         if settings.ntrip_on {
             app.start_ntrip(ctx);
@@ -829,6 +842,8 @@ impl App {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        #[cfg(all(debug_assertions, unix))]
+        self.debug_requests(&ctx);
         let shared = Arc::clone(&self.manager.shared);
         let s = shared.lock().unwrap();
 
@@ -1034,6 +1049,7 @@ impl eframe::App for App {
             takeoff_alt: self.takeoff_alt,
             plan_alt: self.plan_alt,
             video_collapsed: self.video_collapsed,
+            video_info: self.video_info,
             messages_collapsed: self.messages_collapsed,
             message_times: self.message_times,
             ntrip: self.ntrip_config.clone(),
@@ -1049,11 +1065,7 @@ impl eframe::App for App {
             speed: self.speed,
             cell_voltage: self.cell_voltage,
             battery_cells: self.battery_cells,
-            video_source: if self.video_source_from_args || self.video_source == crate::video::DEFAULT_SOURCE {
-                String::new()
-            } else {
-                self.video_source.clone()
-            },
+            video: self.video_config.clone(),
         };
         if let Ok(json) = serde_json::to_string(&settings) {
             storage.set_string(SETTINGS_KEY, json);

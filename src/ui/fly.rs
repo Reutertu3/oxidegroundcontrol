@@ -2,8 +2,9 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Align2, Color32, Pos2, RichText, Sense, Shape, Stroke, Vec2};
 
+use super::theme::{self, Icon};
+use super::units;
 use super::{Action, App};
-use super::{theme, units};
 use crate::manager::{VehicleCmd, VehicleCtx};
 use crate::vehicle::{Message, Vehicle};
 use mavlink::dialects::ardupilotmega::MavCmd;
@@ -262,6 +263,12 @@ impl App {
     }
 
     fn video_card(&mut self, ctx: &egui::Context) {
+        if self.video_detached {
+            return self.video_detached(ctx);
+        }
+        if self.video_maximized {
+            return self.video_maximized(ctx);
+        }
         let screen = ctx.content_rect();
         let width = if self.video_expanded && !self.video_collapsed {
             screen.width() * 0.6
@@ -270,18 +277,39 @@ impl App {
         };
         let video = &mut self.video;
         let expanded = &mut self.video_expanded;
+        let maximized = &mut self.video_maximized;
         let collapsed = &mut self.video_collapsed;
+        let detached = &mut self.video_detached;
+        let show_info = self.video_info;
         theme::card(ctx, "video", Align2::RIGHT_BOTTOM, [-theme::EDGE, -theme::EDGE], |ui| {
             ui.set_width(width);
             ui.horizontal(|ui| {
                 ui.label("Video");
+                start_stop_button(ui, video);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    hide_button(ui, collapsed);
-                    if !*collapsed {
-                        let label = if *expanded { "Shrink" } else { "Expand" };
-                        if ui.button(label).clicked() {
-                            *expanded = !*expanded;
+                    ui.spacing_mut().item_spacing.x = theme::SPACE_1;
+                    if *collapsed {
+                        if theme::icon_button(ui, Icon::Restore, "Show the video").clicked() {
+                            *collapsed = false;
                         }
+                        return;
+                    }
+                    if theme::icon_button(ui, Icon::Maximize, "Fill the window with the video").clicked() {
+                        *maximized = true;
+                    }
+                    if theme::icon_button(ui, Icon::Minimize, "Keep only the title of this panel").clicked() {
+                        *collapsed = true;
+                    }
+                    let (icon, name) = if *expanded {
+                        (Icon::Shrink, "Make the panel small")
+                    } else {
+                        (Icon::Expand, "Make the panel large")
+                    };
+                    if theme::icon_button(ui, icon, name).clicked() {
+                        *expanded = !*expanded;
+                    }
+                    if theme::icon_button(ui, Icon::Detach, "Show the video in its own window").clicked() {
+                        *detached = true;
                     }
                 });
             });
@@ -300,17 +328,171 @@ impl App {
                 let (rect, _) = ui.allocate_exact_size(Vec2::new(width, width * 9.0 / 16.0), Sense::hover());
                 let fill = ui.visuals().extreme_bg_color;
                 ui.painter().rect_filled(rect, theme::RADIUS_CONTROL, fill);
-                let text = video.error.as_deref().unwrap_or("No video on UDP 5600");
-                ui.painter().text(
-                    rect.center(),
-                    Align2::CENTER_CENTER,
-                    text,
-                    egui::FontId::proportional(theme::TYPE_CAPTION),
-                    theme::muted(),
-                );
+                video_placeholder(ui, rect, video);
+            }
+            if show_info && !video.stopped {
+                video_info(ui, video);
             }
         });
     }
+
+    /// The video over the whole window, with its aspect ratio. Restore or Esc go back to the card.
+    fn video_maximized(&mut self, ctx: &egui::Context) {
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.video_maximized = false;
+            return;
+        }
+        let screen = ctx.content_rect();
+        let show_info = self.video_info;
+        let video = &mut self.video;
+        let maximized = &mut self.video_maximized;
+        egui::Area::new(egui::Id::unique("video_maximized"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(screen.min)
+            .show(ctx, |ui| {
+                // Clicks must not go through to the map.
+                let (rect, _) = ui.allocate_exact_size(screen.size(), Sense::click_and_drag());
+                video_fill(ui, rect, video, show_info);
+                video_controls(ui, rect, |ui| {
+                    if theme::icon_button(ui, Icon::Restore, "Back to the panel (Esc)").clicked() {
+                        *maximized = false;
+                    }
+                    start_stop_button(ui, video);
+                });
+            });
+    }
+
+    /// The video in its own window of the system. Attach, or closing the window, puts it back into the panel.
+    fn video_detached(&mut self, ctx: &egui::Context) {
+        let show_info = self.video_info;
+        let video = &mut self.video;
+        let mut attach = false;
+        let builder = egui::ViewportBuilder::default()
+            .with_title("Video - Oxide")
+            .with_inner_size([960.0, 540.0])
+            .with_min_inner_size([320.0, 180.0]);
+        ctx.show_viewport_immediate(egui::ViewportId::from_hash_of("video"), builder, |ctx, _| {
+            attach = ctx.input(|i| i.viewport().close_requested());
+            egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
+                let rect = ui.max_rect();
+                video_fill(ui, rect, video, show_info);
+                video_controls(ui, rect, |ui| {
+                    if theme::icon_button(ui, Icon::Attach, "Back to the panel").clicked() {
+                        attach = true;
+                    }
+                    start_stop_button(ui, video);
+                });
+            });
+        });
+        if attach {
+            self.video_detached = false;
+        }
+    }
+}
+
+/// The picture with its aspect ratio on `field`, or the status text, and the info line at the bottom left.
+fn video_fill(ui: &mut egui::Ui, rect: egui::Rect, video: &mut crate::video::Video, show_info: bool) {
+    ui.painter().rect_filled(rect, 0.0, ui.visuals().extreme_bg_color);
+    if let Some(texture) = video.texture(ui.ctx()) {
+        let size = texture.size_vec2();
+        let scale = (rect.width() / size.x.max(1.0)).min(rect.height() / size.y.max(1.0));
+        let uv = egui::Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+        let picture = egui::Rect::from_center_size(rect.center(), size * scale);
+        ui.painter().image(texture.id(), picture, uv, Color32::WHITE);
+    } else {
+        video_placeholder(ui, rect, video);
+    }
+    if show_info && !video.stopped {
+        let line = egui::Rect::from_min_max(
+            Pos2::new(
+                rect.min.x + theme::EDGE,
+                rect.max.y - theme::EDGE - 2.0 * theme::SPACE_6,
+            ),
+            rect.max - Vec2::splat(theme::EDGE),
+        );
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(line)
+                .layout(egui::Layout::bottom_up(egui::Align::Min)),
+            |ui| {
+                egui::Frame::new()
+                    .fill(theme::surface().gamma_multiply(0.8))
+                    .corner_radius(theme::RADIUS_CONTROL)
+                    .inner_margin(egui::Margin::symmetric(theme::SPACE_2 as i8, theme::SPACE_1 as i8))
+                    .show(ui, |ui| video_info(ui, video));
+            },
+        );
+    }
+}
+
+/// Codec and size, frame rate, bit rate and the OpenIPC link values, each a caption. Signal and loss have the
+/// colour of their quality.
+fn video_info(ui: &mut egui::Ui, video: &crate::video::Video) {
+    use super::radio::quality_color;
+    use crate::radio::{Quality, Scale};
+    let info = &video.info;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = theme::SPACE_3;
+        let item = |ui: &mut egui::Ui, text: String, color: Option<Color32>, hint: &str| {
+            let text = theme::caption(text);
+            ui.label(color.map_or(text.clone(), |c| text.color(c)))
+                .on_hover_text(hint);
+        };
+        if let Some(codec) = info.codec {
+            let name = match codec {
+                crate::rtp::Codec::H264 => "H.264",
+                crate::rtp::Codec::H265 => "H.265",
+            };
+            let size = video.size().map(|[w, h]| format!(" {w} × {h}")).unwrap_or_default();
+            item(ui, format!("{name}{size}"), None, "Codec and picture size");
+        }
+        item(ui, format!("{:.0} fps", info.fps), None, "Pictures decoded per second");
+        if info.mbps > 0.0 {
+            item(ui, format!("{:.1} Mbit/s", info.mbps), None, "Bit rate of the video");
+        }
+        if let Some(s) = info.signal {
+            let band = Scale::Dbm.signal_band();
+            let color = quality_color(band.quality(f32::from(s)));
+            item(
+                ui,
+                format!("{s} dBm"),
+                Some(color),
+                &format!("Signal of the camera. {}", band.text()),
+            );
+        }
+        if let Some(loss) = info.loss {
+            let color = quality_color(Quality::of_loss(loss));
+            item(
+                ui,
+                format!("Loss {loss:.1} %"),
+                Some(color),
+                "Video data that FEC could not put back. Good: 2 % or less. Weak: 2 to 10 %. Bad: more than 10 %.",
+            );
+            item(
+                ui,
+                format!("FEC {}/s", info.recovered),
+                None,
+                "Fragments that FEC put back in the last second",
+            );
+        }
+    });
+}
+
+/// Buttons over the video, `EDGE` from its top right corner.
+fn video_controls(ui: &mut egui::Ui, rect: egui::Rect, add: impl FnOnce(&mut egui::Ui)) {
+    let bar = egui::Rect::from_min_size(
+        rect.min + Vec2::splat(theme::EDGE),
+        Vec2::new(rect.width() - 2.0 * theme::EDGE, theme::ICON_BUTTON),
+    );
+    ui.scope_builder(
+        egui::UiBuilder::new()
+            .max_rect(bar)
+            .layout(egui::Layout::right_to_left(egui::Align::Center)),
+        |ui| {
+            ui.spacing_mut().item_spacing.x = theme::SPACE_1;
+            add(ui);
+        },
+    );
 }
 
 impl App {
@@ -425,6 +607,31 @@ impl App {
             self.cmd(VehicleCmd::Command(cmd, params));
         }
     }
+}
+
+/// Start or Stop of the video link.
+pub(super) fn start_stop_button(ui: &mut egui::Ui, video: &mut crate::video::Video) {
+    video.poll();
+    let (icon, name) = match (video.stopped, video.asks_password()) {
+        (true, true) => (Icon::Play, "Start the video (administrator password)"),
+        (true, false) => (Icon::Play, "Start the video"),
+        (false, _) => (Icon::Stop, "Stop the video"),
+    };
+    if theme::icon_button(ui, icon, name).clicked() {
+        video.start_stop(ui.ctx());
+    }
+}
+
+fn video_placeholder(ui: &egui::Ui, rect: egui::Rect, video: &crate::video::Video) {
+    let text = video.error.as_deref().unwrap_or(&video.status);
+    let galley = ui.painter().layout(
+        text.to_owned(),
+        egui::FontId::proportional(theme::TYPE_CAPTION),
+        theme::muted(),
+        rect.width() - 2.0 * theme::SPACE_4,
+    );
+    ui.painter()
+        .galley(rect.center() - galley.size() / 2.0, galley, theme::muted());
 }
 
 fn hide_button(ui: &mut egui::Ui, collapsed: &mut bool) {

@@ -9,9 +9,28 @@ ASD-STE100 (Simplified Technical English).
 | [setup.sh](setup.sh) | Installs pymavlink and pyserial in `.tools/venv` | No |
 | [screenshot.sh](screenshot.sh) | Starts Oxide on a given screen and captures its window | No |
 | [vehicle_report.py](vehicle_report.py) | Read-only report of a connected vehicle | No |
+| [debug.sh](debug.sh) | Sends a command to a running debug build (`cargo run`) and prints the answer | No |
 | `cargo test hardware::read_escs -- --ignored` | Reads the ESCs through the flight controller | No |
 | `cargo test hardware::write_beep_volume -- --ignored` | Changes the beep volume of one ESC | Yes: one byte |
+| `OXIDE_WFB=usb:3-2.4.1:161 cargo test wfb::tests::receive_on_hardware -- --ignored --nocapture` | Receives an OpenIPC camera for 30 s with the built-in RTL8812AU driver (the USB port as in Settings; needs the udev rule of the README) | No |
+| `APPIMAGE=$PWD/target/debug/oxide-gcs OXIDE_WFB=wlan1:161 cargo test wfb::tests::receive_on_hardware -- --ignored --nocapture` | Receives an OpenIPC camera for 30 s through the kernel driver (polkit password, adapter to monitor mode). Run `cargo build` first. | No |
 | `OXIDE_RADIO_PORT=/dev/ttyACM0 cargo test dronebridge_write_on_hardware -- --ignored` | Changes RADIO_RSSI_DBM of each DroneBridge unit and writes the old value back | Yes, then back |
+
+## Debug socket
+
+A debug build (`cargo run`, not `--release`) opens the Unix socket `$XDG_RUNTIME_DIR/oxide-gcs-debug.sock`. The
+UI thread does each command in its next frame. Use it to examine an instance that runs, also one that the user
+started:
+
+| Command | What it does |
+| --- | --- |
+| `testing/debug.sh video` | The video link, its status and error, the RTP, picture and WFB-ng counters, the adapter receive counter |
+| `testing/debug.sh apply` | Starts the video again with the saved settings (OpenIPC with a kernel driver: waits for Start) |
+| `testing/debug.sh start`, `stop` | Pushes Start or Stop of the video panel (OpenIPC with a kernel driver: polkit password) |
+| `testing/debug.sh maximize`, `restore`, `detach`, `attach` | Changes the video panel as the buttons do |
+| `testing/debug.sh screenshot [PATH]` | Saves the window as PNG (default: `$XDG_RUNTIME_DIR/oxide-gcs-screenshot.png`) |
+
+A second instance takes the socket from the first. Release builds have no socket.
 
 ## Safety rules
 

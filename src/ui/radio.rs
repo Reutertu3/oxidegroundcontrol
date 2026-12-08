@@ -321,7 +321,7 @@ fn link_of<'a>(sh: &'a Shared, r: &Radio) -> Option<&'a LinkInfo> {
 }
 
 /// The colour of a value in the top bar: a good value has the normal text colour, as the GPS and battery readouts.
-fn quality_color(q: Quality) -> Color32 {
+pub(super) fn quality_color(q: Quality) -> Color32 {
     match q {
         Quality::Good => theme::text(),
         q => window_color(q),

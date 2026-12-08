@@ -135,26 +135,52 @@ impl App {
             }),
 
             Tab::Video => section(ui, "Video", |ui| {
-                ui.label("Source");
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.video_source)
-                        .font(egui::TextStyle::Monospace)
-                        .desired_width(FIELD_WIDTH),
+                let c = &mut self.video_config;
+                ui.label("Video link");
+                combo(ui, "video_link", &mut c.link, video::LINKS, video::Link::name);
+                ui.end_row();
+                match c.link {
+                    video::Link::Rtp => {
+                        ui.label("UDP port");
+                        ui.add(egui::DragValue::new(&mut c.port).range(1..=65535));
+                        ui.end_row();
+                    }
+                    video::Link::OpenIpc => openipc_rows(ui, c, self.video.telemetry()),
+                    video::Link::Pipeline => {
+                        ui.label("Source");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut c.pipeline)
+                                .font(egui::TextStyle::Monospace)
+                                .desired_width(FIELD_WIDTH),
+                        )
+                        .on_hover_text(video::PIPELINE_HELP);
+                        ui.end_row();
+                    }
+                }
+                ui.label("Information");
+                ui.checkbox(
+                    &mut self.video_info,
+                    "Codec, frame rate, bit rate and signal below the video",
                 );
                 ui.end_row();
                 ui.label("");
                 ui.horizontal(|ui| {
-                    if ui.button("Apply").clicked() {
-                        self.video = Video::start(&self.video_source, ctx.clone());
+                    let changed = self.video_config != *self.video.config();
+                    if ui
+                        .add_enabled(changed, egui::Button::new("Apply"))
+                        .on_disabled_hover_text("The video uses these settings.")
+                        .clicked()
+                    {
+                        self.video = Video::start_quietly(&self.video_config, ctx.clone());
                     }
-                    if ui.button("Default").clicked() {
-                        self.video_source = video::DEFAULT_SOURCE.into();
-                    }
+                    super::fly::start_stop_button(ui, &mut self.video);
                 });
                 ui.end_row();
-                ui.label("");
-                ui.label(theme::caption(video::SOURCE_HELP));
-                ui.end_row();
+                if let Some(e) = &self.video.error {
+                    ui.label("");
+                    ui.add(egui::Label::new(egui::RichText::new(e).color(theme::warning())).wrap());
+                    ui.end_row();
+                }
             }),
 
             Tab::Connections => section(ui, "Connections", |ui| {
@@ -201,6 +227,121 @@ fn section(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui)) {
         .spacing([theme::SPACE_4, theme::SPACE_2])
         .show(ui, add);
     ui.add_space(theme::SPACE_4);
+}
+
+fn openipc_rows(ui: &mut egui::Ui, c: &mut video::Config, telemetry: Option<(u64, u64)>) {
+    ui.label("Wi-Fi adapter");
+    let selected = if c.interface.is_empty() {
+        "Select"
+    } else {
+        c.interface.as_str()
+    };
+    egui::ComboBox::from_id_salt("openipc_adapter")
+        .selected_text(selected.to_owned())
+        .width(240.0)
+        .show_ui(ui, |ui| {
+            for (id, label) in crate::wfb::adapters() {
+                ui.selectable_value(&mut c.interface, id, label);
+            }
+        });
+    ui.end_row();
+    #[cfg(target_os = "linux")]
+    usb_rule_row(ui, c);
+    ui.label("Channel");
+    ui.add(egui::DragValue::new(&mut c.channel).range(1..=196));
+    ui.end_row();
+    ui.label("Bandwidth");
+    ui.horizontal(|ui| {
+        ui.selectable_value(&mut c.wide, false, "20 MHz");
+        ui.selectable_value(&mut c.wide, true, "40 MHz");
+    });
+    ui.end_row();
+    ui.label("Key file");
+    ui.horizontal(|ui| {
+        ui.add(
+            egui::TextEdit::singleline(&mut c.key)
+                .font(egui::TextStyle::Monospace)
+                .hint_text("OpenIPC default key")
+                .desired_width(FIELD_WIDTH - 100.0),
+        );
+        if ui.button("Browse…").clicked()
+            && let Some(path) = rfd::FileDialog::new().add_filter("Key", &["key"]).pick_file()
+        {
+            c.key = path.display().to_string();
+        }
+    });
+    ui.end_row();
+    ui.label("Telemetry UDP port");
+    ui.horizontal(|ui| {
+        ui.add(egui::DragValue::new(&mut c.telemetry_port).range(0..=65535))
+            .on_hover_text(
+                "The MAVLink of the camera goes to this port, receive only. 14550 is the UDP port of Connections. \
+             0: off.",
+            );
+        match telemetry {
+            Some((0, _)) => {
+                ui.label(theme::caption("No telemetry from the camera"))
+                    .on_hover_text(TELEMETRY_HELP);
+            }
+            Some((_, 0)) => {
+                ui.label(theme::caption("Telemetry from the camera is not MAVLink"))
+                    .on_hover_text(TELEMETRY_HELP);
+            }
+            Some((_, packets)) => {
+                ui.label(theme::caption(format!("{packets} packets")));
+            }
+            None => {}
+        }
+    });
+    ui.end_row();
+}
+
+const TELEMETRY_HELP: &str = "The camera sends MAVLink only when its /etc/wfb.yaml has router: mavfwd and serial: \
+    the UART to the flight controller (for example ttyS2). Without router, OpenIPC uses msposd, which sends MSP for \
+    the OSD. On the flight controller, set that serial port to MAVLink 2 at the baud rate of the camera (ArduPilot: \
+    SERIALn_PROTOCOL 2, SERIALn_BAUD 115).";
+
+/// The result of the last "Allow USB access": `None` while the password dialog is open.
+#[cfg(target_os = "linux")]
+static USB_RULE: std::sync::Mutex<Option<Option<Result<(), String>>>> = std::sync::Mutex::new(None);
+
+/// The built-in driver needs a udev rule once; one administrator prompt installs it.
+#[cfg(target_os = "linux")]
+fn usb_rule_row(ui: &mut egui::Ui, c: &video::Config) {
+    if !c.interface.starts_with(crate::rtl8812au::PREFIX) {
+        return;
+    }
+    let mut state = USB_RULE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let text = match &*state {
+        Some(None) => Some("Waiting for the administrator password…".to_owned()),
+        Some(Some(Err(e))) => Some(e.clone()),
+        Some(Some(Ok(()))) => Some("USB access allowed. Push Apply.".to_owned()),
+        None if crate::wfb::usb_rule_installed() => return,
+        None => None,
+    };
+    ui.label("USB access");
+    ui.vertical(|ui| {
+        if !matches!(*state, Some(None) | Some(Some(Ok(()))))
+            && ui
+                .button("Allow USB access…")
+                .on_hover_text(
+                    "The built-in driver needs a udev rule once. One administrator password prompt installs it.",
+                )
+                .clicked()
+        {
+            *state = Some(None);
+            let ctx = ui.ctx().clone();
+            std::thread::spawn(move || {
+                let result = crate::wfb::request_usb_rule();
+                *USB_RULE.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Some(result));
+                ctx.request_repaint();
+            });
+        }
+        if let Some(text) = text {
+            ui.label(theme::caption(text));
+        }
+    });
+    ui.end_row();
 }
 
 fn combo<T: Copy + PartialEq>(

@@ -51,7 +51,7 @@
 | **Connections** | USB, serial, UDP and TCP. Many vehicles. Link statistics and DroneBridge for ESP32 settings. |
 | **RTK** | NTRIP client and u-blox base station. |
 | **Tools** | MAVLink inspector, ADS-B traffic, offline maps, spoken announcements. |
-| **Settings** | Bright and dark theme, units, video source and flight defaults. |
+| **Settings** | Bright and dark theme, units, video link (RTP on UDP, OpenIPC, GStreamer) and flight defaults. |
 
 ## Screenshots
 
@@ -217,8 +217,8 @@ Get the packages from the [releases](https://github.com/Reutertu3/oxidegroundcon
 
 | Platform | Package | Video |
 | --- | --- | --- |
-| Linux (glibc 2.35 or newer) | `OxideGroundControl-<version>-x86_64.AppImage` | All GStreamer sources |
-| Windows 10 and 11 | `OxideGroundControl-<version>-x86_64-portable.exe`, one file, no installation | RTP/H.264 on UDP |
+| Linux (glibc 2.35 or newer) | `OxideGroundControl-<version>-x86_64.AppImage` | RTP/H.264 and H.265 on UDP, OpenIPC, all GStreamer sources |
+| Windows 10 and 11 | `OxideGroundControl-<version>-x86_64-portable.exe`, one file, no installation | RTP/H.264 on UDP, OpenIPC H.264 with an RTL8812AU (WinUSB) |
 
 > [!TIP]
 > On Linux, add your user to the `dialout` group (`uucp` on Arch) for USB devices.
@@ -234,7 +234,44 @@ For operation without hardware, use [OxideSim](https://github.com/Reutertu3/oxid
 vehicles (ArduCopter SITL or protocol-level vehicles) to UDP port 14550.
 
 The default build uses GStreamer for video. Install its development packages first, or build with
-`--no-default-features --features openh264` for the openh264 decoder (RTP/H.264 on UDP port 5600 only).
+`--no-default-features --features openh264` for the openh264 decoder (H.264 only, from RTP on UDP or OpenIPC).
+
+### OpenIPC video
+
+Oxide receives an OpenIPC camera with a Wi-Fi adapter in monitor mode. It does the work of `wfb_rx` (session key,
+decryption, FEC) and decodes H.264 or H.265. There are two types of adapter in the list:
+
+- **RTL8812AU on USB (built-in driver):** Oxide operates the adapter itself, on Linux and Windows. It needs no
+  administrator rights after one preparation step:
+  - Linux: select the adapter in Settings, Video, and push "Allow USB access…". After one administrator password
+    prompt, Oxide writes `/etc/udev/rules.d/70-oxide-rtl8812au.rules`. The rule gives the user of the local session
+    access to the adapter (`TAG+="uaccess"`, with systemd-logind or elogind). On a system without logind, change
+    `TAG+="uaccess"` to `MODE="0666"` in that file: then all users get access.
+    While Oxide receives, the kernel driver releases the adapter. It gets the adapter back when the video stops.
+  - Windows: install the WinUSB driver for the adapter with [Zadig](https://zadig.akeo.ie/).
+- **A network interface (Linux):** any adapter with a kernel driver that has monitor mode. Oxide asks for the
+  administrator password and starts itself as root with `pkexec` only to set the adapter to monitor mode and to read
+  its frames. NetworkManager stops to manage the adapter.
+
+1. In Settings, Video, select "OpenIPC (WFB-ng)", the adapter, the channel and the bandwidth of the camera.
+2. Keep the key field empty for the default OpenIPC key, or select the `gs.key` that pairs with the camera.
+3. Push Apply, then Play (▶) in the video panel. Play asks for the administrator password only for a network interface.
+
+Below the video, Oxide shows the codec, the picture size, the frame rate, the bit rate and, for OpenIPC, the signal
+in dBm, the loss after FEC and the fragments that FEC put back. Settings, Video, Information turns this line off.
+
+The MAVLink telemetry of the camera (WFB-ng radio port 16) goes to UDP port 14550 on this computer, where the
+"UDP port 14550" link of Connections receives it. The link is receive only: Oxide shows the vehicle, but it cannot
+send commands or read parameters through it. The camera sends MAVLink only with this setup:
+- On the camera, in `/etc/wfb.yaml`: `router: mavfwd` and `serial:` the UART to the flight controller (for example
+  `ttyS2`). Without `router`, OpenIPC uses msposd, which sends MSP for the OSD. Oxide does not forward MSP.
+- On the flight controller: that serial port in MAVLink 2 at the baud rate of the camera (ArduPilot:
+  `SERIALn_PROTOCOL` 2, `SERIALn_BAUD` 115).
+
+[OPENIPC.md](OPENIPC.md) tells how the receive path operates and lists the errors and their causes.
+
+The built-in driver is a port of the `rtw88` driver of Linux (BSD-3-Clause, [src/rtl8812au/](src/rtl8812au/)). It
+includes the `rtw8812a_fw.bin` firmware of linux-firmware ([licence](assets/LICENCE.rtlwifi_firmware.txt)).
 To make the release packages, refer to [packaging/README.md](packaging/README.md).
 
 ## Documentation
@@ -244,6 +281,7 @@ To make the release packages, refer to [packaging/README.md](packaging/README.md
 | [CHANGELOG.md](CHANGELOG.md) | The changes in each release |
 | [TODO.md](TODO.md) | Tests on real hardware and work that is not done |
 | [DESIGN.md](DESIGN.md) | Fonts, colours and spacing of the interface |
+| [OPENIPC.md](OPENIPC.md) | How Oxide receives OpenIPC: adapter paths, WFB-ng format, FEC, telemetry, diagrams |
 | [testing/README.md](testing/README.md) | Automatic checks, UI screenshots and the safety rules for real vehicles |
 | [AGENTS.md](AGENTS.md) | Rules for contributors and coding agents |
 

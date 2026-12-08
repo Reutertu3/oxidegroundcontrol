@@ -1,84 +1,582 @@
-/// RTP/H.264 on UDP 5600, what PX4 and ArduPilot companion setups stream by default.
-pub const DEFAULT_SOURCE: &str = "udpsrc port=5600 caps=application/x-rtp,media=video,clock-rate=90000,encoding-name=H264 ! rtph264depay ! decodebin";
+//! The video of the Fly view: RTP on UDP, the OpenIPC link (WFB-ng) or a GStreamer pipeline.
+
+use std::net::UdpSocket;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::{Duration, Instant};
+
+use eframe::egui;
+use serde::{Deserialize, Serialize};
+
+use crate::rtp::{Codec, Depacketizer};
+
+#[derive(Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Link {
+    /// RTP with H.264 or H.265, what PX4 and ArduPilot companion computers and wfb-ng send.
+    #[default]
+    Rtp,
+    /// A Wi-Fi adapter in monitor mode receives the camera directly.
+    OpenIpc,
+    Pipeline,
+}
 
 #[cfg(feature = "video")]
-pub const SOURCE_HELP: &str =
-    "A gst-launch description that gives raw video, for example rtspsrc location=rtsp://host/stream ! decodebin";
+pub const LINKS: &[Link] = &[Link::Rtp, Link::OpenIpc, Link::Pipeline];
 #[cfg(not(feature = "video"))]
-pub const SOURCE_HELP: &str = "This build receives RTP/H.264 on UDP only. Only port=N of the source is used.";
+pub const LINKS: &[Link] = &[Link::Rtp, Link::OpenIpc];
+
+impl Link {
+    pub fn name(self) -> &'static str {
+        match self {
+            Link::Rtp => "RTP on UDP",
+            Link::OpenIpc => "OpenIPC (WFB-ng)",
+            Link::Pipeline => "GStreamer pipeline",
+        }
+    }
+}
+
+pub const DEFAULT_PIPELINE: &str = "udpsrc port=5600 caps=application/x-rtp,media=video,clock-rate=90000,encoding-name=H264 ! rtph264depay ! decodebin";
+pub const PIPELINE_HELP: &str =
+    "A gst-launch description that gives raw video, for example rtspsrc location=rtsp://host/stream ! decodebin";
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    pub link: Link,
+    pub port: u16,
+    /// The Wi-Fi adapter of the OpenIPC link: a network interface, or `usb:` and the USB port of an RTL8812AU.
+    pub interface: String,
+    pub channel: u16,
+    /// 40 MHz, else 20 MHz.
+    pub wide: bool,
+    /// Path of the wfb-ng `gs.key`. Empty: the OpenIPC default key.
+    pub key: String,
+    /// The OpenIPC MAVLink telemetry goes to this UDP port on localhost. 0: not used.
+    pub telemetry_port: u16,
+    pub pipeline: String,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            link: Link::Rtp,
+            port: 5600,
+            interface: String::new(),
+            channel: 161,
+            wide: false,
+            key: String::new(),
+            telemetry_port: 14550,
+            pipeline: DEFAULT_PIPELINE.into(),
+        }
+    }
+}
+
+impl Config {
+    pub fn pipeline(description: String) -> Self {
+        Self {
+            link: Link::Pipeline,
+            pipeline: description,
+            ..Self::default()
+        }
+    }
+
+    /// OpenIPC through a kernel driver starts a root helper with `pkexec`.
+    fn asks_password(&self) -> bool {
+        self.link == Link::OpenIpc
+            && !self.interface.is_empty()
+            && !self.interface.starts_with(crate::rtl8812au::PREFIX)
+    }
+
+    fn waiting(&self) -> String {
+        match self.link {
+            Link::Rtp => format!("No video on UDP {}", self.port),
+            Link::OpenIpc => format!("No video from {}, channel {}", self.interface, self.channel),
+            Link::Pipeline => "No video from the pipeline".into(),
+        }
+    }
+}
+
+/// The values of the last second.
+#[derive(Default, Clone, Copy, Debug)]
+pub struct Info {
+    pub codec: Option<Codec>,
+    /// Pictures decoded per second.
+    pub fps: f32,
+    /// Video payload in Mbit/s, without the RTP and WFB-ng headers. 0 for a pipeline.
+    pub mbps: f32,
+    /// OpenIPC: the mean signal in dBm, when the adapter gives it.
+    pub signal: Option<i8>,
+    /// OpenIPC: data fragments that FEC put back.
+    pub recovered: u64,
+    /// OpenIPC: the part of the data fragments that FEC could not put back, in percent.
+    pub loss: Option<f32>,
+}
+
+#[derive(Default)]
+struct Counts {
+    pictures: u64,
+    bytes: u64,
+    packets: u64,
+    recovered: u64,
+    lost: u64,
+}
+
+impl Counts {
+    fn of(o: &Out) -> Self {
+        let wfb = o.wfb.unwrap_or_default();
+        Self {
+            pictures: o.pictures,
+            bytes: o.rtp_bytes,
+            packets: o.rtp_packets,
+            recovered: wfb.recovered,
+            lost: wfb.lost,
+        }
+    }
+}
+
+impl Info {
+    fn new(before: &Counts, now: &Counts, seconds: f32, o: &Out) -> Self {
+        let lost = now.lost.saturating_sub(before.lost);
+        let fragments = lost + now.packets.saturating_sub(before.packets);
+        Self {
+            codec: o.codec,
+            fps: now.pictures.saturating_sub(before.pictures) as f32 / seconds,
+            mbps: now.bytes.saturating_sub(before.bytes) as f32 * 8.0 / 1e6 / seconds,
+            signal: o.wfb.and_then(|w| w.signal),
+            recovered: now.recovered.saturating_sub(before.recovered),
+            loss: (o.wfb.is_some() && fragments > 0).then(|| lost as f32 * 100.0 / fragments as f32),
+        }
+    }
+}
+
+#[derive(Default)]
+struct Out {
+    frame: Option<egui::ColorImage>,
+    error: Option<String>,
+    status: Option<String>,
+    rtp_packets: u64,
+    rtp_bytes: u64,
+    access_units: u64,
+    pictures: u64,
+    codec: Option<Codec>,
+    wfb: Option<crate::wfb::Stats>,
+}
+
+type Shared = Arc<Mutex<Out>>;
+
+fn lock(out: &Shared) -> std::sync::MutexGuard<'_, Out> {
+    out.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// How often a receiver looks for a stop request.
+const POLL: Duration = Duration::from_millis(200);
+
+pub struct Video {
+    out: Shared,
+    stop: Arc<AtomicBool>,
+    texture: Option<egui::TextureHandle>,
+    pub error: Option<String>,
+    /// What the video waits for, while there is no picture.
+    pub status: String,
+    waiting: String,
+    config: Config,
+    /// Nothing receives: Start begins the link of `config`.
+    pub stopped: bool,
+    /// The values of the last second, for the line below the picture.
+    pub info: Info,
+    counted: (Instant, Counts),
+    #[cfg(feature = "video")]
+    pipeline: Option<gst_decode::gst::Pipeline>,
+}
+
+impl Drop for Video {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        #[cfg(feature = "video")]
+        if let Some(p) = &self.pipeline {
+            gst_decode::stop(p);
+        }
+    }
+}
+
+impl Video {
+    /// Like [`Video::start`], but a link that asks for the administrator password waits for a click on Play.
+    pub fn start_quietly(config: &Config, ctx: egui::Context) -> Self {
+        if !config.asks_password() {
+            return Self::start(config, ctx);
+        }
+        Self::stopped(config, "Stopped. Play asks for the administrator password.".into())
+    }
+
+    fn stopped(config: &Config, text: String) -> Self {
+        let mut video = Self::new(config, text);
+        video.stopped = true;
+        video
+    }
+
+    /// Starts a stopped video, or stops a running one.
+    pub fn start_stop(&mut self, ctx: &egui::Context) {
+        *self = if self.stopped {
+            Self::start(&self.config, ctx.clone())
+        } else {
+            Self::stopped(&self.config, "Stopped".into())
+        };
+    }
+
+    /// The link asks for the administrator password when it starts.
+    pub fn asks_password(&self) -> bool {
+        self.config.asks_password()
+    }
+
+    fn new(config: &Config, waiting: String) -> Self {
+        Self {
+            out: Shared::default(),
+            stop: Arc::new(AtomicBool::new(false)),
+            texture: None,
+            error: None,
+            status: waiting.clone(),
+            waiting,
+            config: config.clone(),
+            stopped: false,
+            info: Info::default(),
+            counted: (Instant::now(), Counts::default()),
+            #[cfg(feature = "video")]
+            pipeline: None,
+        }
+    }
+
+    pub fn start(config: &Config, ctx: egui::Context) -> Self {
+        let mut video = Self::new(config, config.waiting());
+        if config.link == Link::Pipeline {
+            #[cfg(feature = "video")]
+            match gst_decode::build(&config.pipeline, gst_decode::CONVERT, video.out.clone(), ctx) {
+                Ok(p) => video.pipeline = Some(p),
+                Err(e) => video.fail(e),
+            }
+            #[cfg(not(feature = "video"))]
+            video.fail("This build has no GStreamer. Select RTP on UDP or OpenIPC.".into());
+            return video;
+        }
+
+        let (tx, rx) = mpsc::channel();
+        let (out, stop, config, c) = (video.out.clone(), video.stop.clone(), config.clone(), ctx.clone());
+        let named = |name: &str| std::thread::Builder::new().name(name.into());
+        let receive = named("video-receive").spawn(move || {
+            let mut depacketizer = Depacketizer::default();
+            let mut rtp = |packet: &[u8]| {
+                let unit = depacketizer.push(packet);
+                let mut o = lock(&out);
+                o.rtp_packets += 1;
+                o.rtp_bytes += packet.len() as u64;
+                if let Some(unit) = unit {
+                    o.access_units += 1;
+                    o.codec = Some(unit.0);
+                    let _ = tx.send(unit);
+                }
+            };
+            let result = match config.link {
+                Link::OpenIpc => receive_openipc(&config, &stop, &out, &c, &mut rtp),
+                _ => receive_udp(config.port, &stop, &mut rtp),
+            };
+            if let Err(e) = result {
+                lock(&out).error = Some(e);
+                c.request_repaint();
+            }
+        });
+        let out = video.out.clone();
+        let decode = named("video-decode").spawn(move || decode(rx, out, ctx));
+        if let Err(e) = receive.and(decode) {
+            video.fail(e.to_string());
+        }
+        video
+    }
+
+    /// An error ends the link, so Play starts it again.
+    fn fail(&mut self, error: String) {
+        self.error = Some(error);
+        self.stopped = true;
+    }
+
+    /// Takes the error and the status from the receive threads.
+    pub fn poll(&mut self) {
+        #[cfg(feature = "video")]
+        if let Some(p) = &self.pipeline
+            && let Some(e) = gst_decode::bus_error(p)
+        {
+            gst_decode::stop(p);
+            self.pipeline = None;
+            self.fail(e);
+        }
+        let mut out = lock(&self.out);
+        let error = out.error.take();
+        if let Some(s) = out.status.take() {
+            self.status = s;
+        }
+        let seconds = self.counted.0.elapsed().as_secs_f32();
+        if seconds >= 1.0 {
+            let now = Counts::of(&out);
+            self.info = Info::new(&self.counted.1, &now, seconds, &out);
+            self.counted = (Instant::now(), now);
+        }
+        drop(out);
+        if let Some(e) = error {
+            self.fail(e);
+        }
+    }
+
+    pub fn texture(&mut self, ctx: &egui::Context) -> Option<&egui::TextureHandle> {
+        self.poll();
+        let image = lock(&self.out).frame.take();
+        if let Some(image) = image {
+            match &mut self.texture {
+                Some(t) => t.set(image, egui::TextureOptions::LINEAR),
+                None => self.texture = Some(ctx.load_texture("video", image, egui::TextureOptions::LINEAR)),
+            }
+        }
+        if self.status.is_empty() {
+            self.status = self.waiting.clone();
+        }
+        self.texture.as_ref()
+    }
+}
+
+impl Video {
+    /// The state of the video for the debug socket.
+    /// The settings of this video.
+    pub fn config(&self) -> &Config {
+        &self.config
+    }
+
+    /// The picture size in pixels, after the first picture.
+    pub fn size(&self) -> Option<[usize; 2]> {
+        self.texture.as_ref().map(|t| t.size())
+    }
+
+    /// The frames of the OpenIPC telemetry channel, and the packets of them that went to the telemetry port.
+    pub fn telemetry(&self) -> Option<(u64, u64)> {
+        let wfb = lock(&self.out).wfb?;
+        Some((wfb.telemetry_frames, wfb.telemetry))
+    }
+
+    pub fn debug(&self) -> String {
+        let o = lock(&self.out);
+        let size = self.texture.as_ref().map(|t| t.size());
+        format!(
+            "status: {}\nerror: {:?}\nrtp packets: {}\naccess units: {}\ncodec: {:?}\npictures decoded: {}\n\
+             texture: {size:?}\nwfb: {:?}\ninfo: {:?}",
+            self.status, self.error, o.rtp_packets, o.access_units, o.codec, o.pictures, o.wfb, self.info
+        )
+    }
+}
+
+fn receive_openipc(
+    config: &Config,
+    stop: &AtomicBool,
+    out: &Shared,
+    ctx: &egui::Context,
+    rtp: &mut dyn FnMut(&[u8]),
+) -> Result<(), String> {
+    let status = |s: Option<String>, stats: crate::wfb::Stats| {
+        let mut o = lock(out);
+        o.status = Some(s.unwrap_or_default());
+        o.wfb = Some(stats);
+        ctx.request_repaint();
+    };
+    crate::wfb::receive(config, stop, &status, rtp)
+}
+
+/// A receiver of the previous video can hold the port for one more poll.
+fn bind(port: u16) -> std::io::Result<UdpSocket> {
+    let mut tries = 0;
+    loop {
+        match UdpSocket::bind(("0.0.0.0", port)) {
+            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse && tries < 5 => {
+                tries += 1;
+                std::thread::sleep(POLL);
+            }
+            result => return result,
+        }
+    }
+}
+
+/// A separate receiver keeps the socket drained while a picture decodes.
+fn receive_udp(port: u16, stop: &AtomicBool, rtp: &mut dyn FnMut(&[u8])) -> Result<(), String> {
+    let result = bind(port).and_then(|socket| {
+        socket.set_read_timeout(Some(POLL))?;
+        let mut buf = vec![0; 65536];
+        while !stop.load(Ordering::Relaxed) {
+            match socket.recv(&mut buf) {
+                Ok(n) => rtp(&buf[..n]),
+                Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    });
+    result.map_err(|e| format!("UDP port {port}: {e}"))
+}
+
+fn set_error(out: &Shared, ctx: &egui::Context, error: String) {
+    lock(out).error = Some(error);
+    ctx.request_repaint();
+}
 
 #[cfg(feature = "video")]
-mod imp {
-    use std::sync::{Arc, Mutex};
+fn decode(rx: mpsc::Receiver<(Codec, Vec<u8>)>, out: Shared, ctx: egui::Context) {
+    use gst_decode::gst;
+    let mut current: Option<(Codec, gst::Pipeline, gstreamer_app::AppSrc)> = None;
+    for (codec, unit) in rx {
+        if current.as_ref().is_none_or(|c| c.0 != codec) {
+            if let Some((_, p, _)) = current.take() {
+                gst_decode::stop(&p);
+            }
+            match gst_decode::appsrc(codec, out.clone(), ctx.clone()) {
+                Ok((p, src)) => current = Some((codec, p, src)),
+                Err(e) => return set_error(&out, &ctx, e),
+            }
+        }
+        let Some((_, pipeline, src)) = &current else { return };
+        let _ = src.push_buffer(gst::Buffer::from_mut_slice(unit));
+        if let Some(mut e) = gst_decode::bus_error(pipeline) {
+            if codec == Codec::H265 {
+                e.push_str(" H.265 needs the libav plugin of GStreamer (gst-libav).");
+            }
+            gst_decode::stop(pipeline);
+            return set_error(&out, &ctx, e);
+        }
+    }
+    if let Some((_, p, _)) = current {
+        gst_decode::stop(&p);
+    }
+}
 
-    use eframe::egui;
-    use gstreamer as gst;
+#[cfg(all(feature = "openh264", not(feature = "video")))]
+fn decode(rx: mpsc::Receiver<(Codec, Vec<u8>)>, out: Shared, ctx: egui::Context) {
+    use openh264::decoder::Decoder;
+    use openh264::formats::YUVSource;
+
+    let mut decoder = match Decoder::new() {
+        Ok(d) => d,
+        Err(e) => return set_error(&out, &ctx, e.to_string()),
+    };
+    for (codec, unit) in rx {
+        if codec == Codec::H265 {
+            return set_error(
+                &out,
+                &ctx,
+                "The camera sends H.265. This build decodes H.264 only: set the camera codec to H.264.".into(),
+            );
+        }
+        let Ok(Some(yuv)) = decoder.decode(&unit) else { continue };
+        let (w, h) = yuv.dimensions();
+        let mut rgba = vec![0; w * h * 4];
+        yuv.write_rgba8(&mut rgba);
+        // Outside the lock: the receiver takes it for each packet. The video is opaque.
+        let image = egui::ColorImage::from_rgba_premultiplied([w, h], &rgba);
+        {
+            let mut o = lock(&out);
+            o.frame = Some(image);
+            o.pictures += 1;
+        }
+        ctx.request_repaint_after(crate::FRAME);
+    }
+}
+
+#[cfg(not(any(feature = "video", feature = "openh264")))]
+fn decode(_rx: mpsc::Receiver<(Codec, Vec<u8>)>, out: Shared, ctx: egui::Context) {
+    set_error(&out, &ctx, "built without video".into());
+}
+
+#[cfg(feature = "video")]
+mod gst_decode {
+    pub use gstreamer as gst;
     use gstreamer::prelude::*;
     use gstreamer_app as gst_app;
     use gstreamer_video as gst_video;
 
-    pub struct Video {
-        pipeline: Option<gst::Pipeline>,
-        frame: Arc<Mutex<Option<egui::ColorImage>>>,
-        texture: Option<egui::TextureHandle>,
-        pub error: Option<String>,
-    }
+    use super::{Codec, Shared, lock};
+    use eframe::egui;
 
-    impl Video {
-        /// `source` is a gst-launch description ending in raw video; conversion and the sink are appended.
-        pub fn start(source: &str, ctx: egui::Context) -> Self {
-            let frame = Arc::new(Mutex::new(None));
-            let mut video = Self {
-                pipeline: None,
-                frame: frame.clone(),
-                texture: None,
-                error: None,
-            };
-            match build(source, frame, ctx) {
-                Ok(p) => video.pipeline = Some(p),
-                Err(e) => video.error = Some(e.to_string()),
-            }
-            video
-        }
+    /// Hardware decoders of VA-API (Linux), NVIDIA, Direct3D and VideoToolbox. Each gets a rank above the libav
+    /// software decoders, so decodebin selects it when its plugin is installed and the GPU has the codec.
+    const HARDWARE_DECODERS: &[&str] = &[
+        "vah264dec",
+        "vah265dec",
+        "nvh264dec",
+        "nvh265dec",
+        "d3d12h264dec",
+        "d3d12h265dec",
+        "d3d11h264dec",
+        "d3d11h265dec",
+        "vtdec_hw",
+    ];
 
-        pub fn texture(&mut self, ctx: &egui::Context) -> Option<&egui::TextureHandle> {
-            if let Some(p) = &self.pipeline
-                && let Some(bus) = p.bus()
-                && let Some(msg) = bus.pop_filtered(&[gst::MessageType::Error])
-                && let gst::MessageView::Error(e) = msg.view()
-            {
-                self.error = Some(e.error().to_string());
-                let _ = p.set_state(gst::State::Null);
-                self.pipeline = None;
-            }
-            if let Some(image) = self.frame.lock().unwrap().take() {
-                match &mut self.texture {
-                    Some(t) => t.set(image, egui::TextureOptions::LINEAR),
-                    None => self.texture = Some(ctx.load_texture("video", image, egui::TextureOptions::LINEAR)),
-                }
-            }
-            self.texture.as_ref()
-        }
-    }
-
-    impl Drop for Video {
-        fn drop(&mut self) {
-            if let Some(p) = &self.pipeline {
-                let _ = p.set_state(gst::State::Null);
+    fn prefer_hardware() {
+        let registry = gst::Registry::get();
+        for name in HARDWARE_DECODERS {
+            if let Some(feature) = registry.lookup_feature(name) {
+                feature.set_rank(gst::Rank::PRIMARY + 10);
             }
         }
     }
 
-    fn build(
-        source: &str,
-        frame: Arc<Mutex<Option<egui::ColorImage>>>,
-        ctx: egui::Context,
-    ) -> Result<gst::Pipeline, Box<dyn std::error::Error>> {
-        gst::init()?;
-        let desc = format!(
-            "{source} ! videoconvert ! video/x-raw,format=RGBA ! appsink name=sink sync=false max-buffers=1 drop=true"
+    pub fn stop(p: &gst::Pipeline) {
+        let _ = p.set_state(gst::State::Null);
+    }
+
+    pub fn bus_error(p: &gst::Pipeline) -> Option<String> {
+        let msg = p.bus()?.pop_filtered(&[gst::MessageType::Error])?;
+        match msg.view() {
+            gst::MessageView::Error(e) => Some(e.error().to_string()),
+            _ => None,
+        }
+    }
+
+    /// Conversion to RGBA on the CPU, after any decoder.
+    pub const CONVERT: &str = "videoconvert n-threads=0";
+
+    /// A pipeline that decodes the Annex B access units of the depacketizer. With VA-API, the GPU also converts the
+    /// picture to RGBA (`vapostproc`): a CPU conversion must read each picture back from video memory, which took
+    /// 1.8 cores for 1080p60 H.265 against 0.05 cores. `vapostproc` does not accept the output of the software
+    /// decoders, so decodebin, which can select one, keeps `videoconvert`.
+    pub fn appsrc(codec: Codec, out: Shared, ctx: egui::Context) -> Result<(gst::Pipeline, gst_app::AppSrc), String> {
+        let (media, parse, va) = match codec {
+            Codec::H264 => ("video/x-h264", "h264parse", "vah264dec"),
+            Codec::H265 => ("video/x-h265", "h265parse", "vah265dec"),
+        };
+        gst::init().map_err(|e| e.to_string())?;
+        let registry = gst::Registry::get();
+        let gpu = [parse, va, "vapostproc"]
+            .iter()
+            .all(|e| registry.lookup_feature(e).is_some());
+        let (decode, convert) = if gpu {
+            (format!("{parse} ! {va}"), "vapostproc")
+        } else {
+            ("decodebin".to_owned(), CONVERT)
+        };
+        let source = format!(
+            "appsrc name=src is-live=true do-timestamp=true format=time \
+             caps={media},stream-format=byte-stream,alignment=au ! {decode}"
         );
-        let pipeline = gst::parse::launch(&desc)?
+        let pipeline = build(&source, convert, out, ctx)?;
+        let src = pipeline
+            .by_name("src")
+            .and_then(|s| s.downcast::<gst_app::AppSrc>().ok())
+            .ok_or("appsrc missing")?;
+        Ok((pipeline, src))
+    }
+
+    /// `source` is a gst-launch description ending in raw video; `convert` (to RGBA) and the sink are appended.
+    pub fn build(source: &str, convert: &str, out: Shared, ctx: egui::Context) -> Result<gst::Pipeline, String> {
+        gst::init().map_err(|e| e.to_string())?;
+        static HARDWARE: std::sync::Once = std::sync::Once::new();
+        HARDWARE.call_once(prefer_hardware);
+        let desc = format!(
+            "{source} ! queue max-size-buffers=2 max-size-bytes=0 max-size-time=0 leaky=downstream ! \
+             {convert} ! video/x-raw,format=RGBA ! appsink name=sink sync=false max-buffers=1 drop=true"
+        );
+        let pipeline = gst::parse::launch(&desc)
+            .map_err(|e| e.to_string())?
             .downcast::<gst::Pipeline>()
             .map_err(|_| "video description is not a pipeline")?;
         let sink = pipeline
@@ -97,180 +595,28 @@ mod imp {
 
                     let (w, h) = (info.width() as usize, info.height() as usize);
                     let stride = info.stride()[0] as usize;
-                    let mut rgba = Vec::with_capacity(w * h * 4);
+                    // One copy of each row, outside the lock: the receiver takes it for each packet. A loop over each
+                    // pixel took 50 ms for 1080p in a debug build (20 fps). The video is opaque.
+                    let mut pixels: Vec<egui::Color32> = Vec::with_capacity(w * h);
                     for row in map.chunks(stride).take(h) {
-                        rgba.extend_from_slice(&row[..w * 4]);
+                        let row = row.get(..w * 4).ok_or(gst::FlowError::Error)?;
+                        pixels.extend_from_slice(bytemuck::cast_slice(row));
                     }
-                    *frame.lock().unwrap() = Some(egui::ColorImage::from_rgba_unmultiplied([w, h], &rgba));
+                    if pixels.len() != w * h {
+                        return Err(gst::FlowError::Error);
+                    }
+                    let image = egui::ColorImage::new([w, h], pixels);
+                    {
+                        let mut o = lock(&out);
+                        o.frame = Some(image);
+                        o.pictures += 1;
+                    }
                     ctx.request_repaint_after(crate::FRAME);
                     Ok(gst::FlowSuccess::Ok)
                 })
                 .build(),
         );
-        pipeline.set_state(gst::State::Playing)?;
+        pipeline.set_state(gst::State::Playing).map_err(|e| e.to_string())?;
         Ok(pipeline)
     }
 }
-
-/// Without GStreamer: RTP/H.264 on the UDP port of the source, decoded by openh264.
-#[cfg(all(feature = "openh264", not(feature = "video")))]
-mod imp {
-    use std::net::UdpSocket;
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::{Arc, Mutex, mpsc};
-    use std::time::Duration;
-
-    use eframe::egui;
-    use openh264::decoder::Decoder;
-    use openh264::formats::YUVSource;
-
-    use crate::rtp::H264Depacketizer;
-
-    type Shared = Arc<Mutex<(Option<egui::ColorImage>, Option<String>)>>;
-
-    /// How often the receiver looks for a stop request.
-    const POLL: Duration = Duration::from_millis(200);
-
-    /// A receiver of the previous source can hold the port for one more poll.
-    fn bind(port: u16) -> std::io::Result<UdpSocket> {
-        let mut tries = 0;
-        loop {
-            match UdpSocket::bind(("0.0.0.0", port)) {
-                Err(e) if e.kind() == std::io::ErrorKind::AddrInUse && tries < 5 => {
-                    tries += 1;
-                    std::thread::sleep(POLL);
-                }
-                result => return result,
-            }
-        }
-    }
-
-    pub struct Video {
-        shared: Shared,
-        stop: Arc<AtomicBool>,
-        texture: Option<egui::TextureHandle>,
-        pub error: Option<String>,
-    }
-
-    impl Drop for Video {
-        fn drop(&mut self) {
-            self.stop.store(true, Ordering::Relaxed);
-        }
-    }
-
-    impl Video {
-        /// Only `port=N` of `source` is used; the default is 5600.
-        pub fn start(source: &str, ctx: egui::Context) -> Self {
-            let port = source
-                .split_whitespace()
-                .find_map(|w| w.strip_prefix("port=")?.parse().ok())
-                .unwrap_or(5600);
-            let shared = Shared::default();
-            let (tx, rx) = mpsc::channel();
-
-            let stop = Arc::new(AtomicBool::new(false));
-
-            let s = shared.clone();
-            let c = ctx.clone();
-            let halt = stop.clone();
-            std::thread::spawn(move || {
-                // A separate receiver keeps the socket drained while a picture decodes.
-                let result = bind(port).and_then(|socket| {
-                    socket.set_read_timeout(Some(POLL))?;
-                    let mut rtp = H264Depacketizer::default();
-                    let mut buf = vec![0; 65536];
-                    while !halt.load(Ordering::Relaxed) {
-                        let n = match socket.recv(&mut buf) {
-                            Ok(n) => n,
-                            Err(e)
-                                if matches!(
-                                    e.kind(),
-                                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-                                ) =>
-                            {
-                                continue;
-                            }
-                            Err(e) => return Err(e),
-                        };
-                        if let Some(unit) = rtp.push(&buf[..n])
-                            && tx.send(unit).is_err()
-                        {
-                            return Ok(());
-                        }
-                    }
-                    Ok(())
-                });
-                if let Err(e) = result {
-                    s.lock().unwrap().1 = Some(format!("UDP port {port}: {e}"));
-                    c.request_repaint_after(crate::FRAME);
-                }
-            });
-
-            let s = shared.clone();
-            std::thread::spawn(move || {
-                let mut decoder = match Decoder::new() {
-                    Ok(d) => d,
-                    Err(e) => {
-                        s.lock().unwrap().1 = Some(e.to_string());
-                        return;
-                    }
-                };
-                for unit in rx {
-                    let Ok(Some(yuv)) = decoder.decode(&unit) else { continue };
-                    let (w, h) = yuv.dimensions();
-                    let mut rgba = vec![0; w * h * 4];
-                    yuv.write_rgba8(&mut rgba);
-                    s.lock().unwrap().0 = Some(egui::ColorImage::from_rgba_unmultiplied([w, h], &rgba));
-                    ctx.request_repaint_after(crate::FRAME);
-                }
-            });
-
-            Self {
-                shared,
-                stop,
-                texture: None,
-                error: None,
-            }
-        }
-
-        pub fn texture(&mut self, ctx: &egui::Context) -> Option<&egui::TextureHandle> {
-            let (image, error) = {
-                let mut shared = self.shared.lock().unwrap();
-                (shared.0.take(), shared.1.take())
-            };
-            if error.is_some() {
-                self.error = error;
-            }
-            if let Some(image) = image {
-                match &mut self.texture {
-                    Some(t) => t.set(image, egui::TextureOptions::LINEAR),
-                    None => self.texture = Some(ctx.load_texture("video", image, egui::TextureOptions::LINEAR)),
-                }
-            }
-            self.texture.as_ref()
-        }
-    }
-}
-
-#[cfg(not(any(feature = "video", feature = "openh264")))]
-mod imp {
-    use eframe::egui;
-
-    pub struct Video {
-        pub error: Option<String>,
-    }
-
-    impl Video {
-        pub fn start(_source: &str, _ctx: egui::Context) -> Self {
-            Self {
-                error: Some("built without video".into()),
-            }
-        }
-
-        pub fn texture(&mut self, _ctx: &egui::Context) -> Option<&egui::TextureHandle> {
-            None
-        }
-    }
-}
-
-pub use imp::Video;

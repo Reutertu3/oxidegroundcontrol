@@ -1,0 +1,111 @@
+//! The commands of the debug socket (`crate::debug`), done on the UI thread.
+
+use std::path::PathBuf;
+use std::sync::mpsc;
+
+use eframe::egui;
+
+use super::App;
+use crate::video::{Link, Video};
+
+const HELP: &str = "commands: video, apply, start, stop, maximize, restore, detach, attach, screenshot [PATH], help";
+
+/// The state of the debug socket in the app.
+pub struct Debug {
+    requests: mpsc::Receiver<crate::debug::Request>,
+}
+
+impl Debug {
+    pub fn start(ctx: &egui::Context) -> Option<Self> {
+        Some(Self {
+            requests: crate::debug::start(ctx.clone())?,
+        })
+    }
+}
+
+impl App {
+    pub(super) fn debug_requests(&mut self, ctx: &egui::Context) {
+        let Some(debug) = self.debug.take() else { return };
+        while let Ok((command, reply)) = debug.requests.try_recv() {
+            let mut words = command.split_whitespace();
+            let answer = match words.next().unwrap_or("help") {
+                "video" => self.debug_video(),
+                "apply" => {
+                    self.video = Video::start_quietly(&self.video_config, ctx.clone());
+                    "video started again with the saved settings (a link that asks for a password waits for Play)"
+                        .into()
+                }
+                "start" | "stop" if (command.trim() == "start") != self.video.stopped => {
+                    format!(
+                        "the video is already {}",
+                        if self.video.stopped { "stopped" } else { "running" }
+                    )
+                }
+                "start" | "stop" => {
+                    self.video.start_stop(ctx);
+                    format!("video {}", if self.video.stopped { "stopped" } else { "started" })
+                }
+                "maximize" => {
+                    self.video_maximized = true;
+                    "video maximized".into()
+                }
+                "restore" => {
+                    self.video_maximized = false;
+                    "video restored".into()
+                }
+                "detach" | "attach" => {
+                    self.video_detached = command.trim() == "detach";
+                    format!("video {}ed", command.trim())
+                }
+                "screenshot" => {
+                    let path = words.next().map_or_else(
+                        || crate::debug::path().with_file_name("oxide-gcs-screenshot.png"),
+                        PathBuf::from,
+                    );
+                    ctx.request_screenshot(move |image| {
+                        let [w, h] = image.size;
+                        let bytes: Vec<u8> = image.pixels.iter().flat_map(|c| c.to_array()).collect();
+                        let result = image::save_buffer(&path, &bytes, w as u32, h as u32, image::ColorType::Rgba8);
+                        let _ = reply.send(match result {
+                            Ok(()) => format!("saved {}", path.display()),
+                            Err(e) => format!("{}: {e}", path.display()),
+                        });
+                    });
+                    ctx.request_repaint();
+                    continue;
+                }
+                _ => HELP.into(),
+            };
+            let _ = reply.send(answer);
+        }
+        self.debug = Some(debug);
+    }
+
+    fn debug_video(&self) -> String {
+        let c = &self.video_config;
+        let mut text = format!(
+            "link: {}\nmaximized: {}\ndetached: {}\n",
+            c.link.name(),
+            self.video_maximized,
+            self.video_detached
+        );
+        match c.link {
+            Link::Rtp => text += &format!("port: {}\n", c.port),
+            Link::OpenIpc => {
+                text += &format!(
+                    "adapter: {}\nchannel: {}\nwide: {}\nkey: {:?}\n",
+                    c.interface, c.channel, c.wide, c.key
+                );
+                let sys = PathBuf::from("/sys/class/net").join(&c.interface);
+                let read = |p: &str| std::fs::read_to_string(sys.join(p)).map(|s| s.trim().to_owned()).ok();
+                text += &format!(
+                    "adapter state: {:?}\nadapter rx packets: {:?}\n",
+                    read("operstate"),
+                    read("statistics/rx_packets")
+                );
+            }
+            Link::Pipeline => text += &format!("pipeline: {}\n", c.pipeline),
+        }
+        text + &self.video.debug()
+    }
+}

@@ -229,9 +229,22 @@ Still to do:
 
 ### 1.7 Video and maps
 
-1. Send H.264 RTP video to UDP port 5600. Make sure that the video shows in the AppImage. The plugins in the
+1. OpenIPC: on 2026-12-08 an RTL8812AU (`rtw88_8812au`, behind a USB hub) went to monitor mode through `pkexec` and
+   received the test drone on channel 161 (20 MHz) with the default key: 1244 H.265 access units in 21 s
+   (`wfb::tests::receive_on_hardware`). In one of three runs, the adapter disconnected from USB 1 s after the
+   start of the camera frames; Oxide then shows the error and stops the video. Still to do:
+   - Make sure that the video shows in the app (H.265, then H.264). The decode was not examined: the GStreamer of the
+     test computer had no H.265 decoder (gst-libav).
+   - If the adapter disconnects again: connect it without the hub, and start the receiver again when the adapter
+     comes back.
+   - Use a camera with its own key. Make sure that the error tells to select the `gs.key`.
+   - Restart the camera: a new session key must start the video again without Apply.
+   - Do the steps with the `rtl88xxau` driver of wfb-ng and in the AppImage (`pkexec` starts the AppImage).
+2. Send H.264 RTP video to UDP port 5600. Make sure that the video shows in the AppImage. The plugins in the
    AppImage decoded a test stream, but the video in the application window was not examined.
-2. Download the offline tiles for a large area. Disconnect the network. Make sure that the map shows the tiles.
+3. Send H.265 RTP video to UDP port 5600. Make sure that the codec is found and the video shows.
+4. Push Maximize in the video panel. Make sure that the video fills the window and that Restore and Esc go back.
+5. Download the offline tiles for a large area. Disconnect the network. Make sure that the map shows the tiles.
 
 ### 1.8 Windows
 
@@ -302,6 +315,17 @@ against a simulated u-blox receiver on a pseudo-terminal only.
   At this time, Setup, Outputs sets the function and the limits of each output.
 - RTK base station: other receivers than u-blox (Septentrio, Trimble, Quectel).
 - RTSP and H.265 video in the Windows package. At this time, it receives only RTP/H.264 on UDP.
+- OpenIPC:
+  - The built-in RTL8812AU driver: the IQ calibration of rtw88. The dynamic gain (DIG) is ported with the limits
+    of rtw88 in monitor mode (IGI 0x1C to 0x2A). Examine the range against the kernel driver. Other chips of OpenIPC ground stations (RTL8812EU, RTL8731BU) need the kernel
+    path. macOS is not examined.
+  - The MAVLink uplink (WFB-ng radio port 144). It needs the transmit path: frame injection for a kernel driver,
+    the TX side of the built-in driver. At this time, Oxide receives the video (radio port 0) and the telemetry
+    (radio port 16) of the default link ID 7669206.
+  - Examine the telemetry with a camera that sends MAVLink (`router: mavfwd` in `/etc/wfb.yaml`). On 2026-12-08 the
+    test camera sent no frames on radio port 16. The frames of the other channel were the tunnel (radio port 0x20).
+  - Examine the signal in dBm against the kernel driver (radiotap) and against wfb-ng. The SNR is not shown.
+  - A channel scan to find the camera.
 - Formation synchronisation without the ground station. At this time, the ground station corrects the speed of
   the followers. If the link is lost, the vehicles fly their missions without corrections. Possible methods:
   - An ArduPilot Lua script on each vehicle that flies a timetable against GNSS time. Upload the script and the

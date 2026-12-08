@@ -5,7 +5,7 @@ This folder makes the release packages. The text follows ASD-STE100 (Simplified 
 | Package | File | Video | Runs on |
 | --- | --- | --- | --- |
 | AppImage | `OxideGroundControl-<version>-x86_64.AppImage` | Yes. GStreamer and the H.264 decoder are in the file. | x86-64 Linux with glibc 2.35 or newer: Ubuntu 22.04, Debian 12, Fedora 36, Linux Mint 21, Arch and newer |
-| Portable Windows program | `OxideGroundControl-<version>-x86_64-portable.exe` | RTP/H.264 on UDP only. The openh264 decoder is in the file. | Windows 10 and 11, x86-64 |
+| Portable Windows program | `OxideGroundControl-<version>-x86_64-portable.exe` | RTP/H.264 on UDP and OpenIPC H.264 (RTL8812AU with WinUSB). The openh264 decoder and the adapter firmware are in the file. | Windows 10 and 11, x86-64 |
 
 ## Make the packages
 
@@ -51,5 +51,6 @@ For USB flight controllers, the user must be in the `dialout` group (`uucp` on A
 - The C runtime is linked statically (`+crt-static`). The file needs only the DLLs that are part of Windows.
   You can copy it to a USB stick and start it from there.
 - The portable program does not use GStreamer, because GStreamer is a set of DLLs and plugins that one file
-  cannot carry. It receives RTP/H.264 on UDP and decodes it with openh264 (refer to the main README).
+  cannot carry. It receives RTP/H.264 on UDP and OpenIPC H.264 and decodes them with openh264 (refer to the main
+  README).
 - Settings go to `%APPDATA%\oxide-gcs\data`. Map tiles go to `%LOCALAPPDATA%\oxide-gcs`.

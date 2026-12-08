@@ -131,6 +131,8 @@ pub const TYPE_CAPTION: f32 = 12.0;
 pub const CONTROL_HEIGHT: f32 = 28.0;
 pub const COMMAND_HEIGHT: f32 = 32.0;
 pub const CHIP_HEIGHT: f32 = 22.0;
+/// A square button with a drawn symbol (window and media controls).
+pub const ICON_BUTTON: f32 = 24.0;
 /// Side of the motor order diagram in Setup, Motors.
 pub const MOTOR_DIAGRAM: f32 = 240.0;
 /// Width of a motor slider. The sliders and the diagram fit in the Setup content column.
@@ -362,6 +364,101 @@ pub fn big(text: impl Into<String>) -> RichText {
 
 pub fn primary(text: &str) -> egui::Button<'_> {
     egui::Button::new(RichText::new(text).color(on_command())).fill(command_fill())
+}
+
+/// The symbols of [`icon_button`], drawn as lines in a 12 × 12 area.
+#[derive(Clone, Copy)]
+pub enum Icon {
+    Play,
+    Stop,
+    /// A line at the bottom.
+    Minimize,
+    /// A square.
+    Maximize,
+    /// Two squares, one behind the other.
+    Restore,
+    /// Corners that point out.
+    Expand,
+    /// Corners that point in.
+    Shrink,
+    /// A square and an arrow out of it.
+    Detach,
+    /// A square and an arrow into it.
+    Attach,
+}
+
+/// A square button with a symbol. `name` is the tooltip and the accessible name.
+pub fn icon_button(ui: &mut egui::Ui, icon: Icon, name: &str) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(ICON_BUTTON), egui::Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), name));
+    let v = ui.style().interact(&response);
+    let painter = ui.painter();
+    painter.rect(
+        rect,
+        RADIUS_CONTROL,
+        v.weak_bg_fill,
+        v.bg_stroke,
+        egui::StrokeKind::Inside,
+    );
+    let color = v.fg_stroke.color;
+    let line = Stroke::new(1.5, color);
+    let a = egui::Rect::from_center_size(rect.center(), Vec2::splat(12.0));
+    let p = |x: f32, y: f32| a.min + Vec2::new(x, y);
+    // An L at corner (x, y) with arms of 4 that point in the direction (dx, dy). Also an arrow head.
+    let corner = |x: f32, y: f32, dx: f32, dy: f32| {
+        painter.line(vec![p(x + 4.0 * dx, y), p(x, y), p(x, y + 4.0 * dy)], line);
+    };
+    match icon {
+        Icon::Play => {
+            let shape = egui::Shape::convex_polygon(vec![p(2.0, 0.0), p(12.0, 6.0), p(2.0, 12.0)], color, Stroke::NONE);
+            painter.add(shape);
+        }
+        Icon::Stop => {
+            painter.rect_filled(a.shrink(1.0), 0.0, color);
+        }
+        Icon::Minimize => {
+            painter.line_segment([p(1.0, 11.0), p(11.0, 11.0)], line);
+        }
+        Icon::Maximize => {
+            painter.rect_stroke(a.shrink(1.0), 0.0, line, egui::StrokeKind::Middle);
+        }
+        Icon::Restore => {
+            painter.line(
+                vec![p(4.0, 3.0), p(4.0, 1.0), p(11.0, 1.0), p(11.0, 8.0), p(9.0, 8.0)],
+                line,
+            );
+            painter.rect_stroke(
+                egui::Rect::from_min_max(p(1.0, 4.0), p(8.0, 11.0)),
+                0.0,
+                line,
+                egui::StrokeKind::Middle,
+            );
+        }
+        Icon::Expand => {
+            corner(1.0, 1.0, 1.0, 1.0);
+            corner(11.0, 1.0, -1.0, 1.0);
+            corner(1.0, 11.0, 1.0, -1.0);
+            corner(11.0, 11.0, -1.0, -1.0);
+        }
+        Icon::Shrink => {
+            corner(4.0, 4.0, -1.0, -1.0);
+            corner(8.0, 4.0, 1.0, -1.0);
+            corner(4.0, 8.0, -1.0, 1.0);
+            corner(8.0, 8.0, 1.0, 1.0);
+        }
+        Icon::Detach => {
+            painter.line_segment([p(1.5, 10.5), p(10.5, 1.5)], line);
+            corner(10.5, 1.5, -1.0, 1.0);
+            corner(1.5, 10.5, 1.0, -1.0);
+        }
+        Icon::Attach => {
+            painter.line_segment([p(11.0, 1.0), p(7.0, 5.0)], line);
+            painter.line_segment([p(1.0, 11.0), p(5.0, 7.0)], line);
+            corner(7.0, 5.0, 1.0, -1.0);
+            corner(5.0, 7.0, -1.0, 1.0);
+        }
+    }
+    response.on_hover_text(name)
 }
 
 /// A state annunciator: coloured text in a frame of the same colour, sized to its text.

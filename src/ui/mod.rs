@@ -1025,6 +1025,7 @@ impl eframe::App for App {
             View::Params => self.params_panel(&ctx, vc),
             View::Settings => self.settings_panel(&ctx, &s, vc),
         }
+        self.video_window(&ctx);
         if self.show_links {
             self.links_window(&ctx, &s, &vc.vehicle);
         }

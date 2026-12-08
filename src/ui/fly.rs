@@ -264,7 +264,7 @@ impl App {
 
     fn video_card(&mut self, ctx: &egui::Context) {
         if self.video_detached {
-            return self.video_detached(ctx);
+            return;
         }
         if self.video_maximized {
             return self.video_maximized(ctx);
@@ -363,7 +363,11 @@ impl App {
     }
 
     /// The video in its own window of the system. Attach, or closing the window, puts it back into the panel.
-    fn video_detached(&mut self, ctx: &egui::Context) {
+    /// It is drawn in every view: a viewport that is not shown in a frame closes.
+    pub(super) fn video_window(&mut self, ctx: &egui::Context) {
+        if !self.video_detached {
+            return;
+        }
         let show_info = self.video_info;
         let video = &mut self.video;
         let mut attach = false;

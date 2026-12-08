@@ -303,14 +303,22 @@ identification, attitude, armed state, battery, the pass-through, and MSP after 
 
 - After the pass-through, Betaflight can take up to 3 s before it reads its USB port again. A board is now lost
   only after 6 s without an answer.
-- ESC 1 refused the bootloader connect (4-way code 15) in most reads. After about ten read-only sessions, the
+- The first ESC that a session connected to refused (4-way code 15), and the others then connected. Cause: an ESC
+  firmware jumps to its bootloader only after its signal line was idle for some time (about 3 s here), and each
+  connect try puts pulses on the line. The session now waits 4 s with idle lines before the first connect: then
+  all four ESCs connected at the first try. The refusals of ESC 1 on the MicoAir743 (1.6.1, AM32 step 3) have
+  probably the same cause.
+- In the earlier sessions, ESC 1 refused in most reads. After about ten read-only sessions, the
   settings page of all four ESCs had changed: 0x3000 to 0x303F held BLHeli_S settings (some look like the
   defaults), and 0x3040 to 0x307F, where the layout and MCU tags were, was empty (0xFF). Nothing else was connected
   to the board. Probable cause: Oxide did not send the 4-way device reset before the exit, so the ESCs stayed in
   their bootloader while Betaflight sent DShot again. The configurators reset each ESC. Oxide now does the same
   (ArduPilot too), and the fake flight controller of `esc::tests` fails when an ESC stays in its bootloader.
-  Still to do: confirm on hardware that the page does not change after many sessions. Restore the tags of the
-  four ESCs (flash BLHeli_S or Bluejay again with the ESC configurator), and examine the ESC 1 signal line.
+  Still to do: confirm on hardware that the page does not change after many sessions (two dumps of ESC 2 with
+  the reset were the same). Restore the tags of the four ESCs (3.2, step 3).
+- Flash dumps of the four ESCs (`esc::hardware::dump_flash`, in `esc-backups`): all four are the same. Firmware
+  code at 0x0000 to 0x155F, a jump to it at 0x2FFD, the settings page at 0x3000. The bootloader at 0x3800 refuses
+  reads.
 
 1. Connect a Betaflight 4.4 or 4.5 board by USB. Make sure that the vehicle shows after about 3 s, with the board
    name, the firmware version, the attitude and the battery voltage. Make sure that the board does not go to its
@@ -394,8 +402,7 @@ burn the ESC. Thus:
 
 Steps, each one with a test against the fake flight controller (`esc::tests`) before hardware:
 
-1. Read-only dump of the whole flash: done in `esc::hardware::dump_flash`. Hardware: the four EFM8BB51 ESCs of the
-   Betaflight test board (1.11).
+1. Read-only dump of the flash: done (`esc::hardware::dump_flash`), on the four EFM8BB51 ESCs of 1.11.
 2. Intel HEX reader, target from the file name and from the tags in the file.
 3. Restore the settings page of an ESC from a release file of its target (the test ESCs of 1.11 lost their tags).
 4. Flash Bluejay on one test ESC, then BLHeli_S 16.7 again. Then AM32 on the AM32 ESC of the MicoAir743.

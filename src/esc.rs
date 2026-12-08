@@ -66,6 +66,25 @@ const NUDGE: Duration = Duration::from_millis(100);
 const RESET_TIMEOUT: Duration = Duration::from_millis(500);
 /// How long a connect to the bootloader of an ESC can be refused, and the pause between two tries.
 const INIT_PATIENCE: Duration = Duration::from_secs(3);
+/// The quiet time after the start of the pass-through, before the first connect. An ESC firmware jumps to its
+/// bootloader only after its signal line has been idle for a time, and each connect try puts pulses on the line: an
+/// ESC that gets tries at once never gets there. BLHeli_S 16.7 ESCs (EFM8BB51) on Betaflight 4.5 needed about 3 s
+/// (2026-12-08): the first ESC that got tries refused for many seconds, the others then connected at once.
+const BOOTLOADER_WAIT: Duration = Duration::from_secs(4);
+
+#[cfg(test)]
+thread_local! {
+    /// The fake flight controllers of the tests have their ESCs in the bootloader at once.
+    static NO_BOOTLOADER_WAIT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn bootloader_wait() -> Duration {
+    #[cfg(test)]
+    if NO_BOOTLOADER_WAIT.with(|c| c.get()) {
+        return Duration::ZERO;
+    }
+    BOOTLOADER_WAIT
+}
 const INIT_PAUSE: Duration = Duration::from_millis(200);
 
 fn crc16_xmodem(data: &[u8]) -> u16 {
@@ -225,6 +244,7 @@ pub struct Session<'a> {
     firmware: Firmware,
     /// The ESCs whose bootloader answered. They get a reset before the session ends.
     connected: Vec<u8>,
+    opened: std::time::Instant,
 }
 
 impl<'a> Session<'a> {
@@ -236,6 +256,7 @@ impl<'a> Session<'a> {
             count: 0,
             firmware,
             connected: Vec::new(),
+            opened: std::time::Instant::now(),
         };
         let betaflight = firmware == Firmware::Betaflight;
         if !betaflight {
@@ -268,6 +289,7 @@ impl<'a> Session<'a> {
         match (frame.cmd, frame.error, frame.data.first()) {
             (msp::SET_PASSTHROUGH, false, Some(n)) if *n > 0 => {
                 session.count = *n;
+                session.opened = std::time::Instant::now();
                 Ok(session)
             }
             _ => Err("The flight controller refused the pass-through. Disarm the vehicle.".into()),
@@ -326,6 +348,10 @@ impl<'a> Session<'a> {
     fn init(&mut self, index: u8) -> Result<(u16, u16, Option<u16>), String> {
         // After the start of the pass-through, an ESC can refuse for some hundred milliseconds before its bootloader
         // answers. A refused connect changes nothing on the ESC.
+        if self.connected.is_empty() {
+            let quiet = (self.opened + bootloader_wait()).saturating_duration_since(std::time::Instant::now());
+            std::thread::sleep(quiet);
+        }
         let until = std::time::Instant::now() + INIT_PATIENCE;
         let init = loop {
             match self.request(CMD_DEVICE_INIT_FLASH, 0, &[index]) {
@@ -495,7 +521,7 @@ impl Session<'_> {
         results
     }
 
-    /// Reads the whole flash of one ESC, the bootloader included. Only reads: a backup before a firmware change.
+    /// Reads the flash of one ESC that [`flash_size`] gives. Only reads: a backup before a firmware change.
     /// Stops at the first read that fails and keeps what it read before.
     // The firmware flash of TODO.md 3.2 uses it; until then only the tests and the hardware checks do.
     #[cfg_attr(not(test), allow(dead_code))]
@@ -1656,12 +1682,13 @@ pub fn restore_all(escs: &[Result<EscInfo, String>], file: &[u8]) -> Result<Vec<
 
 // The firmware flash of TODO.md 3.2 uses it; until then only the tests and the hardware checks do.
 #[cfg_attr(not(test), allow(dead_code))]
-/// The flash of a chip, in bytes from address 0 of the 4-way interface. It holds the bootloader, the firmware and
-/// the settings.
+/// The flash that the bootloader reads, in bytes from address 0 of the 4-way interface: the firmware and the
+/// settings. The BLHeli bootloader of a SiLabs chip is at the end of the flash, and it refuses to read itself
+/// (EFM8BB51: from 0x3800, 2026-12-08). The AM32 bootloader is at the start and is included.
 pub fn flash_size(signature: u16) -> Option<usize> {
     match signature {
-        0xe8b1 | 0xe8b2 => Some(0x2000),
-        0xe8b5 => Some(0x4000),
+        0xe8b1 | 0xe8b2 => Some(0x1c00),
+        0xe8b5 => Some(0x3800),
         0x1f06 => Some(0x8000),
         0x3506 => Some(0x10000),
         _ => None,
@@ -1795,6 +1822,7 @@ mod tests {
 
         use crate::comms::{LinkHandle, LinkKind, LinkState};
 
+        NO_BOOTLOADER_WAIT.with(|c| c.set(true));
         let (mut fc, host) = serialport::TTYPort::pair().unwrap();
         fc.set_timeout(Duration::from_millis(50)).unwrap();
         let link = LinkHandle::spawn(
@@ -1978,8 +2006,8 @@ mod tests {
     fn reads_the_whole_flash_of_an_esc() {
         for (silabs, betaflight) in [(false, true), (true, true)] {
             let flash = if silabs {
-                // An EFM8BB51: 16 KB.
-                let mut f: Vec<u8> = (0..0x4000).map(|i| (i * 7 % 251) as u8).collect();
+                // An EFM8BB51 without its bootloader: 14 KB.
+                let mut f: Vec<u8> = (0..0x3800).map(|i| (i * 7 % 251) as u8).collect();
                 f[0x3000..0x3800].fill(0xff);
                 f
             } else {

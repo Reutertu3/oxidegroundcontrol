@@ -15,6 +15,8 @@ All important changes to OxideGroundControl are in this file. The format follows
 - **ESC settings:** Before the end of a session, Oxide resets each ESC that it connected to, as the ESC configurators
   do. Before, the ESCs stayed in their bootloader and got the motor signal as bootloader input. On a Betaflight
   board this probably erased the layout tags of four BLHeli_S ESCs.
+- **ESC settings:** The session waits 4 s with idle signal lines before it connects to the first ESC. Before, the
+  first ESC often refused: the connect tries kept its firmware from going to the bootloader.
 - **Autoconnect:** A flight controller port that autoconnect opens gets no MAVLink before MAVLink comes in from it.
   Betaflight takes some bytes of a MAVLink frame as commands: `#` opens its CLI and `R` restarts it in its
   bootloader. A port without MAVLink for 3 s gets one MSP request; a port that is not Betaflight then gets MAVLink,

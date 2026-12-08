@@ -239,7 +239,11 @@ impl<'a> Session<'a> {
                 .write(&msp::request(msp::SET_PASSTHROUGH, &[]))
                 .map_err(|e| e.to_string())?;
             // ArduPilot sends the answer when the next request arrives.
-            answer = session.port.read(Duration::from_millis(250), msp::reply);
+            // A late reply to an earlier MSP request of the Betaflight board thread does not count.
+            answer = session
+                .port
+                .read(Duration::from_millis(250), msp::reply)
+                .filter(|f| f.cmd == msp::SET_PASSTHROUGH);
             if answer.is_some() {
                 break;
             }
@@ -1719,6 +1723,10 @@ mod tests {
                 // Like ArduPilot on USB: an answer goes out only when the next frame arrives.
                 if buf.starts_with(b"$M<") && buf.len() >= 6 {
                     buf.drain(..6);
+                    if betaflight {
+                        // A late reply to a poll of the board thread comes first.
+                        fc.write_all(&[b'$', b'M', b'>', 0, 108, 108]).unwrap();
+                    }
                     let answer = vec![b'$', b'M', b'>', 1, 245, 1, 1 ^ 245 ^ 1];
                     if let Some(h) = if betaflight { Some(answer) } else { held.replace(answer) } {
                         fc.write_all(&h).unwrap();

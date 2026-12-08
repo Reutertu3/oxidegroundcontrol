@@ -41,10 +41,10 @@ const CAMERA_POLL: Duration = Duration::from_secs(2);
 /// CAMERA_INFORMATION requests before the GCS decides that there is no camera.
 const CAMERA_TRIES: u8 = 5;
 const CAMERA_INFORMATION: f32 = 259.0;
+const CAMERA_CAPTURE_STATUS: f32 = 262.0;
 /// A flight controller port without MAVLink for this time gets an MSP probe. ArduPilot and PX4 send MAVLink on USB
 /// at once.
 const MSP_PROBE_AFTER: Duration = Duration::from_secs(3);
-const CAMERA_CAPTURE_STATUS: f32 = 262.0;
 
 pub enum VehicleCmd {
     Arm(bool),
@@ -341,6 +341,8 @@ struct Worker {
     esc_thread: Option<(u32, std::thread::JoinHandle<()>)>,
     /// The MSP probe or Betaflight board thread of each link that has one.
     boards: HashMap<u32, BoardThread>,
+    /// The link of the board whose thread runs the ESC session, from the request on.
+    esc_board: Option<u32>,
 }
 
 enum BoardCmd {
@@ -443,6 +445,7 @@ impl Worker {
             esc: None,
             esc_thread: None,
             boards: HashMap::new(),
+            esc_board: None,
         }
     }
 
@@ -452,13 +455,10 @@ impl Worker {
     fn end_esc(&mut self, on: impl Fn(u32) -> bool) {
         let ended: Vec<u32> = self.boards.keys().copied().filter(|l| on(*l)).collect();
         if !ended.is_empty() {
-            // A board thread in an ESC session waits for the end of the session first.
-            let esc_link = {
-                let s = self.shared.lock().unwrap();
-                s.esc.connected.and_then(|id| s.vehicles.get(&id)).map(|v| v.link)
-            };
-            if esc_link.is_some_and(|l| ended.contains(&l)) {
+            // A board thread in an ESC session ends only after the session.
+            if self.esc_board.is_some_and(|l| ended.contains(&l)) {
                 self.esc = None;
+                self.esc_board = None;
             }
             for link in ended {
                 if let Some(BoardThread { tx, thread }) = self.boards.remove(&link) {
@@ -532,6 +532,7 @@ impl Worker {
                 return self.esc_fail("The Betaflight board is not connected.");
             }
             self.esc = Some(tx);
+            self.esc_board = Some(link.id);
             return self.notify().update(|s| {
                 s.esc.running = Some("Starting".into());
                 s.esc.outcome = None;
@@ -543,6 +544,7 @@ impl Worker {
         let link = link.id;
         let (tx, rx) = mpsc::channel();
         self.esc = Some(tx);
+        self.esc_board = None;
         let notify = self.notify();
         notify.update(|s| {
             s.esc.running = Some("Starting".into());
@@ -662,6 +664,13 @@ impl Worker {
                     }
                 }
                 round = round.wrapping_add(1);
+            }
+            // An ESC request that came after the last poll gets an answer, else the ESC page waits for ever.
+            if rx.try_recv().is_ok() {
+                notify.update(|s| {
+                    s.esc.running = None;
+                    s.esc.outcome = Some(Err("The Betaflight board does not answer.".into()));
+                });
             }
             true
         });

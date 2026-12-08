@@ -6,6 +6,13 @@ All important changes to OxideGroundControl are in this file. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Diagnostic log:** Oxide logs the link changes, the vehicle messages, the video events and the warnings of its
+  libraries. Settings, General, Diagnostic log: "Show…" opens the log with level and text filters, "Record to a
+  file" writes it to the `logs` folder (also the last lines before a crash), "Save bug report…" writes one text
+  file with the version, the system, the links, the vehicles, the video state and the log, without passwords.
+
 ### Changed
 
 - **Video:** The decoder scales the picture to the size on the screen (on the GPU with VA-API) and does not copy

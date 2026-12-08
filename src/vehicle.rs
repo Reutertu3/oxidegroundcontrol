@@ -613,9 +613,20 @@ impl Vehicle {
     }
 
     pub fn log(&mut self, severity: apm::MavSeverity, text: impl Into<String>) {
+        let text = text.into();
+        let level = match severity {
+            apm::MavSeverity::MAV_SEVERITY_EMERGENCY
+            | apm::MavSeverity::MAV_SEVERITY_ALERT
+            | apm::MavSeverity::MAV_SEVERITY_CRITICAL
+            | apm::MavSeverity::MAV_SEVERITY_ERROR => log::Level::Error,
+            apm::MavSeverity::MAV_SEVERITY_WARNING => log::Level::Warn,
+            _ => log::Level::Info,
+        };
+        let system = self.target.map_or(0, |t| t.system);
+        log::log!(target: "oxide_gcs::vehicle", level, "[{system}] {text}");
         self.messages.push_back(Message {
             severity,
-            text: text.into(),
+            text,
             at: Instant::now(),
             local: chrono::Local::now(),
         });

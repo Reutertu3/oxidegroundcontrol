@@ -10,6 +10,7 @@ bytemuck = "1.25"
 eframe = { version = "0.37", features = ["persistence"] }
 flate2 = "1.1.11"
 gilrs = "0.11.2"
+log = "0.4.35"
 gstreamer = { version = "0.25.4", optional = true }
 gstreamer-app = { version = "0.25.2", optional = true }
 gstreamer-video = { version = "0.25.4", optional = true }

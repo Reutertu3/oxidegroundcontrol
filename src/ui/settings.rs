@@ -118,6 +118,37 @@ impl App {
                     }));
                 });
                 ui.end_row();
+                ui.label("Diagnostic log");
+                ui.horizontal(|ui| {
+                    if ui.button("Show…").clicked() {
+                        self.log_view.open = true;
+                    }
+                    let mut on = crate::diag::recording().is_some();
+                    if ui
+                        .checkbox(&mut on, "Record to a file")
+                        .on_hover_text(
+                            "Writes the log to the logs folder in the data folder of Oxide, also after a crash.",
+                        )
+                        .changed()
+                    {
+                        self.log_view.outcome = Some(crate::diag::set_recording(on).map(|p| match p {
+                            Some(p) => format!("Recording to {}", p.display()),
+                            None => "Recording stopped".into(),
+                        }));
+                    }
+                    if ui.button("Save bug report…").clicked() {
+                        self.save_bug_report(s);
+                    }
+                });
+                ui.end_row();
+                if let Some(outcome) = &self.log_view.outcome {
+                    ui.label("");
+                    match outcome {
+                        Ok(t) => ui.label(theme::caption(t)),
+                        Err(e) => ui.label(egui::RichText::new(e).color(theme::warning())),
+                    };
+                    ui.end_row();
+                }
             }),
 
             Tab::Map => section(ui, "Map", |ui| {

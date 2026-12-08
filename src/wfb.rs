@@ -498,6 +498,7 @@ pub fn receive(
         );
         let channel = u8::try_from(config.channel).map_err(|_| format!("No channel {}.", config.channel))?;
         let mut adapter = crate::rtl8812au::Receiver::open(&config.interface, channel, config.wide)?;
+        log::info!("{} open on channel {channel}", config.interface);
         Box::new(move |frame| adapter.poll(POLL, frame))
     } else {
         capture(config)?
@@ -505,6 +506,8 @@ pub fn receive(
 
     let mut report = Instant::now();
     let (mut signal_sum, mut signal_count) = (0i64, 0i64);
+    // For the log: the first session, and the first session that the key did not open.
+    let (mut had_session, mut told_bad_key) = (false, false);
     let waiting = format!("No OpenIPC frames on {}, channel {}", config.interface, config.channel);
     status(Some(waiting.clone()), aggregator.stats);
     while !stop.load(Ordering::Relaxed) {
@@ -534,6 +537,14 @@ pub fn receive(
         if report.elapsed() >= Duration::from_secs(1) {
             report = Instant::now();
             aggregator.stats.signal = (signal_count > 0).then(|| (signal_sum / signal_count) as i8);
+            if aggregator.has_session() != had_session {
+                had_session = aggregator.has_session();
+                log::info!("OpenIPC session {}", if had_session { "opened" } else { "closed" });
+            }
+            if aggregator.stats.bad_sessions > 0 && !told_bad_key {
+                told_bad_key = true;
+                log::warn!("OpenIPC: the key does not open the session of the camera");
+            }
             (signal_sum, signal_count) = (0, 0);
             let s = Stats {
                 telemetry: sent,

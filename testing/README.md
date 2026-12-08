@@ -29,6 +29,7 @@ started:
 | `testing/debug.sh apply` | Starts the video again with the saved settings (OpenIPC with a kernel driver: waits for Start) |
 | `testing/debug.sh start`, `stop` | Pushes Start or Stop of the video panel (OpenIPC with a kernel driver: polkit password) |
 | `testing/debug.sh maximize`, `restore`, `detach`, `attach` | Changes the video panel as the buttons do |
+| `testing/debug.sh log` | Opens or closes the diagnostic log window |
 | `testing/debug.sh screenshot [PATH]` | Saves the window as PNG (default: `$XDG_RUNTIME_DIR/oxide-gcs-screenshot.png`) |
 
 A second instance takes the socket from the first. Release builds have no socket.

@@ -330,16 +330,25 @@ fn run(
             std::thread::sleep(Duration::from_millis(50));
         }
     };
+    // A link that cannot open tries again every few seconds: log only a new reason.
+    let mut last_failure = String::new();
     while !stop.load(Ordering::Relaxed) {
         info.lock().unwrap().state = LinkState::Connecting;
         let (reader, w) = match open(&kind) {
             Ok(pair) => pair,
             Err(e) => {
-                info.lock().unwrap().state = LinkState::Failed(explain(&e, &kind));
+                let reason = explain(&e, &kind);
+                if reason != last_failure {
+                    log::warn!("Link {}: {reason}", kind.describe());
+                    last_failure.clone_from(&reason);
+                }
+                info.lock().unwrap().state = LinkState::Failed(reason);
                 sleep(REOPEN_DELAY * 2);
                 continue;
             }
         };
+        last_failure.clear();
+        log::info!("Link {} open", kind.describe());
         *writer.lock().unwrap() = Some(w);
         info.lock().unwrap().state = LinkState::Open;
 
@@ -363,7 +372,9 @@ fn run(
                 }
                 Err(MessageReadError::Io(e)) if is_transient(&e) => {}
                 Err(MessageReadError::Io(e)) => {
-                    info.lock().unwrap().state = LinkState::Failed(explain(&e, &kind));
+                    let reason = explain(&e, &kind);
+                    log::warn!("Link {} lost: {reason}", kind.describe());
+                    info.lock().unwrap().state = LinkState::Failed(reason);
                     break;
                 }
                 Err(_) => {} // Corrupt or unknown frames are routine on radio links.

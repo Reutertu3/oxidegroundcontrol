@@ -217,7 +217,10 @@ No pill shapes. Inner radius is never larger than the outer radius.
   of its band (`Scale::Dbm`), the loss the colour of `Quality::of_loss`; the other values are `muted`. Each value
   has a tooltip. Settings, Video, Information turns the line off.
 - Settings, Video: Apply is available only when the settings differ from the running video. No reset button.
-- Windows (Links, Vehicle GPS, Battery, MAVLink inspector, Offline maps) use the `Foreground` order: the Messages
+- Diagnostic log: a window 900 wide. Filters in one row, then one line for each entry in Monospace: time and module
+  in `muted`, the level (WARN in `caution`, ERROR in `warning`), the text in `text`. A long line is cut; its
+  tooltip has the full text. The list stays at the bottom while new entries come.
+- Windows (Links, Vehicle GPS, Battery, MAVLink inspector, Diagnostic log, Offline maps) use the `Foreground` order: the Messages
   and Video panels of the Fly view must not cover them. A window with a fixed height starts below the top bar
   (`content_top` + `SPACE_6`) and gets lower on a low screen.
 - Vehicle GPS and Battery: windows of `GPS_WIDTH` and `BATTERY_WIDTH` (640), from a click on their readouts in the

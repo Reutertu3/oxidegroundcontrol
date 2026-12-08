@@ -1594,11 +1594,7 @@ pub fn restore_all(escs: &[Result<EscInfo, String>], file: &[u8]) -> Result<Vec<
 }
 
 pub fn backup_dir() -> Option<PathBuf> {
-    let base = std::env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("APPDATA").map(PathBuf::from))
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))?;
-    Some(base.join("oxide-gcs").join("esc-backups"))
+    Some(crate::diag::data_dir()?.join("esc-backups"))
 }
 
 /// Saves the block that each job replaces, and returns the folder.

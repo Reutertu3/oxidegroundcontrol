@@ -63,7 +63,7 @@ fn stream<T: SizedSample + FromSample<f32>>(
                     at += 1;
                 }
             },
-            |e| eprintln!("Tune preview: {e}"),
+            |e| log::warn!("Tune preview: {e}"),
             None,
         )
         .map_err(|e| e.to_string())

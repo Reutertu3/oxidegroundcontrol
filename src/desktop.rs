@@ -33,7 +33,7 @@ pub fn install() {
         if let Some(dir) = path.parent()
             && let Err(e) = std::fs::create_dir_all(dir).and_then(|_| std::fs::write(&path, bytes))
         {
-            eprintln!("cannot write {}: {e}", path.display());
+            log::warn!("Cannot write {}: {e}", path.display());
         }
     }
 }

@@ -50,7 +50,7 @@
 | **Parameters** | Groups, search and descriptions. Compare a `.param` file before you load it. |
 | **Connections** | USB, serial, UDP and TCP. Many vehicles. Link statistics and DroneBridge for ESP32 settings. |
 | **RTK** | NTRIP client and u-blox base station. |
-| **Tools** | MAVLink inspector, ADS-B traffic, offline maps, spoken announcements. |
+| **Tools** | MAVLink inspector, ADS-B traffic, offline maps, spoken announcements, diagnostic log and bug reports. |
 | **Settings** | Bright and dark theme, units, video link (RTP on UDP, OpenIPC, GStreamer) and flight defaults. |
 
 ## Screenshots
@@ -273,6 +273,16 @@ send commands or read parameters through it. The camera sends MAVLink only with 
 The built-in driver is a port of the `rtw88` driver of Linux (BSD-3-Clause, [src/rtl8812au/](src/rtl8812au/)). It
 includes the `rtw8812a_fw.bin` firmware of linux-firmware ([licence](assets/LICENCE.rtlwifi_firmware.txt)).
 To make the release packages, refer to [packaging/README.md](packaging/README.md).
+
+## Report a bug
+
+1. In Settings, General, set "Record to a file" in the Diagnostic log row. Oxide then writes its log to the
+   `logs` folder of its data folder (`~/.local/share/oxide-gcs` or `%APPDATA%\oxide-gcs`), also up to a crash.
+2. Do the steps that cause the problem again.
+3. Push "Save bug report…". The report has the version, the system, the links, the vehicles, the video state and the
+   log. It has no passwords, and the user name is removed from the paths. Read it, then attach it to the issue.
+
+"Show…" opens the log in a window, with a level filter and a text filter.
 
 ## Documentation
 

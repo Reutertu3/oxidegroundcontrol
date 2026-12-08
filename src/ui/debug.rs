@@ -8,7 +8,8 @@ use eframe::egui;
 use super::App;
 use crate::video::{Link, Video};
 
-const HELP: &str = "commands: video, apply, start, stop, maximize, restore, detach, attach, screenshot [PATH], help";
+const HELP: &str =
+    "commands: video, apply, start, stop, maximize, restore, detach, attach, log, screenshot [PATH], help";
 
 /// The state of the debug socket in the app.
 pub struct Debug {
@@ -52,6 +53,13 @@ impl App {
                 "restore" => {
                     self.video_maximized = false;
                     "video restored".into()
+                }
+                "log" => {
+                    self.log_view.open = !self.log_view.open;
+                    format!(
+                        "diagnostic log window {}",
+                        if self.log_view.open { "open" } else { "closed" }
+                    )
                 }
                 "detach" | "attach" => {
                     self.video_detached = command.trim() == "detach";

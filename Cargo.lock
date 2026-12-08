@@ -3838,6 +3838,7 @@ dependencies = [
  "gstreamer-video",
  "image",
  "libc",
+ "log",
  "lzma-rs",
  "mavlink",
  "num-traits",

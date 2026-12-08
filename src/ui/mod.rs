@@ -6,6 +6,7 @@ mod fly;
 mod hardware;
 mod inspector;
 mod links;
+mod logview;
 mod map;
 mod offline;
 mod osd;
@@ -294,6 +295,7 @@ pub struct App {
     /// The motor that the last test turns (throttle above zero), in test order.
     motor_running: Option<usize>,
     show_inspector: bool,
+    log_view: logview::LogView,
     inspect_sel: Option<(u8, u8, &'static str)>,
     ntrip_config: ntrip::Config,
     ntrip_profiles: Vec<ntrip::Profile>,
@@ -439,6 +441,7 @@ impl App {
             motor_until: None,
             motor_running: None,
             show_inspector: false,
+            log_view: logview::LogView::default(),
             inspect_sel: None,
             ntrip_config: settings.ntrip.clone(),
             ntrip_profiles: settings.ntrip_profiles.clone(),
@@ -1018,6 +1021,9 @@ impl eframe::App for App {
         }
         if self.show_rc {
             self.rc_window(&ctx, vc);
+        }
+        if self.log_view.open {
+            self.log_window(&ctx, &s);
         }
         if self.show_inspector {
             self.inspector_window(&ctx, &s);

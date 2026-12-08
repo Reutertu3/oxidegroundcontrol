@@ -11,6 +11,7 @@ mod comms;
 mod debug;
 #[cfg(target_os = "linux")]
 mod desktop;
+mod diag;
 mod esc;
 mod firmware;
 mod formation;
@@ -87,6 +88,8 @@ fn main() -> eframe::Result {
         }
     }
 
+    diag::init();
+    log::info!("OxideGroundControl {} started", env!("CARGO_PKG_VERSION"));
     #[cfg(target_os = "linux")]
     desktop::install();
 

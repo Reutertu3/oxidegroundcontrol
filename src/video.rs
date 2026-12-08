@@ -215,6 +215,18 @@ impl Drop for Video {
     }
 }
 
+/// The GStreamer version and the decoders that it has, for a bug report.
+pub fn gstreamer_text() -> String {
+    #[cfg(feature = "video")]
+    {
+        gst_decode::summary()
+    }
+    #[cfg(not(feature = "video"))]
+    {
+        "not in this build (openh264, H.264 only)".into()
+    }
+}
+
 impl Video {
     /// Like [`Video::start`], but a link that asks for the administrator password waits for a click on Play.
     pub fn start_quietly(config: &Config, ctx: egui::Context) -> Self {
@@ -235,6 +247,7 @@ impl Video {
         *self = if self.stopped {
             Self::start(&self.config, ctx.clone())
         } else {
+            log::info!("Video stopped");
             Self::stopped(&self.config, "Stopped".into())
         };
     }
@@ -263,6 +276,7 @@ impl Video {
     }
 
     pub fn start(config: &Config, ctx: egui::Context) -> Self {
+        log::info!("Video started: {}", config.waiting().replacen("No video", "receive", 1));
         let mut video = Self::new(config, config.waiting());
         if config.link == Link::Pipeline {
             #[cfg(feature = "video")]
@@ -310,6 +324,7 @@ impl Video {
 
     /// An error ends the link, so Play starts it again.
     fn fail(&mut self, error: String) {
+        log::warn!("Video ({}): {error}", self.config.link.name());
         self.error = Some(error);
         self.stopped = true;
     }
@@ -568,6 +583,33 @@ mod gst_decode {
                 feature.set_rank(gst::Rank::PRIMARY + 10);
             }
         }
+    }
+
+    /// The version and the video elements that are installed.
+    pub fn summary() -> String {
+        if let Err(e) = gst::init() {
+            return format!("cannot start: {e}");
+        }
+        let registry = gst::Registry::get();
+        let names = [
+            "vah264dec",
+            "vah265dec",
+            "vapostproc",
+            "nvh264dec",
+            "nvh265dec",
+            "d3d11h264dec",
+            "d3d11h265dec",
+            "avdec_h264",
+            "avdec_h265",
+            "h264parse",
+            "h265parse",
+            "videoconvertscale",
+        ];
+        let found: Vec<&str> = names
+            .into_iter()
+            .filter(|n| registry.lookup_feature(n).is_some())
+            .collect();
+        format!("{}, elements: {}", gst::version_string(), found.join(" "))
     }
 
     pub fn stop(p: &gst::Pipeline) {

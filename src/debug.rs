@@ -26,10 +26,10 @@ pub fn start(ctx: egui::Context) -> Option<mpsc::Receiver<Request>> {
     let path = path();
     let _ = std::fs::remove_file(&path);
     let listener = UnixListener::bind(&path)
-        .map_err(|e| eprintln!("debug socket {}: {e}", path.display()))
+        .map_err(|e| log::warn!("Debug socket {}: {e}", path.display()))
         .ok()?;
     let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
-    eprintln!("debug socket: {}", path.display());
+    log::info!("Debug socket: {}", path.display());
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         for mut stream in listener.incoming().flatten() {

@@ -22,6 +22,7 @@ const FOUR_WAY_REQUEST: u8 = 0x2f;
 const FOUR_WAY_REPLY: u8 = 0x2e;
 const CMD_INTERFACE_TEST_ALIVE: u8 = 0x30;
 const CMD_INTERFACE_EXIT: u8 = 0x34;
+const CMD_DEVICE_RESET: u8 = 0x35;
 const CMD_DEVICE_INIT_FLASH: u8 = 0x37;
 const CMD_DEVICE_PAGE_ERASE: u8 = 0x39;
 const CMD_DEVICE_READ: u8 = 0x3a;
@@ -61,6 +62,8 @@ const RETRIES: usize = 3;
 const PASSTHROUGH_TRIES: usize = 40;
 /// The wait before a keep-alive frame makes ArduPilot send its answer.
 const NUDGE: Duration = Duration::from_millis(100);
+/// The wait for the answer to the reset of an ESC at the end of a session.
+const RESET_TIMEOUT: Duration = Duration::from_millis(500);
 /// How long a connect to the bootloader of an ESC can be refused, and the pause between two tries.
 const INIT_PATIENCE: Duration = Duration::from_secs(3);
 const INIT_PAUSE: Duration = Duration::from_millis(200);
@@ -219,13 +222,21 @@ pub const KEEP_ALIVE: Duration = Duration::from_secs(1);
 pub struct Session<'a> {
     port: &'a mut RawPort,
     count: u8,
+    firmware: Firmware,
+    /// The ESCs whose bootloader answered. They get a reset before the session ends.
+    connected: Vec<u8>,
 }
 
 impl<'a> Session<'a> {
     /// Asks the flight controller for the 4-way interface. ArduPilot and Betaflight both use MSP SET_PASSTHROUGH
     /// for it; ArduPilot copies the Betaflight protocol.
     pub fn open(port: &'a mut RawPort, firmware: Firmware, progress: &impl Fn(String)) -> Result<Session<'a>, String> {
-        let mut session = Session { port, count: 0 };
+        let mut session = Session {
+            port,
+            count: 0,
+            firmware,
+            connected: Vec::new(),
+        };
         let betaflight = firmware == Firmware::Betaflight;
         if !betaflight {
             progress("Waiting for the flight controller to leave MAVLink".into());
@@ -272,8 +283,17 @@ impl<'a> Session<'a> {
             let until = std::time::Instant::now() + REPLY_TIMEOUT;
             last = "no answer".into();
             while std::time::Instant::now() < until {
-                // ArduPilot sends an answer only when the next frame arrives, so ask with a harmless frame.
-                let Some(r) = self.port.read(NUDGE, four_way_reply) else {
+                // ArduPilot sends an answer only when the next frame arrives, so ask with a harmless frame. Betaflight
+                // answers when the step is done: each extra frame is only more traffic to the ESC bootloader.
+                let wait = if self.firmware == Firmware::Betaflight {
+                    REPLY_TIMEOUT
+                } else {
+                    NUDGE
+                };
+                let Some(r) = self.port.read(wait, four_way_reply) else {
+                    if self.firmware == Firmware::Betaflight {
+                        break;
+                    }
                     self.port
                         .write(&four_way(CMD_INTERFACE_TEST_ALIVE, 0, &[0]))
                         .map_err(|e| e.to_string())?;
@@ -315,6 +335,9 @@ impl<'a> Session<'a> {
                 other => break other?,
             }
         };
+        if !self.connected.contains(&index) {
+            self.connected.push(index);
+        }
         let [lo, hi, _, mode, ..] = init.params[..] else {
             return Err("short answer from the bootloader".into());
         };
@@ -413,6 +436,17 @@ fn same_block(back: &[u8], written: &[u8]) -> bool {
 
 impl Drop for Session<'_> {
     fn drop(&mut self) {
+        // The reset starts the ESC firmware again, as the configurators do. An ESC that stays in its bootloader
+        // after the session gets the motor signal (DShot) as bootloader input.
+        for index in std::mem::take(&mut self.connected) {
+            let _ = self.port.write(&four_way(CMD_DEVICE_RESET, 0, &[index]));
+            // Betaflight answers each step; ArduPilot answers when the next frame arrives.
+            if self.firmware == Firmware::Betaflight {
+                let _ = self.port.read(RESET_TIMEOUT, |b| {
+                    four_way_reply(b).map(|(r, used)| (r.cmd == CMD_DEVICE_RESET, used))
+                });
+            }
+        }
         // Gives the port back to MAVLink. ArduPilot answers, but the answer is not needed.
         let _ = self.port.write(&four_way(CMD_INTERFACE_EXIT, 0, &[0]));
         std::thread::sleep(Duration::from_millis(100));
@@ -1714,6 +1748,8 @@ mod tests {
             };
             let mut buf = Vec::new();
             let mut held: Option<Vec<u8>> = None;
+            // The bootloader was connected, and the ESC was not reset since.
+            let mut in_bootloader = false;
             let until = std::time::Instant::now() + Duration::from_secs(30);
             while std::time::Instant::now() < until {
                 let mut chunk = [0u8; 256];
@@ -1743,8 +1779,13 @@ mod tests {
                 }
                 let (cmd, address, params) = (frame[1], u16::from_be_bytes([frame[2], frame[3]]), &frame[5..5 + len]);
                 let at = address as usize;
+                in_bootloader |= cmd == CMD_DEVICE_INIT_FLASH;
                 let answer = match cmd {
                     CMD_INTERFACE_TEST_ALIVE => reply(cmd, 0, &[0]),
+                    CMD_DEVICE_RESET => {
+                        in_bootloader = false;
+                        reply(cmd, 0, &[0])
+                    }
                     // An EFM8BB51 when the flash is larger than the 8 KB of an EFM8BB21.
                     CMD_DEVICE_INIT_FLASH if silabs && flash.len() > 0x2000 => {
                         reply(cmd, 0, &[0xb5, 0xe8, 0x64, MODE_SIL_BLB])
@@ -1779,6 +1820,7 @@ mod tests {
                         reply(cmd, address, &[0])
                     }
                     CMD_INTERFACE_EXIT => {
+                        assert!(!in_bootloader, "the ESC stays in its bootloader after the session");
                         fc.write_all(&reply(cmd, 0, &[0])).unwrap();
                         return Some(flash);
                     }

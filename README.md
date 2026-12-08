@@ -138,8 +138,7 @@ link. OGC shows them in the top bar and in the Telemetry radio window.
   </tr>
 </table>
 
-The ESC settings use the pass-through of ArduPilot or Betaflight (experimental, not tested on hardware). OGC does
-these steps:
+The ESC settings use the pass-through of ArduPilot or Betaflight (experimental). OGC does these steps:
 
 ```mermaid
 flowchart TD
@@ -151,7 +150,7 @@ flowchart TD
     edit --> backup["Save a backup of each ESC"]
     backup --> write["Write"]
     write --> verify["Read back and compare"]
-    verify --> disconnect["Disconnect: the telemetry continues"]
+    verify --> disconnect["Disconnect: each ESC restarts, the telemetry continues"]
 ```
 
 </details>
@@ -214,7 +213,7 @@ Test a function with motors only with the propellers removed.
 | NTRIP | Mountpoint list of a public caster; RTCM messages of a real network as test data | ✅ |
 | RTK fix with an RTK receiver | | ⏳ Not tested |
 | Missions, formation flight, live video | | ⏳ Not tested |
-| Betaflight board and ESC pass-through | | ⏳ Not tested |
+| Betaflight board | Identification, attitude, armed state and battery of a DAKEFPVF722 (Betaflight 4.5.2); read of BLHeli_S ESCs | ⚠️ Partly: refer to TODO.md 1.11 |
 
 > [!IMPORTANT]
 > Test a new function on the ground first, with the propellers removed. The procedures for the open tests are in

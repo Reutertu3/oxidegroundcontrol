@@ -15,8 +15,9 @@ const REPLY_TIMEOUT: Duration = Duration::from_millis(500);
 /// The time between two attitude requests. The battery and the status are read at each fifth.
 pub const POLL: Duration = Duration::from_millis(100);
 const SLOW_EVERY: u32 = 5;
-/// Failed polls in sequence after which the board is lost.
-pub const LOST_AFTER: u32 = 3;
+/// The time without an answer after which the board is lost. After an ESC session, Betaflight 4.5 can take
+/// 3 s before it reads its USB port again (DAKEFPVF722, 2026-12-08).
+pub const LOST_AFTER: Duration = Duration::from_secs(6);
 
 #[derive(Debug, PartialEq)]
 pub struct Board {
@@ -329,13 +330,31 @@ mod hardware {
         let escs = crate::esc::Session::open(&mut port, Firmware::Betaflight, &progress)
             .map(|mut s| s.read_all(progress))
             .unwrap();
-        for esc in &escs {
+        eprintln!("{} ESCs", escs.len());
+        for (i, esc) in escs.iter().enumerate() {
             match esc {
-                Ok(e) => eprintln!("ESC {}: {:?} {:04x}", e.index + 1, e.file_name, e.signature),
-                Err(e) => eprintln!("{e}"),
+                Ok(e) => eprintln!(
+                    "ESC {}: {:?} {:04x} {:?} {:?}",
+                    e.index + 1,
+                    e.file_name,
+                    e.signature,
+                    crate::esc::family(&e.settings),
+                    crate::esc::version_text(&e.settings)
+                ),
+                Err(e) => eprintln!("ESC {}: {e}", i + 1),
             }
         }
         // MSP answers again after the session.
-        poll(&mut port, 0).unwrap();
+        let t = Instant::now();
+        let mut fails = 0;
+        while let Err(e) = poll(&mut port, 0) {
+            fails += 1;
+            eprintln!("[{:5.2}s] {e}", t.elapsed().as_secs_f32());
+            assert!(t.elapsed() < Duration::from_secs(10), "no MSP after the session");
+        }
+        eprintln!(
+            "MSP again after {:.2} s, {fails} failed polls",
+            t.elapsed().as_secs_f32()
+        );
     }
 }

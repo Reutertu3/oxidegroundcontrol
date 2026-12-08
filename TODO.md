@@ -195,7 +195,8 @@ Still to do:
 3. Write: power-cycle the ESCs after a write and make sure that the firmware uses the new setting. ArduPilot does
    not reset the ESCs when the session ends, so the firmware loads the new settings only when it starts again.
    On 2026-12-05 the beep volume of ESC 1 changed from 3 to 8: the read-back and a new read showed 8, and the other
-   ESCs did not change. A backup of all ESCs before the test is `4x_SEQURE_4IN1_F421_before_beep_test.bin`.
+   ESCs did not change. Since 2026-12-08 the session resets each ESC before the exit, so the firmware can start
+   with the new settings without a power cycle: make sure of this on hardware. A backup of all ESCs before the test is `4x_SEQURE_4IN1_F421_before_beep_test.bin`.
    Then all four ESCs to 0 and to 4 in one write each: after a power cycle the ESCs were silent, so the firmware
    uses the written settings. Done for the protocol layer; still to do in the user interface.
    After the disconnect, MAVLink comes back after about 4.5 s.
@@ -296,8 +297,20 @@ against a simulated u-blox receiver on a pseudo-terminal only.
 
 ### 1.11 Betaflight
 
-The board detection, the polls and the ESC pass-through were examined only with a fake board on a pseudo-terminal
-(`betaflight::tests`, `esc::tests`). The read-only check is `hardware::betaflight_board` (testing/README.md).
+The read-only check is `betaflight::hardware` (testing/README.md). On 2026-12-08 it operated on a DAKEFPVF722 with
+Betaflight 4.5.2 and a 4-in-1 ESC with four EFM8BB51 chips (BLHeli_S 16.7, layout B_X_20, settings at 0x3000):
+identification, attitude, armed state, battery, the pass-through, and MSP after the session. Two findings:
+
+- After the pass-through, Betaflight can take up to 3 s before it reads its USB port again. A board is now lost
+  only after 6 s without an answer.
+- ESC 1 refused the bootloader connect (4-way code 15) in most reads. After about ten read-only sessions, the
+  settings page of all four ESCs had changed: 0x3000 to 0x303F held BLHeli_S settings (some look like the
+  defaults), and 0x3040 to 0x307F, where the layout and MCU tags were, was empty (0xFF). Nothing else was connected
+  to the board. Probable cause: Oxide did not send the 4-way device reset before the exit, so the ESCs stayed in
+  their bootloader while Betaflight sent DShot again. The configurators reset each ESC. Oxide now does the same
+  (ArduPilot too), and the fake flight controller of `esc::tests` fails when an ESC stays in its bootloader.
+  Still to do: confirm on hardware that the page does not change after many sessions. Restore the tags of the
+  four ESCs (flash BLHeli_S or Bluejay again with the ESC configurator), and examine the ESC 1 signal line.
 
 1. Connect a Betaflight 4.4 or 4.5 board by USB. Make sure that the vehicle shows after about 3 s, with the board
    name, the firmware version, the attitude and the battery voltage. Make sure that the board does not go to its
@@ -305,7 +318,7 @@ The board detection, the polls and the ESC pass-through were examined only with 
 2. Arm the board with the propellers removed (for example with a switch and `set small_angle = 180`). Make sure that
    the vehicle shows as armed. Betaflight puts ARM as bit 0 of the flight mode flags of MSP_STATUS.
 3. Setup, ESC, with the battery connected and the propellers removed: connect and read BLHeli_S, Bluejay and AM32
-   ESCs. Make sure that the values agree with the ESC configurator. Disconnect: the attitude must continue.
+   ESCs. Read the settings page before and after ten sessions and compare it (refer to the finding above). Make sure that the values agree with the ESC configurator. Disconnect: the attitude must continue.
 4. Write one setting, power-cycle and read again.
 5. Connect an ArduPilot board and a PX4 board by USB. Make sure that they connect as before. If one of them sends no
    MAVLink for 3 s, the probe asks it for MSP: ArduPilot answers with the variant ARDU. Make sure that Oxide then

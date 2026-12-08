@@ -639,16 +639,19 @@ impl Worker {
             let Some(system) = system else {
                 return true;
             };
-            let (mut round, mut failed) = (0u32, 0);
+            let (mut round, mut answered) = (0u32, Instant::now());
             loop {
                 match rx.recv_timeout(betaflight::POLL) {
-                    Ok(BoardCmd::Esc(steps)) => esc_session(&mut port, Firmware::Betaflight, system, &steps, &notify),
+                    Ok(BoardCmd::Esc(steps)) => {
+                        esc_session(&mut port, Firmware::Betaflight, system, &steps, &notify);
+                        answered = Instant::now();
+                    }
                     Err(RecvTimeoutError::Timeout) => {}
                     Err(RecvTimeoutError::Disconnected) => break,
                 }
                 match betaflight::poll(&mut port, round) {
                     Ok(sample) => {
-                        failed = 0;
+                        answered = Instant::now();
                         notify.update(|s| {
                             if let Some(v) = s.vehicles.get_mut(&system) {
                                 sample.apply(&mut v.vehicle, Instant::now());
@@ -656,8 +659,7 @@ impl Worker {
                         });
                     }
                     Err(e) => {
-                        failed += 1;
-                        if failed >= betaflight::LOST_AFTER {
+                        if answered.elapsed() >= betaflight::LOST_AFTER {
                             log::warn!("Link {link}: the Betaflight board does not answer: {e}");
                             break;
                         }

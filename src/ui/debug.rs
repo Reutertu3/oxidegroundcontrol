@@ -8,8 +8,7 @@ use eframe::egui;
 use super::App;
 use crate::video::{Link, Video};
 
-const HELP: &str =
-    "commands: video, apply, start, stop, maximize, restore, detach, attach, log, review PATH, screenshot [PATH], help";
+const HELP: &str = "commands: video, apply, start, stop, maximize, restore, detach, attach, log, view NAME, review PATH, screenshot [PATH], help";
 
 /// The state of the debug socket in the app.
 pub struct Debug {
@@ -60,6 +59,23 @@ impl App {
                         "diagnostic log window {}",
                         if self.log_view.open { "open" } else { "closed" }
                     )
+                }
+                "view" => {
+                    let view = match words.next().unwrap_or_default() {
+                        "fly" => Some(super::View::Fly),
+                        "plan" => Some(super::View::Plan),
+                        "setup" => Some(super::View::Setup),
+                        "parameters" => Some(super::View::Params),
+                        "settings" => Some(super::View::Settings),
+                        _ => None,
+                    };
+                    match view {
+                        Some(v) => {
+                            self.view = v;
+                            "view changed".into()
+                        }
+                        None => "view fly|plan|setup|parameters|settings".into(),
+                    }
                 }
                 "review" => {
                     let path: String = command.trim().strip_prefix("review").unwrap_or_default().trim().into();

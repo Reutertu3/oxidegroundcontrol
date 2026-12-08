@@ -117,6 +117,8 @@ pub struct Settings {
     /// Spoken announcements of arming, mode changes, link loss, battery and vehicle warnings.
     pub speech: bool,
     pub light: bool,
+    /// The Glass look; `light` is then ignored.
+    pub glass: bool,
     pub distance: units::Distance,
     pub speed: units::Speed,
     /// The top bar shows the voltage of one cell.
@@ -148,6 +150,7 @@ impl Default for Settings {
             instruments: fly::Instruments::default(),
             speech: true,
             light: false,
+            glass: false,
             distance: units::Distance::Metres,
             speed: units::Speed::MetresPerSecond,
             cell_voltage: false,
@@ -317,7 +320,7 @@ pub struct App {
     /// Each vehicle as last announced.
     speech_seen: BTreeMap<u8, speech::Seen>,
     camera: fly::Camera,
-    light: bool,
+    look: theme::Look,
     distance: units::Distance,
     speed: units::Speed,
     /// As saved. A pipeline from the command line is used only for this start.
@@ -335,10 +338,18 @@ enum BarRows {
     Narrow,
 }
 
+fn look_of(s: &Settings) -> theme::Look {
+    match (s.glass, s.light) {
+        (true, _) => theme::Look::Glass,
+        (false, true) => theme::Look::Bright,
+        (false, false) => theme::Look::Dark,
+    }
+}
+
 impl App {
     pub fn new(ctx: &egui::Context, manager: Manager, video_arg: Option<String>, settings: &Settings) -> Self {
         theme::install(ctx);
-        theme::set_light(ctx, settings.light);
+        theme::set_look(ctx, look_of(settings));
         units::set(settings.distance, settings.speed);
         let video = match video_arg {
             Some(arg) => Video::start(&crate::video::Config::pipeline(arg), ctx.clone()),
@@ -461,7 +472,7 @@ impl App {
             speech_on: settings.speech,
             speech_seen: BTreeMap::new(),
             camera: fly::Camera::default(),
-            light: settings.light,
+            look: look_of(settings),
             distance: settings.distance,
             speed: settings.speed,
             video_config: settings.video.clone(),
@@ -1072,7 +1083,8 @@ impl eframe::App for App {
             joystick_buttons: self.button_actions.clone(),
             instruments: self.instruments.clone(),
             speech: self.speech_on,
-            light: self.light,
+            light: self.look == theme::Look::Bright,
+            glass: self.look == theme::Look::Glass,
             distance: self.distance,
             speed: self.speed,
             cell_voltage: self.cell_voltage,

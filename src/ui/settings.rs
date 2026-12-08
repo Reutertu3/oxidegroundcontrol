@@ -79,10 +79,14 @@ impl App {
             Tab::General => section(ui, "General", |ui| {
                 ui.label("Theme");
                 ui.horizontal(|ui| {
-                    for (light, name) in [(false, "Dark"), (true, "Bright")] {
-                        if ui.selectable_label(self.light == light, name).clicked() && self.light != light {
-                            self.light = light;
-                            theme::set_light(ctx, light);
+                    for (look, name) in [
+                        (theme::Look::Dark, "Dark"),
+                        (theme::Look::Bright, "Bright"),
+                        (theme::Look::Glass, "Glass"),
+                    ] {
+                        if ui.selectable_label(self.look == look, name).clicked() && self.look != look {
+                            self.look = look;
+                            theme::set_look(ctx, look);
                         }
                     }
                 });

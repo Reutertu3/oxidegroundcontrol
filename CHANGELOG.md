@@ -23,6 +23,9 @@ All important changes to OxideGroundControl are in this file. The format follows
   parameters and a suggestion for the harmonic notch (ArduPilot) or the static or dynamic notch (PX4).
 - **MagFit:** The report compares compass 1 with the earth field of the EKF in the body frame and finds the bias
   and the part from the battery current. For ArduPilot it gives new `COMPASS_OFS_*` and `COMPASS_MOT_*` values.
+- **Glass theme:** Settings, General, Theme, Glass: translucent panels over the map with a cool tint, light edges,
+  soft shadows and round corners, and a blue accent. All text keeps a contrast of 4.5:1 or more, also over a white
+  map tile. No blur: a blur would render the page a second time in each frame.
 
 ### Changed
 

@@ -53,7 +53,7 @@ Captions use sentence case. Only state annunciators use capitals.
 
 ## Colour
 
-There are two themes: dark (the default) and bright. The user selects the theme in Settings. The code reads the
+There are three themes: dark (the default), bright and glass. The user selects the theme in Settings. The code reads the
 roles from `theme::palette()`, or with the accessor of the role (`theme::text()`). The light values come from the
 same palette: cream surfaces, charcoal text, and dark tints of rust, olive and amber.
 
@@ -76,6 +76,26 @@ same palette: cream surfaces, charcoal text, and dark tints of rust, olive and a
 | field | `field` | #0B0F13 | #FFFAF1 | Text fields, empty video |
 | spin CW | `spin_cw()` | #7FC97F | #2F6B2F | Clockwise propeller arrow in the motor diagram. Green, as in the ArduPilot diagrams. |
 | spin CCW | `spin_ccw()` | #7FB2E5 | #24578F | Counter-clockwise propeller arrow in the motor diagram. Blue, as in the ArduPilot diagrams. |
+
+Glass (`GLASS`) is a translucent look over the map, without blur:
+
+| Role | Glass | Note |
+| --- | --- | --- |
+| surface | #121922 at 84 % | Cool tint. 84 % is the lowest value at which all pairs below pass over a white map tile |
+| raised, hover, pressed | white at 8 %, 14 %, 22 % | Overlays on the surface |
+| hairline | white at 20 % | The light edge of the glass |
+| control stroke | white at 55 % | |
+| text, muted | #F2F6FA, #C9D3DE | |
+| command, command fill, on command | #A8D1FF, #2F6FD6, #FFFFFF | Blue in place of rust |
+| engaged, caution, warning | #A8E09A, #F7CD66, #FF9A9A | Lighter tints for the lighter composite surface |
+| field | black at 30 % | |
+| spin CW, spin CCW | #9ADB9A, #A3CBF2 | |
+
+Glass contrast, worst case (surface over white, composite #4C5259): text 7.3, all other text roles 5.3 or more,
+muted / raised 5.6, on command / command fill 4.8, control stroke / surface 4.5, control stroke / raised 3.6.
+Over black or a mid grey the values are higher. A real backdrop blur (for example the egui_glass crate) needs the
+map as a live backdrop: one more render of the page each frame. Oxide does not do this because of the CPU and
+GPU load on a laptop battery.
 
 The confirm step of a vehicle command uses the dark caution value (#F0B24A) with black text in both themes. The
 map overlays use the dark palette in both themes (refer to TODO.md, section 2.2).
@@ -138,12 +158,18 @@ Scale: 4, 8, 12, 16, 24. Tokens: `SPACE_1` = 4, `SPACE_2` = 8, `SPACE_3` = 12, `
 | --- | --- | --- |
 | control (button, field, chip, bar) | `RADIUS_CONTROL` | 2 |
 | panel, window, menu | `RADIUS_PANEL` | 4 |
+| control, Glass | `GLASS_RADIUS_CONTROL` | 8 |
+| panel, window, menu, Glass | `GLASS_RADIUS_PANEL` | 14 |
+
+Code reads the radius of the current theme with `radius_control()` and `radius_panel()`. Painted instruments
+(gauges, bars) keep `RADIUS_CONTROL` in all themes.
 
 No pill shapes. Inner radius is never larger than the outer radius.
 
 ## Borders and depth
 
-- Panels: 1 pt hairline frame and one shadow (offset 0, 6; blur 20; black at 40 %).
+- Panels: 1 pt hairline frame and one shadow (offset 0, 6; blur 20; black at 40 %). Glass: offset 0, 10; blur 32;
+  black at 35 %.
 - Controls: 1 pt control stroke frame. There is no shadow on a control.
 - No glow and no highlight lines.
 

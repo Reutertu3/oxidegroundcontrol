@@ -52,7 +52,7 @@
 | **RTK** | NTRIP client and u-blox base station. |
 | **Flight review** | ArduPilot and PX4 logs as a report in the web browser: charts, GPS track, filter review with notch suggestions and MagFit. Prints to PDF. |
 | **Tools** | MAVLink inspector, ADS-B traffic, offline maps, spoken announcements, diagnostic log and bug reports. |
-| **Settings** | Bright and dark theme, units, video link (RTP on UDP, OpenIPC, GStreamer) and flight defaults. |
+| **Settings** | Dark, bright and glass theme, units, video link (RTP on UDP, OpenIPC, GStreamer) and flight defaults. |
 
 ## Screenshots
 

@@ -1,7 +1,7 @@
 //! Design tokens and shared widgets. The values and their roles are documented in DESIGN.md.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 
 use eframe::egui::{
     self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Frame, Margin, RichText, Shadow,
@@ -74,13 +74,69 @@ pub const LIGHT: Palette = Palette {
     spin_ccw: hex(0x24578F),
 };
 
-static LIGHT_THEME: AtomicBool = AtomicBool::new(false);
+/// Glass: a cool tint at 84 % over the map, light edges, white overlays for controls. Without a blur behind it,
+/// 84 % keeps all text pairs at 5.3:1 or more, also over a white map tile (DESIGN.md, Colour).
+pub const GLASS: Palette = Palette {
+    surface: Color32::from_rgba_premultiplied(15, 21, 29, 214),
+    raised: Color32::from_rgba_premultiplied(20, 20, 20, 20),
+    hover: Color32::from_rgba_premultiplied(36, 36, 36, 36),
+    pressed: Color32::from_rgba_premultiplied(56, 56, 56, 56),
+    hairline: Color32::from_rgba_premultiplied(51, 51, 51, 51),
+    control_stroke: Color32::from_rgba_premultiplied(140, 140, 140, 140),
+    text: hex(0xF2F6FA),
+    muted: hex(0xC9D3DE),
+    command: hex(0xA8D1FF),
+    command_fill: hex(0x2F6FD6),
+    on_command: hex(0xFFFFFF),
+    engaged: hex(0xA8E09A),
+    caution: hex(0xF7CD66),
+    warning: hex(0xFF9A9A),
+    field: Color32::from_rgba_premultiplied(0, 0, 0, 77),
+    spin_cw: hex(0x9ADB9A),
+    spin_ccw: hex(0xA3CBF2),
+};
+
+/// The look of the interface: Settings, General, Theme.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Look {
+    #[default]
+    Dark,
+    Bright,
+    Glass,
+}
+
+static LOOK: AtomicU8 = AtomicU8::new(0);
+
+pub fn look() -> Look {
+    match LOOK.load(Ordering::Relaxed) {
+        1 => Look::Bright,
+        2 => Look::Glass,
+        _ => Look::Dark,
+    }
+}
 
 pub fn palette() -> &'static Palette {
-    if LIGHT_THEME.load(Ordering::Relaxed) {
-        &LIGHT
+    match look() {
+        Look::Dark => &DARK,
+        Look::Bright => &LIGHT,
+        Look::Glass => &GLASS,
+    }
+}
+
+/// Panel and control radii: Glass has larger, softer corners.
+pub fn radius_panel() -> u8 {
+    if look() == Look::Glass {
+        GLASS_RADIUS_PANEL
     } else {
-        &DARK
+        RADIUS_PANEL
+    }
+}
+
+pub fn radius_control() -> u8 {
+    if look() == Look::Glass {
+        GLASS_RADIUS_CONTROL
+    } else {
+        RADIUS_CONTROL
     }
 }
 
@@ -120,6 +176,8 @@ pub const BAR_HEIGHT: f32 = 48.0;
 // Radii.
 pub const RADIUS_CONTROL: u8 = 2;
 pub const RADIUS_PANEL: u8 = 4;
+pub const GLASS_RADIUS_CONTROL: u8 = 8;
+pub const GLASS_RADIUS_PANEL: u8 = 14;
 
 // Type scale.
 pub const TYPE_TITLE: f32 = 18.0;
@@ -215,21 +273,22 @@ pub fn install(ctx: &egui::Context) {
         s.indent = SPACE_4;
         s.scroll = egui::style::ScrollStyle::thin();
     });
-    set_light(ctx, LIGHT_THEME.load(Ordering::Relaxed));
+    set_look(ctx, look());
 }
 
-/// Selects the light or the dark palette for all panels and widgets.
-pub fn set_light(ctx: &egui::Context, light: bool) {
-    LIGHT_THEME.store(light, Ordering::Relaxed);
+/// Selects the palette, radii and shadows for all panels and widgets.
+pub fn set_look(ctx: &egui::Context, l: Look) {
+    LOOK.store(l as u8, Ordering::Relaxed);
     let p = palette();
+    let (panel_radius, control_radius) = (radius_panel(), radius_control());
     ctx.all_styles_mut(|style| {
-        style.visuals.dark_mode = !light;
+        style.visuals.dark_mode = l != Look::Bright;
         let v = &mut style.visuals;
         v.panel_fill = p.surface;
         v.window_fill = p.surface;
         v.window_stroke = Stroke::new(1.0, p.hairline);
-        v.window_corner_radius = CornerRadius::same(RADIUS_PANEL);
-        v.menu_corner_radius = CornerRadius::same(RADIUS_PANEL);
+        v.window_corner_radius = CornerRadius::same(panel_radius);
+        v.menu_corner_radius = CornerRadius::same(panel_radius);
         v.window_shadow = panel_shadow();
         v.popup_shadow = Shadow {
             offset: [0, 4],
@@ -247,14 +306,14 @@ pub fn set_light(ctx: &egui::Context, light: bool) {
         let w = &mut v.widgets;
         w.noninteractive.bg_stroke = Stroke::new(1.0, p.hairline);
         w.noninteractive.fg_stroke = Stroke::new(1.0, p.text);
-        w.noninteractive.corner_radius = CornerRadius::same(RADIUS_CONTROL);
+        w.noninteractive.corner_radius = CornerRadius::same(control_radius);
         for (state, fill, stroke) in [
             (&mut w.inactive, p.raised, p.control_stroke),
             (&mut w.hovered, p.hover, p.muted),
             (&mut w.active, p.pressed, p.text),
             (&mut w.open, p.hover, p.muted),
         ] {
-            state.corner_radius = CornerRadius::same(RADIUS_CONTROL);
+            state.corner_radius = CornerRadius::same(control_radius);
             state.weak_bg_fill = fill;
             state.bg_fill = fill;
             state.bg_stroke = Stroke::new(1.0, stroke);
@@ -265,11 +324,21 @@ pub fn set_light(ctx: &egui::Context, light: bool) {
 }
 
 fn panel_shadow() -> Shadow {
-    Shadow {
-        offset: [0, 6],
-        blur: 20,
-        spread: 0,
-        color: Color32::from_black_alpha(102),
+    if look() == Look::Glass {
+        // A wide, soft shadow lifts the translucent panel off the map.
+        Shadow {
+            offset: [0, 10],
+            blur: 32,
+            spread: 0,
+            color: Color32::from_black_alpha(90),
+        }
+    } else {
+        Shadow {
+            offset: [0, 6],
+            blur: 20,
+            spread: 0,
+            color: Color32::from_black_alpha(102),
+        }
     }
 }
 
@@ -277,7 +346,7 @@ pub fn panel() -> Frame {
     Frame::new()
         .fill(surface())
         .stroke(Stroke::new(1.0, hairline()))
-        .corner_radius(RADIUS_PANEL)
+        .corner_radius(radius_panel())
         .inner_margin(Margin::same(SPACE_4 as i8))
         .shadow(panel_shadow())
 }

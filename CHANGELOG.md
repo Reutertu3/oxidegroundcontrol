@@ -7,6 +7,8 @@ All important changes to OxideGroundControl are in this file. The format follows
 ## [Unreleased]
 
 ### Added
+- **Fly:** The Messages panel can go into its own window of the system, as the video can. It stays open in all
+  views; Attach or closing the window puts it back.
 
 - **Diagnostic log:** Oxide logs the link changes, the vehicle messages, the video events and the warnings of its
   libraries. Settings, General, Diagnostic log: "Show…" opens the log with level and text filters, "Record to a

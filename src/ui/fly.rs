@@ -204,10 +204,11 @@ impl App {
     /// The vehicle messages. Hidden, the card keeps only its title and the newest message for a short time,
     /// so that a warning is never hidden.
     fn messages_card(&mut self, ctx: &egui::Context, v: &Vehicle) {
-        if v.messages.is_empty() {
+        if v.messages.is_empty() || self.messages_detached {
             return;
         }
         let collapsed = &mut self.messages_collapsed;
+        let detached = &mut self.messages_detached;
         let expanded = &mut self.messages_expanded;
         let times = &mut self.message_times;
         let height = if *expanded {
@@ -237,6 +238,9 @@ impl App {
                             if theme::icon_button(ui, icon, name).clicked() {
                                 *expanded = !*expanded;
                             }
+                            if theme::icon_button(ui, Icon::Detach, "Show the messages in their own window").clicked() {
+                                *detached = true;
+                            }
                             ui.toggle_value(times, "Time");
                         }
                     });
@@ -265,6 +269,49 @@ impl App {
                     });
             },
         );
+    }
+
+    /// The messages in their own window of the system, in every view. Attach, or closing the window, puts them back
+    /// into the panel.
+    pub(super) fn messages_window(&mut self, ctx: &egui::Context, v: &Vehicle) {
+        if !self.messages_detached {
+            return;
+        }
+        let times = &mut self.message_times;
+        let mut attach = false;
+        let builder = egui::ViewportBuilder::default()
+            .with_title("Messages - Oxide")
+            .with_inner_size([640.0, 400.0])
+            .with_min_inner_size([320.0, 160.0]);
+        ctx.show_viewport_immediate(egui::ViewportId::from_hash_of("messages"), builder, |ctx, _| {
+            attach = ctx.input(|i| i.viewport().close_requested());
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Messages");
+                    ui.label(theme::caption(v.messages.len().to_string()));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = theme::SPACE_1;
+                        if theme::icon_button(ui, Icon::Attach, "Back to the panel").clicked() {
+                            attach = true;
+                        }
+                        ui.toggle_value(times, "Time");
+                    });
+                });
+                let times = *times;
+                egui::ScrollArea::vertical()
+                    .stick_to_bottom(true)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = theme::SPACE_1;
+                        for m in &v.messages {
+                            message_label(ui, m, 1.0, times);
+                        }
+                    });
+            });
+        });
+        if attach {
+            self.messages_detached = false;
+        }
     }
 
     fn video_card(&mut self, ctx: &egui::Context) {

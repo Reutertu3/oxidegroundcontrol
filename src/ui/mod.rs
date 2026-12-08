@@ -185,6 +185,8 @@ pub struct App {
     /// The video is in its own window of the system.
     video_detached: bool,
     messages_expanded: bool,
+    /// The messages are in their own window of the system.
+    messages_detached: bool,
     video_collapsed: bool,
     video_info: bool,
     messages_collapsed: bool,
@@ -375,6 +377,7 @@ impl App {
             video_maximized: false,
             video_detached: false,
             messages_expanded: false,
+            messages_detached: false,
             video_collapsed: settings.video_collapsed,
             video_info: settings.video_info,
             messages_collapsed: settings.messages_collapsed,
@@ -1026,6 +1029,7 @@ impl eframe::App for App {
             View::Settings => self.settings_panel(&ctx, &s, vc),
         }
         self.video_window(&ctx);
+        self.messages_window(&ctx, &vc.vehicle);
         if self.show_links {
             self.links_window(&ctx, &s, &vc.vehicle);
         }

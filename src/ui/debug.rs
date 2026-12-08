@@ -8,7 +8,7 @@ use eframe::egui;
 use super::App;
 use crate::video::{Link, Video};
 
-const HELP: &str = "commands: video, apply, start, stop, maximize, restore, detach, attach, log, view NAME, review PATH, screenshot [PATH], help";
+const HELP: &str = "commands: video, apply, start, stop, maximize, restore, detach [messages], attach [messages], log, view NAME, review PATH, screenshot [PATH], help";
 
 /// The state of the debug socket in the app.
 pub struct Debug {
@@ -90,9 +90,15 @@ impl App {
                     self.review(ctx, path.into());
                     "flight review started; it opens in the web browser".into()
                 }
-                "detach" | "attach" => {
-                    self.video_detached = command.trim() == "detach";
-                    format!("video {}ed", command.trim())
+                verb @ ("detach" | "attach") => {
+                    let on = verb == "detach";
+                    if words.next() == Some("messages") {
+                        self.messages_detached = on;
+                        format!("messages {verb}ed")
+                    } else {
+                        self.video_detached = on;
+                        format!("video {verb}ed")
+                    }
                 }
                 "screenshot" => {
                     let path = words.next().map_or_else(

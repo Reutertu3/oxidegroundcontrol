@@ -374,7 +374,30 @@ do the work of QGroundControl. Still to do:
 - MAVLink signing (SETUP_SIGNING), for ArduPilot and for PX4.
 - A log browser: charts of each field of a DataFlash or ULog file. The flight review shows a fixed set of charts.
 
-### 3.2 Other planned features
+### 3.2 ESC firmware
+
+Flash ESC firmware through the pass-through of ArduPilot and Betaflight: Bluejay and AM32, and BLHeli_S 16.7 only
+to go back from Bluejay or to repair an ESC. Not BLHeli_32 (closed, not distributable) and not BLHeli (Atmel,
+obsolete). The firmware with the wrong target can switch the two transistors of a motor phase on together and
+burn the ESC. Thus:
+
+- Flash only when the layout tag in the ESC agrees with the target of the file. An ESC without a tag needs a
+  separate recovery procedure with a manual target and a confirmation.
+- Before each change, read the whole flash into a backup (`Session::read_flash`, done).
+- Never erase or write the bootloader area. An interrupted flash then leaves an ESC that can be flashed again.
+- Read back each page after the write. Keep the settings that have the same meaning in the two firmwares.
+- Release files: Bluejay and AM32 from their GitHub releases, BLHeli_S 16.7 from its repository. Keep a copy in
+  the data folder for operation without network.
+
+Steps, each one with a test against the fake flight controller (`esc::tests`) before hardware:
+
+1. Read-only dump of the whole flash: done in `esc::hardware::dump_flash`. Hardware: the four EFM8BB51 ESCs of the
+   Betaflight test board (1.11).
+2. Intel HEX reader, target from the file name and from the tags in the file.
+3. Restore the settings page of an ESC from a release file of its target (the test ESCs of 1.11 lost their tags).
+4. Flash Bluejay on one test ESC, then BLHeli_S 16.7 again. Then AM32 on the AM32 ESC of the MicoAir743.
+
+### 3.3 Other planned features
 
 The README roadmap gives these features. They have no design yet.
 

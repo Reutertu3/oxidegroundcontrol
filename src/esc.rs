@@ -495,6 +495,39 @@ impl Session<'_> {
         results
     }
 
+    /// Reads the whole flash of one ESC, the bootloader included. Only reads: a backup before a firmware change.
+    /// Stops at the first read that fails and keeps what it read before.
+    pub fn read_flash(&mut self, index: u8, progress: impl Fn(String)) -> Result<FlashDump, String> {
+        let (signature, _, _) = self.init(index)?;
+        let size = flash_size(signature).ok_or(format!("unknown flash size (signature {signature:#06x})"))?;
+        let mut dump = FlashDump {
+            index,
+            signature,
+            bytes: Vec::with_capacity(size),
+            error: None,
+        };
+        while dump.bytes.len() < size {
+            let at = dump.bytes.len();
+            if at % 0x1000 == 0 {
+                progress(format!(
+                    "Reading the flash of ESC {}: {} of {} KB",
+                    index + 1,
+                    at / 1024,
+                    size / 1024
+                ));
+            }
+            // 256 bytes is the longest 4-way read; the last address of a 64 KB chip is 0xFFFF.
+            match self.read(at as u16, (size - at).min(256)) {
+                Ok(b) => dump.bytes.extend(b),
+                Err(e) => {
+                    dump.error = Some(format!("at {at:#06x}: {e}"));
+                    break;
+                }
+            }
+        }
+        Ok(dump)
+    }
+
     /// Keeps the 4-way interface open. Fails when the flight controller no longer answers.
     pub fn keep_alive(&mut self) -> Result<(), String> {
         self.request(CMD_INTERFACE_TEST_ALIVE, 0, &[0]).map(|_| ())
@@ -1619,6 +1652,45 @@ pub fn restore_all(escs: &[Result<EscInfo, String>], file: &[u8]) -> Result<Vec<
         .collect()
 }
 
+/// The flash of a chip, in bytes from address 0 of the 4-way interface. It holds the bootloader, the firmware and
+/// the settings.
+pub fn flash_size(signature: u16) -> Option<usize> {
+    match signature {
+        0xe8b1 | 0xe8b2 => Some(0x2000),
+        0xe8b5 => Some(0x4000),
+        0x1f06 => Some(0x8000),
+        0x3506 => Some(0x10000),
+        _ => None,
+    }
+}
+
+/// The flash of one ESC as its bootloader reads it.
+pub struct FlashDump {
+    pub index: u8,
+    pub signature: u16,
+    pub bytes: Vec<u8>,
+    /// The read that failed. `bytes` holds the flash before it.
+    pub error: Option<String>,
+}
+
+/// Saves a flash dump in the backup folder and returns its path. The name tells the ESC, the chip and, for a
+/// dump that is not complete, "part".
+pub fn save_dump(dump: &FlashDump) -> Result<PathBuf, String> {
+    let dir = backup_dir().ok_or("Oxide found no folder for the backup.")?;
+    std::fs::create_dir_all(&dir).map_err(|e| format!("Cannot make {}: {e}", dir.display()))?;
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let part = if dump.error.is_some() { "_part" } else { "" };
+    let path = dir.join(format!(
+        "esc{}_flash_{:04x}{part}_{secs}.bin",
+        dump.index + 1,
+        dump.signature
+    ));
+    save_new(&path, &dump.bytes)?;
+    Ok(path)
+}
+
 pub fn backup_dir() -> Option<PathBuf> {
     Some(crate::diag::data_dir()?.join("esc-backups"))
 }
@@ -1889,6 +1961,35 @@ mod tests {
         back[BOOTLOADER_VERSION_BYTE] = 9;
         assert_eq!(written[0].1.as_ref().unwrap(), &back);
         assert_eq!(&flash.unwrap()[0x7c00..0x7c00 + SETTINGS_SIZE], &back[..]);
+    }
+
+    /// The dump is the whole flash, read in 256-byte steps, and the session sends only connect, read, reset and
+    /// exit (the fake panics on other commands).
+    #[cfg(unix)]
+    #[test]
+    fn reads_the_whole_flash_of_an_esc() {
+        for (silabs, betaflight) in [(false, true), (true, true)] {
+            let flash = if silabs {
+                // An EFM8BB51: 16 KB.
+                let mut f: Vec<u8> = (0..0x4000).map(|i| (i * 7 % 251) as u8).collect();
+                f[0x3000..0x3800].fill(0xff);
+                f
+            } else {
+                esc_flash().0
+            };
+            let (dump, after) = fake_fc(flash.clone(), false, silabs, betaflight, |mut port| {
+                let firmware = if betaflight {
+                    Firmware::Betaflight
+                } else {
+                    Firmware::ArduPilot
+                };
+                let mut s = Session::open(&mut port, firmware, &|_| {}).unwrap();
+                s.read_flash(0, |_| {}).unwrap()
+            });
+            assert_eq!(dump.error, None);
+            assert_eq!(dump.bytes, flash);
+            assert_eq!(after.unwrap(), flash, "a read changes nothing");
+        }
     }
 
     fn esc_info(settings: Vec<u8>) -> EscInfo {
@@ -2594,6 +2695,41 @@ pub(crate) mod hardware {
         }
         eprintln!("MAVLink again after {:.1} s", t.elapsed().as_secs_f32());
         link.close();
+    }
+
+    /// Reads the whole flash of one ESC into the backup folder. Only reads. `OXIDE_ESC` selects the ESC (1 is the
+    /// first, the default). A Betaflight board is found by its port name.
+    #[test]
+    #[ignore = "needs a flight controller with powered ESCs"]
+    fn dump_flash() {
+        let index = std::env::var("OXIDE_ESC")
+            .ok()
+            .and_then(|e| e.parse::<u8>().ok())
+            .unwrap_or(1)
+            .saturating_sub(1);
+        let firmware = if port().contains("Betaflight") {
+            Firmware::Betaflight
+        } else {
+            Firmware::ArduPilot
+        };
+        let link = link();
+        let t = Instant::now();
+        let mut port = link.raw().unwrap();
+        let dump = {
+            let mut session = Session::open(&mut port, firmware, &progress(t)).unwrap();
+            session.read_flash(index, progress(t)).unwrap()
+        };
+        let path = save_dump(&dump).unwrap();
+        eprintln!(
+            "ESC {}: {:#06x}, {} bytes in {:.1} s, error {:?}, saved to {}",
+            index + 1,
+            dump.signature,
+            dump.bytes.len(),
+            t.elapsed().as_secs_f32(),
+            dump.error,
+            path.display()
+        );
+        assert_eq!(dump.error, None);
     }
 
     #[test]

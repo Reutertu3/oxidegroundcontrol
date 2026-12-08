@@ -13,6 +13,7 @@ ASD-STE100 (Simplified Technical English).
 | `cargo test hardware::read_escs -- --ignored` | Reads the ESCs through the flight controller | No |
 | `cargo test hardware::write_beep_volume -- --ignored` | Changes the beep volume of one ESC | Yes: one byte |
 | `cargo test betaflight::hardware -- --ignored` | Identifies a Betaflight board, polls it, reads its ESCs | No |
+| `OXIDE_ESC=2 cargo test hardware::dump_flash -- --ignored` | Reads the whole flash of one ESC into `esc-backups` | No |
 | `OXIDE_WFB=usb:3-2.4.1:161 cargo test wfb::tests::receive_on_hardware -- --ignored --nocapture` | Receives an OpenIPC camera for 30 s with the built-in RTL8812AU driver (the USB port as in Settings; needs the udev rule of the README) | No |
 | `APPIMAGE=$PWD/target/debug/oxide-gcs OXIDE_WFB=wlan1:161 cargo test wfb::tests::receive_on_hardware -- --ignored --nocapture` | Receives an OpenIPC camera for 30 s through the kernel driver (polkit password, adapter to monitor mode). Run `cargo build` first. | No |
 | `cargo test video::tests::gpu_scale_on_hardware -- --ignored` | Decodes a VA-API test stream through the video pipeline and checks the GPU scale to the drawn width and no copy for a hidden video (needs VA-API) | No |

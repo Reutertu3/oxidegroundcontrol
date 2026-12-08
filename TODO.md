@@ -407,6 +407,8 @@ Steps, each one with a test against the fake flight controller (`esc::tests`) be
    The official `B_X_20_REV16_7.HEX` agrees with the dumps of 1.11, except for the erased tags and the byte at
    0x300c.
 3. Restore the settings page of an ESC from a release file of its target (the test ESCs of 1.11 lost their tags).
+   Done on the fake (`Job::restore_tags`, `esc::hardware::restore_tags`): the code of the ESC must be the code of
+   the file, the tags must be erased, and the settings of the ESC stay. Not yet done on the hardware.
 4. Flash Bluejay on one test ESC, then BLHeli_S 16.7 again. Then AM32 on the AM32 ESC of the MicoAir743.
 
 ### 3.3 Other planned features

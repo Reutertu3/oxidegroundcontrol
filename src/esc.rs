@@ -1791,6 +1791,42 @@ pub fn silabs_hex(name: &str, text: &str, signature: u16) -> Result<SilabsFirmwa
     }
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
+impl Job {
+    /// A write that puts the tags of a release file back into a BLHeli_S ESC that lost them, and keeps its settings.
+    /// `dump` is the whole flash of the ESC: its code must be the code of the file, so the file is the firmware
+    /// that the ESC runs.
+    pub fn restore_tags(dump: &FlashDump, fw: &SilabsFirmware) -> Result<Job, String> {
+        let (settings, _) = silabs_flash(dump.signature).ok_or("not a SiLabs ESC")?;
+        let at = usize::from(settings);
+        if dump.error.is_some() || Some(dump.bytes.len()) != flash_size(dump.signature) {
+            return Err("the flash dump is not complete".into());
+        }
+        if dump.bytes.len() != fw.image.len() || dump.bytes[..at] != fw.image[..at] {
+            return Err("the ESC runs other firmware than the file".into());
+        }
+        let read = dump.bytes[at..at + BLHELI_S_SIZE].to_vec();
+        if read[..3] != fw.image[at..at + 3] {
+            return Err("the settings in the ESC are for another firmware version".into());
+        }
+        if read[0x40..].iter().any(|b| *b != 0xff) {
+            return Err("the ESC has its tags. Nothing to restore".into());
+        }
+        let mut new = read.clone();
+        new[0x40..].copy_from_slice(&fw.image[at + 0x40..at + BLHELI_S_SIZE]);
+        if family(&new) != Some(Family::BlheliS) {
+            return Err("the file is not BLHeli_S".into());
+        }
+        Ok(Job {
+            index: dump.index,
+            signature: dump.signature,
+            name: Some(format!("{}_before_tags", fw.layout)),
+            read,
+            new,
+        })
+    }
+}
+
 pub fn backup_dir() -> Option<PathBuf> {
     Some(crate::diag::data_dir()?.join("esc-backups"))
 }
@@ -2562,6 +2598,74 @@ mod tests {
         assert_eq!(after[0x1c00..], flash[0x1c00..], "the bootloader stays");
     }
 
+    /// An EFM8BB51 with BLHeli_S B_X_20 whose tags were erased, as the test ESCs of TODO.md 1.11, and its release
+    /// file.
+    fn untagged_bb51() -> (Vec<u8>, SilabsFirmware) {
+        let mut block = blheli_s_block();
+        block[0x40..0x60].copy_from_slice(b"#B_X_20#        #BLHELI$EFM8B51#");
+        let mut image: Vec<u8> = (0..0x3800).map(|i| (i * 7 % 251) as u8).collect();
+        image[0x3000..0x3800].fill(0xff);
+        image[0x3000..0x3000 + BLHELI_S_SIZE].copy_from_slice(&block);
+        let mut flash = image.clone();
+        flash[0x3040..0x3070].fill(0xff);
+        flash[0x300c] = 0; // a setting of the owner, kept
+        let fw = SilabsFirmware {
+            image,
+            layout: "B_X_20".into(),
+        };
+        (flash, fw)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn restores_the_tags_of_a_blheli_s_esc() {
+        let (flash, fw) = untagged_bb51();
+        let dump = |bytes: &[u8]| FlashDump {
+            index: 0,
+            signature: 0xe8b5,
+            bytes: bytes.to_vec(),
+            error: None,
+        };
+        // As the hardware check: the dump, the write and a read in one session.
+        let ((results, escs), after) = fake_fc(flash.clone(), false, true, true, |mut port| {
+            let mut s = Session::open(&mut port, Firmware::Betaflight, &|_| {}).unwrap();
+            let job = Job::restore_tags(&s.read_flash(0, |_| {}).unwrap(), &fw).unwrap();
+            (s.write_all(&[job], |_| {}), s.read_all(|_| {}))
+        });
+        assert!(results[0].1.is_ok(), "{results:?}");
+        let after = after.unwrap();
+        assert_eq!(&after[0x3040..0x3070], &fw.image[0x3040..0x3070], "the tags are back");
+        assert_eq!(after[0x300c], 0, "the settings of the ESC stay");
+        let mut expected = flash.clone();
+        expected[0x3040..0x3070].copy_from_slice(&fw.image[0x3040..0x3070]);
+        assert_eq!(after, expected, "nothing else changes");
+        let esc = escs[0].as_ref().unwrap();
+        assert_eq!(
+            esc.file_name.as_deref(),
+            Some("B_X_20"),
+            "the ESC reads as BLHeli_S again"
+        );
+
+        let mut other_code = flash.clone();
+        other_code[0x100] ^= 1;
+        let mut tagged = flash.clone();
+        tagged[0x3040] = b'#';
+        let mut version = flash.clone();
+        version[0x3001] = 6;
+        let mut part = dump(&flash);
+        part.error = Some("at 0x2000".into());
+        for (d, error) in [
+            (dump(&other_code), "other firmware"),
+            (dump(&tagged), "has its tags"),
+            (dump(&version), "firmware version"),
+            (dump(&flash[..0x2000]), "not complete"),
+            (part, "not complete"),
+        ] {
+            let err = Job::restore_tags(&d, &fw).err().unwrap_or_default();
+            assert!(err.contains(error), "{error}: {err}");
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn no_blheli_s_erase_when_the_page_holds_other_data() {
@@ -2898,6 +3002,50 @@ pub(crate) mod hardware {
             path.display()
         );
         assert_eq!(dump.error, None);
+    }
+
+    /// Puts the tags of a BLHeli_S release file back into one ESC (TODO.md 3.2, step 3). WRITES to the ESC, only with
+    /// OXIDE_WRITE=restore-tags. OXIDE_HEX is the release file, OXIDE_ESC the ESC (1 is the first). The whole flash
+    /// goes into the backup folder first.
+    #[test]
+    #[ignore = "writes to an ESC"]
+    fn restore_tags() {
+        assert_eq!(
+            std::env::var("OXIDE_WRITE").as_deref(),
+            Ok("restore-tags"),
+            "a write needs OXIDE_WRITE"
+        );
+        let hex = std::env::var("OXIDE_HEX").expect("OXIDE_HEX");
+        let index = std::env::var("OXIDE_ESC")
+            .ok()
+            .and_then(|e| e.parse::<u8>().ok())
+            .unwrap_or(1)
+            .saturating_sub(1);
+        let firmware = if port().contains("Betaflight") {
+            Firmware::Betaflight
+        } else {
+            Firmware::ArduPilot
+        };
+        let text = std::fs::read_to_string(&hex).unwrap();
+        let link = link();
+        let t = Instant::now();
+        let mut port = link.raw().unwrap();
+        let mut session = Session::open(&mut port, firmware, &progress(t)).unwrap();
+        let dump = session.read_flash(index, progress(t)).unwrap();
+        eprintln!("backup: {}", save_dump(&dump).unwrap().display());
+        let fw = silabs_hex(&hex, &text, dump.signature).unwrap();
+        let job = Job::restore_tags(&dump, &fw).unwrap();
+        save_backups(std::slice::from_ref(&job)).unwrap();
+        let results = session.write_all(&[job], progress(t));
+        let esc = session.read_all(progress(t)).remove(usize::from(index));
+        drop(session);
+        eprintln!(
+            "ESC {}: write {:?}, now {:?}",
+            index + 1,
+            results[0].1.as_ref().map(|_| "ok"),
+            esc.map(|e| e.file_name)
+        );
+        assert!(results[0].1.is_ok());
     }
 
     #[test]

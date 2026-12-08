@@ -175,7 +175,6 @@ come from the ESC configurator (stylesuxx/esc-configurator, `src/sources/Bluejay
 3. Write a startup tune from the user interface, power-cycle the ESC and listen.
 4. On an EFM8BB51 ESC: the settings are at 0x3000 with a 2048-byte page. The 4-way erase counts 512-byte units
    (ArduPilot: address = page << 9), thus Oxide sends 24. Make sure that the read works before a write.
-
 5. Layout 209 (Bluejay 0.22): set the PWM frequency to dynamic, change the two thresholds, and make sure that the
    ESC configurator shows the same values. On an ESC with an LED (layout names E, J, M, Q, U), set a colour.
 
@@ -249,8 +248,9 @@ Still to do:
 
 ### 1.8 Windows
 
-The portable exe operates on Windows. Do the tests 1.1 to 1.6 on Windows 10 and Windows 11. Make sure that the exe shows its icon and that no console window opens. Under Wine, the exe started only with
-`WGPU_BACKEND=vulkan`, because the Direct3D 12 shader compiler of Wine is not complete.
+The portable exe operates on Windows. Do the tests 1.1 to 1.6 on Windows 10 and Windows 11. Make sure that the exe
+shows its icon and that no console window opens. Under Wine, the exe started only with `WGPU_BACKEND=vulkan`, because
+the Direct3D 12 shader compiler of Wine is not complete.
 
 Send RTP/H.264 video from the camera of a real vehicle to UDP port 5600. Make sure that the video shows. On
 Linux, the openh264 build decoded test streams from x264 (Baseline, Main and High profile, up to 1080p), but the
@@ -298,8 +298,6 @@ against a simulated u-blox receiver on a pseudo-terminal only.
 
 ### 2.1 Missing functions
 
-- ESC (AM32): chips with more than 64 KB of flash (STM32G431). They need the v3 device information of the
-  bootloader for the settings address. Oxide refuses their signature.
 - SiK radio firmware. At this time, only flight controllers with the PX4 bootloader can be flashed.
 - ExpressLRS MAVLink link:
   - Windows: the serialport crate sets DTR on open. The ELRS documentation tells QGroundControl users on Windows to
@@ -308,18 +306,10 @@ against a simulated u-blox receiver on a pseudo-terminal only.
     for each serial link. Linux sets DTR for a short time on each open; the ELRS documentation tells that Linux
     operates without a change.
   - A preset "ExpressLRS TX (460800)" in Add a link.
-- Corridor and structure scans in the Plan view. A `.plan` file keeps a survey or a corridor scan of
-  QGroundControl only as its waypoints, and a survey made here is not kept as an editable area. Concave survey
-  areas are flown across their gaps.
-- Camera settings from the camera definition file (exposure, zoom, storage format), and more than one camera.
-- The geometry editor (motor positions and directions) and the per-output slider test of the PX4 Actuators page.
-  At this time, Setup, Outputs sets the function and the limits of each output.
-- RTK base station: other receivers than u-blox (Septentrio, Trimble, Quectel).
 - RTSP and H.265 video in the Windows package. At this time, it receives only RTP/H.264 on UDP.
 - OpenIPC:
-  - The built-in RTL8812AU driver: the IQ calibration of rtw88. The dynamic gain (DIG) is ported with the limits
-    of rtw88 in monitor mode (IGI 0x1C to 0x2A). Examine the range against the kernel driver. Other chips of OpenIPC ground stations (RTL8812EU, RTL8731BU) need the kernel
-    path. macOS is not examined.
+  - The built-in RTL8812AU driver: the dynamic gain (DIG) uses the limits of rtw88 in monitor mode (IGI 0x1C to
+    0x2A). Examine the range against the kernel driver.
   - The MAVLink uplink (WFB-ng radio port 144). It needs the transmit path: frame injection for a kernel driver,
     the TX side of the built-in driver. At this time, Oxide receives the video (radio port 0) and the telemetry
     (radio port 16) of the default link ID 7669206.
@@ -327,16 +317,6 @@ against a simulated u-blox receiver on a pseudo-terminal only.
     test camera sent no frames on radio port 16. The frames of the other channel were the tunnel (radio port 0x20).
   - Examine the signal in dBm against the kernel driver (radiotap) and against wfb-ng. The SNR is not shown.
   - A channel scan to find the camera.
-- Formation synchronisation without the ground station. At this time, the ground station corrects the speed of
-  the followers. If the link is lost, the vehicles fly their missions without corrections. Possible methods:
-  - An ArduPilot Lua script on each vehicle that flies a timetable against GNSS time. Upload the script and the
-    timetable with MAVLink FTP. PX4 has no scripts: it needs a companion computer or a custom firmware.
-  - ArduCopter Follow mode (`FOLL_OFS_TYPE` = 1, offset relative to the leader heading) and PX4 Follow Target.
-    The followers then follow the leader position, not a mission. The speed changes in curves are not used.
-  - A start at a set GNSS time (`NAV_DELAY` with a UTC time, ArduCopter only). Make sure that a start time near
-    midnight UTC does not wrap to the next day.
-  - Position targets streamed from the ground station (`SET_POSITION_TARGET_GLOBAL_INT`). PX4 Offboard mode
-    starts a failsafe when the stream stops.
 - Formation speed control: the leader is never slowed. If a follower is at its maximum speed and still falls
   behind, the formation stretches. Slow the leader as well.
 
@@ -351,23 +331,22 @@ against a simulated u-blox receiver on a pseudo-terminal only.
 
 ## 3. Future work
 
-### 3.1 PX4 mode and ArduPilot mode
+### 3.1 ArduPilot and PX4
 
-OxideGroundControl must replace ArduPilot's Mission Planner for ArduPilot users. Thus, add a dedicated mode for
-each autopilot. The mode selects the setup pages, the parameter groups, the flight modes and the mission items of
-that autopilot. QGroundControl is the reference for PX4 mode. Mission Planner is the reference for ArduPilot mode.
+Oxide has no separate mode for each autopilot. Each page shows the setup, the parameters, the flight modes and the
+mission items of the connected autopilot. For ArduPilot, Oxide must do the work of Mission Planner. For PX4, it must
+do the work of QGroundControl. Still to do:
 
-ArduPilot mode needs these Mission Planner functions:
+- ArduPilot mission items: DO_JUMP and the conditional commands (CONDITION_DELAY, CONDITION_DISTANCE,
+  CONDITION_YAW). At this time, the Plan view adds waypoint, spline, takeoff, loiter, land and return only.
+- MAVLink signing (SETUP_SIGNING), for ArduPilot and for PX4.
+- A log browser: charts of each field of a DataFlash or ULog file. The flight review shows a fixed set of charts.
 
-- DataFlash log download, graphs and analysis: done (Setup, Logs and the flight review). A log browser in the
-  application (charts of any field) is not done.
-- All ArduPilot setup pages: MAVLink signing. Servo outputs, rangefinder, airspeed, optical flow and OSD are done.
-- Mission items of ArduPilot only (DO_JUMP and the conditional commands), splines, and the auto grid.
-- OxideSim started from the application (refer to the TODO.md of OxideSim).
+### 3.2 Other planned features
 
-PX4 mode: the parameter documentation comes from the vehicle (COMPONENT_METADATA and MAVLink FTP), with the
-groups of the file. Changes wait for "Write", as in ArduPilot mode. Still to do:
+The README roadmap gives these features. They have no design yet.
 
-- Decide if PX4 mode sends each change at once, as QGroundControl does.
-- Older PX4 releases (before 1.13) send COMPONENT_INFORMATION, not COMPONENT_METADATA. They get no documentation.
-
+- Betaflight over MSP: setup, ESC settings, OSD, Blackbox logs in the flight review, firmware. `src/esc.rs` has
+  the MSP v1 frames.
+- A flight logbook, preflight checklists, Remote ID and ArduPilot Lua scripts (upload with MAVLink FTP).
+- A macOS package.

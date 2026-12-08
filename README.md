@@ -5,7 +5,8 @@
 <h1 align="center">OxideGroundControl</h1>
 
 <p align="center">
-  A native ground control station for PX4 and ArduPilot, written in Rust. No Qt.
+  OxideGroundControl (OGroundControl, or OGC for short) is a native ground control station for PX4 and ArduPilot,
+  written in Rust. No Qt.
 </p>
 
 <p align="center">
@@ -32,10 +33,10 @@
 <p align="center"><sub>Three Holybro X500 in ArduCopter SITL from <a href="https://github.com/Reutertu3/oxidesim">OxideSim</a>. Vehicle 1 hovers at 20 m.</sub></p>
 
 > [!NOTE]
-> Oxide is in active development. The main ground functions operate on two real ArduPilot flight controllers:
+> OGC is in active development. The main ground functions operate on two real ArduPilot flight controllers:
 > connection, parameters, sensor calibration, arm, disarm, flight modes, firmware flash, ESC settings and a
 > DroneBridge telemetry link, on Linux and on Windows. Refer to [Tests on real hardware](#tests-on-real-hardware).
-> Flight and missions were tested in SITL only.
+> Live tests with OGC in the loop, for example missions and formation flights, are not done yet.
 > The tests that are still open are in [TODO.md](TODO.md).
 
 ## Reel
@@ -92,7 +93,7 @@ Click the GPS, Battery, Telemetry or RC link readout in the top bar to open its 
 
 ```mermaid
 flowchart LR
-    oxide["Oxide"]
+    oxide["OGC"]
     fc1["Flight controller"]
     gnd["DroneBridge ground unit"]
     air["DroneBridge air unit"]
@@ -117,8 +118,8 @@ flowchart LR
     class oxide ground
 ```
 
-Oxide sends the RTCM corrections to all vehicles. A telemetry radio adds its signal values (RADIO_STATUS) to the
-link. Oxide shows them in the top bar and in the Telemetry radio window.
+OGC sends the RTCM corrections to all vehicles. A telemetry radio adds its signal values (RADIO_STATUS) to the
+link. OGC shows them in the top bar and in the Telemetry radio window.
 
 </details>
 
@@ -137,7 +138,7 @@ link. Oxide shows them in the top bar and in the Telemetry radio window.
   </tr>
 </table>
 
-The ESC settings use the ArduPilot pass-through. Oxide does these steps:
+The ESC settings use the ArduPilot pass-through. OGC does these steps:
 
 ```mermaid
 flowchart TD
@@ -189,7 +190,7 @@ flowchart TD
 
 </details>
 
-The vehicles did not fly in these tests. Test a function with motors only with the propellers removed.
+Test a function with motors only with the propellers removed.
 
 ### Results
 
@@ -211,7 +212,7 @@ The vehicles did not fly in these tests. Test a function with motors only with t
 | OSD | Read of an HD MSP DisplayPort layout (50 × 18) into the editor | ✅ |
 | NTRIP | Mountpoint list of a public caster; RTCM messages of a real network as test data | ✅ |
 | RTK fix with an RTK receiver | | ⏳ Not tested |
-| Flight, missions, video | | ⏳ Not tested |
+| Missions, formation flight, live video | | ⏳ Not tested |
 
 > [!IMPORTANT]
 > Test a new function on the ground first, with the propellers removed. The procedures for the open tests are in
@@ -220,71 +221,15 @@ The vehicles did not fly in these tests. Test a function with motors only with t
 
 ## Roadmap
 
-The roadmap shows the features in the order of the work. [TODO.md](TODO.md) has the details of each item. The
-order can change: tell us what you need in the [issues](https://github.com/Reutertu3/oxidegroundcontrol/issues).
+Planned features. [TODO.md](TODO.md) has the details. Tell us what you need in the
+[issues](https://github.com/Reutertu3/oxidegroundcontrol/issues).
 
-```mermaid
-flowchart LR
-    ap["<b>Next</b><br>ArduPilot mode<br>and PX4 mode"]
-    bf["<b>Next</b><br>Betaflight"]
-    later["<b>Later</b><br>Tools, Plan<br>and macOS"]
-    ap --> later
-    bf --> later
-
-    classDef next fill:#B34C2A,stroke:#B34C2A,color:#F7EDDC
-    class ap,bf next
-```
-
-### Next: ArduPilot mode and PX4 mode
-
-Oxide must replace Mission Planner for ArduPilot users. A mode for each autopilot selects the setup pages, the
-parameter groups, the flight modes and the mission items of that autopilot.
-
-- [ ] ArduPilot mission items: DO_JUMP, the conditional commands and splines
-- [ ] MAVLink signing in Setup
-- [ ] A log browser in the application: a chart of each field of a log
-- [ ] ExpressLRS as a MAVLink link: a 460800 baud preset, and "DTR low" for TX modules on Windows
-- [ ] Firmware for SiK radios
-- [ ] AM32 ESCs with 128 KB flash (STM32G431)
-- [ ] H.265 and RTSP video in the Windows package
-
-### Next: Betaflight
-
-Betaflight uses MSP for all of its configuration. Oxide already sends MSP to the flight controller for the ESC
-pass-through, and many parts of Oxide apply to a Betaflight quad without large changes:
-
-| Part | Oxide has | Betaflight needs |
-| --- | --- | --- |
-| Link | MSP v1 frames | MSP v2, and the status, attitude and battery messages |
-| ESC | BLHeli 4-way pass-through (MSP 245): AM32, BLHeli_S and Bluejay | The same pass-through, without MAVLink before it |
-| OSD | Layout editor for analogue, SD and HD MSP DisplayPort | The Betaflight OSD items and profiles |
-| Logs | Flight review with the gyro spectrum and a notch suggestion | A decoder for Blackbox `.bbl` logs |
-| Firmware | PX4 serial bootloader | STM32 DFU and the Betaflight cloud build |
-
-The steps:
-
-1. **Connect:** find Betaflight on USB. Show the status, the attitude, the battery and the arming flags, in words:
-   why the quad does not arm.
-2. **Backup:** a CLI window. Oxide saves a `diff all` before each write, and restores it with one click.
-3. **ESC:** the ESC tab of Oxide through Betaflight.
-4. **Setup:** ports, receiver, modes, PID and rates, filters, motor order and direction, VTX.
-5. **Blackbox:** Blackbox logs in the flight review, with the filter review and the notch suggestion.
-6. **Firmware:** flash a Betaflight cloud build through DFU.
-
-INAV also uses MSP. It can follow when Betaflight operates.
-
-### Later
-
-- [ ] A macOS package
-- [ ] A flight logbook from the downloaded logs: flight time and battery cycles for each vehicle
-- [ ] Preflight checklists for each vehicle
-- [ ] Remote ID: the status and the settings of OpenDroneID
-- [ ] ArduPilot Lua scripts: edit, upload and start them through MAVLink FTP
-- [ ] Corridor and structure scans in the Plan view
-- [ ] Camera settings from the camera definition file, and more than one camera
-- [ ] Formation flight without the ground station: a timetable in an ArduPilot Lua script
-- [ ] OpenIPC: MAVLink to the vehicle (WFB-ng transmit path), a channel scan, and RTL8812EU adapters
-- [ ] RTK base stations from Septentrio, Trimble and Quectel
+- [ ] **Betaflight** over MSP: setup, ESC settings, OSD, Blackbox logs in the flight review, firmware
+- [ ] **ArduPilot and PX4**: ArduPilot mission items (DO_JUMP, conditions), MAVLink signing, a log browser
+- [ ] **Tools**: flight logbook, preflight checklists, Remote ID, ArduPilot Lua scripts
+- [ ] **Links**: ExpressLRS as a MAVLink link, SiK radio firmware
+- [ ] **Video**: OpenIPC uplink and channel scan, H.265 and RTSP on Windows
+- [ ] **macOS** package
 
 ## Download
 
@@ -313,18 +258,18 @@ The default build uses GStreamer for video. Install its development packages fir
 
 ### OpenIPC video
 
-Oxide receives an OpenIPC camera with a Wi-Fi adapter in monitor mode. It does the work of `wfb_rx` (session key,
+OGC receives an OpenIPC camera with a Wi-Fi adapter in monitor mode. It does the work of `wfb_rx` (session key,
 decryption, FEC) and decodes H.264 or H.265. There are two types of adapter in the list:
 
-- **RTL8812AU on USB (built-in driver):** Oxide operates the adapter itself, on Linux and Windows. It needs no
+- **RTL8812AU on USB (built-in driver):** OGC operates the adapter itself, on Linux and Windows. It needs no
   administrator rights after one preparation step:
   - Linux: select the adapter in Settings, Video, and push "Allow USB access…". After one administrator password
-    prompt, Oxide writes `/etc/udev/rules.d/70-oxide-rtl8812au.rules`. The rule gives the user of the local session
+    prompt, OGC writes `/etc/udev/rules.d/70-oxide-rtl8812au.rules`. The rule gives the user of the local session
     access to the adapter (`TAG+="uaccess"`, with systemd-logind or elogind). On a system without logind, change
     `TAG+="uaccess"` to `MODE="0666"` in that file: then all users get access.
-    While Oxide receives, the kernel driver releases the adapter. It gets the adapter back when the video stops.
+    While OGC receives, the kernel driver releases the adapter. It gets the adapter back when the video stops.
   - Windows: install the WinUSB driver for the adapter with [Zadig](https://zadig.akeo.ie/).
-- **A network interface (Linux):** any adapter with a kernel driver that has monitor mode. Oxide asks for the
+- **A network interface (Linux):** any adapter with a kernel driver that has monitor mode. OGC asks for the
   administrator password and starts itself as root with `pkexec` only to set the adapter to monitor mode and to read
   its frames. NetworkManager stops to manage the adapter.
 
@@ -332,14 +277,14 @@ decryption, FEC) and decodes H.264 or H.265. There are two types of adapter in t
 2. Keep the key field empty for the default OpenIPC key, or select the `gs.key` that pairs with the camera.
 3. Push Apply, then Play (▶) in the video panel. Play asks for the administrator password only for a network interface.
 
-Below the video, Oxide shows the codec, the picture size, the frame rate, the bit rate and, for OpenIPC, the signal
+Below the video, OGC shows the codec, the picture size, the frame rate, the bit rate and, for OpenIPC, the signal
 in dBm, the loss after FEC and the fragments that FEC put back. Settings, Video, Information turns this line off.
 
 The MAVLink telemetry of the camera (WFB-ng radio port 16) goes to UDP port 14550 on this computer, where the
-"UDP port 14550" link of Connections receives it. The link is receive only: Oxide shows the vehicle, but it cannot
+"UDP port 14550" link of Connections receives it. The link is receive only: OGC shows the vehicle, but it cannot
 send commands or read parameters through it. The camera sends MAVLink only with this setup:
 - On the camera, in `/etc/wfb.yaml`: `router: mavfwd` and `serial:` the UART to the flight controller (for example
-  `ttyS2`). Without `router`, OpenIPC uses msposd, which sends MSP for the OSD. Oxide does not forward MSP.
+  `ttyS2`). Without `router`, OpenIPC uses msposd, which sends MSP for the OSD. OGC does not forward MSP.
 - On the flight controller: that serial port in MAVLink 2 at the baud rate of the camera (ArduPilot:
   `SERIALn_PROTOCOL` 2, `SERIALn_BAUD` 115).
 
@@ -351,7 +296,7 @@ To make the release packages, refer to [packaging/README.md](packaging/README.md
 
 ## Report a bug
 
-1. In Settings, General, set "Record to a file" in the Diagnostic log row. Oxide then writes its log to the
+1. In Settings, General, set "Record to a file" in the Diagnostic log row. OGC then writes its log to the
    `logs` folder of its data folder (`~/.local/share/oxide-gcs` or `%APPDATA%\oxide-gcs`), also up to a crash.
 2. Do the steps that cause the problem again.
 3. Push "Save bug report…". The report has the version, the system, the links, the vehicles, the video state and the
@@ -362,7 +307,7 @@ To make the release packages, refer to [packaging/README.md](packaging/README.md
 ## Flight review
 
 Open a log in Settings, General, Flight review, or in Setup, Logs, "Review a log file…". You can also drop a `.bin`
-or `.ulg` file on the window. Oxide writes the report to the `reviews` folder of its data folder and opens it in
+or `.ulg` file on the window. OGC writes the report to the `reviews` folder of its data folder and opens it in
 the web browser. The report has these parts:
 
 | Part | Content |
@@ -386,7 +331,7 @@ a PDF.
 | [CHANGELOG.md](CHANGELOG.md) | The changes in each release |
 | [TODO.md](TODO.md) | Tests on real hardware and work that is not done |
 | [DESIGN.md](DESIGN.md) | Fonts, colours and spacing of the interface |
-| [OPENIPC.md](OPENIPC.md) | How Oxide receives OpenIPC: adapter paths, WFB-ng format, FEC, telemetry, diagrams |
+| [OPENIPC.md](OPENIPC.md) | How OGC receives OpenIPC: adapter paths, WFB-ng format, FEC, telemetry, diagrams |
 | [testing/README.md](testing/README.md) | Automatic checks, UI screenshots and the safety rules for real vehicles |
 | [AGENTS.md](AGENTS.md) | Rules for contributors and coding agents |
 

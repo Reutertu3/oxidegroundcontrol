@@ -321,8 +321,9 @@ impl<'a> Session<'a> {
                         .map_err(|e| e.to_string())?;
                     continue;
                 };
-                // Answers to the keep-alive frames and late answers to earlier requests do not count.
-                if r.cmd != cmd || r.address != address {
+                // Answers to the keep-alive frames and late answers to earlier requests do not count. The answer to
+                // an erase has the page address that the flight controller computed.
+                if r.cmd != cmd || cmd != CMD_DEVICE_PAGE_ERASE && r.address != address {
                     continue;
                 }
                 if r.ack == ACK_OK {
@@ -2073,7 +2074,8 @@ mod tests {
                         let size = if flash.len() > 0x2000 { 2048 } else { 512 };
                         let page = usize::from(params[0]) * 512 / size * size;
                         flash[page..page + size].fill(0xff);
-                        reply(cmd, 0, &[0])
+                        // Betaflight and ArduPilot answer with the address they computed.
+                        reply(cmd, u16::from(params[0]) * 512, &[0])
                     }
                     // SiLabs flash: programming clears bits only, so a write needs the erase first.
                     CMD_DEVICE_WRITE if silabs => {

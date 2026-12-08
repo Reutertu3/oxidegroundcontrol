@@ -40,7 +40,7 @@ All important changes to OxideGroundControl are in this file. The format follows
 - **Windows (openh264):** No conversion of a picture while the video is not visible.
 
 ### Fixed
-- The detached video window stays open in all views. Before, it closed when you opened a view other than Fly.
+- **Video:** The detached video window stays open in all views. Before, it closed when you opened a view other than Fly.
 
 - **Video:** After some changes of the stream (seen for 4:2:0 to 4:4:4), the VA-API decoder failed on each picture
   and the video stayed frozen. Oxide now makes the decoder again when it gives no picture for 2 s.

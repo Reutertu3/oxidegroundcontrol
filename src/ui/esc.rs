@@ -87,6 +87,12 @@ impl App {
         }
         let escs = &sh.esc.escs;
         self.sync_esc_edits(escs);
+        // A mix of firmwares or settings layouts gets no change: a setting can mean another thing on each.
+        let mismatch = (!escs.is_empty()).then(|| esc::mismatch(escs)).flatten();
+        let can_change = ready && mismatch.is_none();
+        if mismatch.is_some() {
+            self.esc_edit.iter_mut().for_each(|e| e.selected = false);
+        }
         let jobs: Vec<_> = escs
             .iter()
             .zip(&self.esc_edit)
@@ -114,7 +120,10 @@ impl App {
         let tune_error = self.esc_edit.iter().any(|e| e.tune_error.is_some());
         ui.horizontal(|ui| {
             if ui
-                .add_enabled(ready && !jobs.is_empty() && !tune_error, egui::Button::new("Write"))
+                .add_enabled(
+                    can_change && !jobs.is_empty() && !tune_error,
+                    egui::Button::new("Write"),
+                )
                 .clicked()
             {
                 match jobs.into_iter().collect::<Result<Vec<_>, _>>() {
@@ -146,7 +155,10 @@ impl App {
                 self.esc_error = save_configuration(escs, &file).err().filter(|e| !e.is_empty());
             }
             if ui
-                .add_enabled(ready && !escs.is_empty(), egui::Button::new("Restore configuration…"))
+                .add_enabled(
+                    can_change && !escs.is_empty(),
+                    egui::Button::new("Restore configuration…"),
+                )
                 .on_hover_text("Writes a saved configuration to all ESCs.")
                 .clicked()
             {
@@ -160,6 +172,18 @@ impl App {
             }
         });
         self.esc_status(ui, sh);
+        if let Some(m) = &mismatch {
+            ui.label(
+                RichText::new(format!(
+                    "⚠ Oxide changes no settings until all ESCs are read and have the same firmware and settings \
+                     layout. {m}."
+                ))
+                .color(theme::caution()),
+            );
+            if ui.button("Open ESC firmware").clicked() {
+                self.setup_tab = super::setup::Tab::EscFirmware;
+            }
+        }
         if connected || running {
             ui.label(theme::caption(
                 "MAVLink pauses while the ESCs are connected, so the vehicle shows as lost. The ESCs load written \
@@ -179,15 +203,17 @@ impl App {
             ui.add_space(theme::SPACE_2);
         }
         if self.esc_tunes && tunes {
-            ui.add_enabled_ui(ready, |ui| self.esc_tune_editor(ui));
+            ui.add_enabled_ui(can_change, |ui| self.esc_tune_editor(ui));
             return;
         }
-        let restore = ui.add_enabled_ui(ready, |ui| self.esc_cards(ui, escs, ready)).inner;
+        let restore = ui
+            .add_enabled_ui(can_change, |ui| self.esc_cards(ui, escs, can_change))
+            .inner;
         if let Some(job) = restore {
             self.manager.send(Command::WriteEscs(vec![job]));
         }
         if self.esc_edit.iter().any(|e| e.selected) {
-            ui.add_enabled_ui(ready, |ui| self.esc_groups(ui));
+            ui.add_enabled_ui(can_change, |ui| self.esc_groups(ui));
         } else if !escs
             .iter()
             .any(|e| e.as_ref().is_ok_and(|e| esc::editable(&e.settings).is_ok()))
@@ -271,6 +297,8 @@ impl App {
         };
         ui.add_space(theme::SPACE_2);
         let mut flash = None;
+        // The ESCs that do not have the firmware and settings layout of the file.
+        let mut others = Vec::new();
         let confirmed = self.esc_flash.confirmed;
         egui::Grid::new("esc_firmware")
             .num_columns(4)
@@ -284,6 +312,7 @@ impl App {
                 for (i, esc) in sh.esc.escs.iter().enumerate() {
                     ui.label(format!("ESC {}", i + 1));
                     let Ok(esc) = esc else {
+                        others.push((i + 1).to_string());
                         ui.label(theme::caption("Not read"));
                         ui.end_row();
                         continue;
@@ -296,6 +325,12 @@ impl App {
                         true => Ok(fw),
                         false => Err(format!("The file is for {}, the ESC is {layout}.", fw.layout)),
                     });
+                    if check
+                        .as_ref()
+                        .map_or(true, |fw| fw.version() != esc::version_text(&esc.settings))
+                    {
+                        others.push((i + 1).to_string());
+                    }
                     match &check {
                         Ok(fw) => ui.label(theme::data(format!("{}, {}", fw.name(), fw.layout))),
                         Err(e) => ui.label(RichText::new(format!("⚠ {e}")).color(theme::caution())),
@@ -311,6 +346,16 @@ impl App {
                     ui.end_row();
                 }
             });
+        if !others.is_empty() && sh.esc.escs.len() > 1 {
+            ui.label(
+                RichText::new(format!(
+                    "⚠ Flash all ESCs with this file. Until all ESCs have the same firmware and settings layout, \
+                     the ESC tab changes no settings. Not yet: ESC {}.",
+                    others.join(", ")
+                ))
+                .color(theme::caution()),
+            );
+        }
         ui.add_space(theme::SPACE_2);
         ui.checkbox(
             &mut self.esc_flash.confirmed,

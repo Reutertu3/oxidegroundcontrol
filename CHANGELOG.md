@@ -16,6 +16,11 @@ All important changes to OxideGroundControl are in this file. The format follows
   keeps the bootloader reachable after an interrupted flash, except in two short windows. The settings go back to
   the defaults of the firmware.
 
+### Changed
+- **ESC settings:** Oxide changes no ESC settings until all ESCs are read and have the same firmware, version and
+  settings layout. A setting can have the same position and name in two firmwares, but another meaning. The ESC tab
+  tells which ESC has which firmware, and the ESC firmware tab tells which ESCs still need the file.
+
 ### Fixed
 - **ESC settings:** Before the end of a session, Oxide resets each ESC that it connected to, as the ESC configurators
   do. Before, the ESCs stayed in their bootloader and got the motor signal as bootloader input. On a Betaflight

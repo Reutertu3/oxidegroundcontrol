@@ -1707,6 +1707,33 @@ impl Job {
 }
 
 /// The blocks of all ESCs in ESC order: the configuration file. Fails when an ESC was not read.
+/// Why Oxide changes no settings of these ESCs, or None when all were read and have the same firmware, version and
+/// settings layout. Settings of a mix can have the same offset and name but another meaning.
+pub fn mismatch(escs: &[Result<EscInfo, String>]) -> Option<String> {
+    let mut groups: Vec<(String, Vec<String>)> = Vec::new();
+    for (i, esc) in escs.iter().enumerate() {
+        let kind = match esc {
+            Ok(e) => version_text(&e.settings).map_or_else(
+                || "unknown settings".into(),
+                |(f, l)| format!("{f}, {}", l.to_lowercase()),
+            ),
+            Err(_) => "not read".into(),
+        };
+        match groups.iter_mut().find(|(k, _)| *k == kind) {
+            Some((_, n)) => n.push((i + 1).to_string()),
+            None => groups.push((kind, vec![(i + 1).to_string()])),
+        }
+    }
+    let unread = groups.iter().any(|(k, _)| k == "not read" || k == "unknown settings");
+    (groups.len() > 1 || unread).then(|| {
+        groups
+            .iter()
+            .map(|(k, n)| format!("ESC {}: {k}", n.join(", ")))
+            .collect::<Vec<_>>()
+            .join("; ")
+    })
+}
+
 pub fn configuration(escs: &[Result<EscInfo, String>]) -> Result<Vec<u8>, String> {
     let size = escs
         .iter()
@@ -1716,6 +1743,13 @@ pub fn configuration(escs: &[Result<EscInfo, String>]) -> Result<Vec<u8>, String
     for (i, esc) in escs.iter().enumerate() {
         match esc {
             Ok(e) if size > 0 && e.settings.len() == size => file.extend_from_slice(&e.settings),
+            Ok(_) => {
+                return Err(
+                    "The ESCs have different firmware. Oxide saves a configuration only of ESCs with the same \
+                     firmware."
+                        .into(),
+                );
+            }
             _ => {
                 return Err(format!(
                     "Oxide did not read ESC {}. Read the ESC settings again.",
@@ -1798,12 +1832,17 @@ pub struct SilabsFirmware {
 impl SilabsFirmware {
     /// The firmware and its version, for example "Bluejay 0.21", from the settings in the file.
     pub fn name(&self) -> String {
+        self.version()
+            .map_or_else(|| "Unknown firmware".into(), |(name, _)| name)
+    }
+
+    /// The firmware and the settings layout, as [`version_text`] gives them for an ESC.
+    pub fn version(&self) -> Option<(String, String)> {
         let at = silabs_flash(self.signature).map_or(0, |(a, _)| usize::from(a));
         let block = |size: usize| self.image.get(at..at + size).unwrap_or_default();
         [BLUEJAY_SIZE, BLHELI_S_SIZE]
             .into_iter()
             .find_map(|size| version_text(block(size)))
-            .map_or_else(|| "Unknown firmware".into(), |(name, _)| name)
     }
 }
 
@@ -2945,6 +2984,45 @@ mod tests {
             let err = Job::restore_tags(&d, &fw).err().unwrap_or_default();
             assert!(err.contains(error), "{error}: {err}");
         }
+    }
+
+    #[test]
+    fn settings_change_only_when_all_escs_have_the_same_firmware_and_layout() {
+        let info = |settings: Vec<u8>| -> Result<EscInfo, String> {
+            Ok(EscInfo {
+                index: 0,
+                signature: 0xe8b5,
+                file_name: Some("B_X_20".into()),
+                settings,
+            })
+        };
+        let blheli = blheli_s_block();
+        let mut bluejay = vec![0xffu8; BLUEJAY_SIZE];
+        bluejay[..3].copy_from_slice(&[0, 21, 208]);
+        bluejay[0x40..0x60].copy_from_slice(b"#B_X_20#        #BLHELI$EFM8B51#");
+        assert_eq!(mismatch(&[info(blheli.clone()), info(blheli.clone())]), None);
+        assert_eq!(
+            mismatch(&[
+                info(bluejay.clone()),
+                info(bluejay.clone()),
+                info(blheli.clone()),
+                info(blheli.clone())
+            ]),
+            Some("ESC 1, 2: Bluejay 0.21, settings layout 208; ESC 3, 4: BLHeli_S 16.7, settings layout 33".into())
+        );
+        // The same firmware version with another settings layout is a mix too.
+        let mut other_layout = bluejay.clone();
+        other_layout[2] = 207;
+        assert!(mismatch(&[info(bluejay.clone()), info(other_layout)]).is_some());
+        assert_eq!(
+            mismatch(&[info(blheli.clone()), Err("refused".into())]),
+            Some("ESC 1: BLHeli_S 16.7, settings layout 33; ESC 2: not read".into())
+        );
+        assert!(
+            configuration(&[info(bluejay), info(blheli)])
+                .unwrap_err()
+                .contains("different firmware")
+        );
     }
 
     #[cfg(unix)]

@@ -879,6 +879,11 @@ impl eframe::App for App {
         let shared = Arc::clone(&self.manager.shared);
         let s = shared.lock().unwrap();
 
+        // A close stops an ESC flash at its middle: Oxide waits only a short time for the session on exit.
+        if s.esc.running.is_some() && ctx.input(|i| i.viewport().close_requested()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.esc_error = Some("Oxide closes only after the ESC step. Wait until it is complete.".into());
+        }
         self.follow_vehicles(&s);
         self.announce(&s);
         let empty = VehicleCtx::default();

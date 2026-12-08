@@ -497,6 +497,8 @@ impl Session<'_> {
 
     /// Reads the whole flash of one ESC, the bootloader included. Only reads: a backup before a firmware change.
     /// Stops at the first read that fails and keeps what it read before.
+    // The firmware flash of TODO.md 3.2 uses it; until then only the tests and the hardware checks do.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn read_flash(&mut self, index: u8, progress: impl Fn(String)) -> Result<FlashDump, String> {
         let (signature, _, _) = self.init(index)?;
         let size = flash_size(signature).ok_or(format!("unknown flash size (signature {signature:#06x})"))?;
@@ -508,7 +510,7 @@ impl Session<'_> {
         };
         while dump.bytes.len() < size {
             let at = dump.bytes.len();
-            if at % 0x1000 == 0 {
+            if at.is_multiple_of(0x1000) {
                 progress(format!(
                     "Reading the flash of ESC {}: {} of {} KB",
                     index + 1,
@@ -1652,6 +1654,8 @@ pub fn restore_all(escs: &[Result<EscInfo, String>], file: &[u8]) -> Result<Vec<
         .collect()
 }
 
+// The firmware flash of TODO.md 3.2 uses it; until then only the tests and the hardware checks do.
+#[cfg_attr(not(test), allow(dead_code))]
 /// The flash of a chip, in bytes from address 0 of the 4-way interface. It holds the bootloader, the firmware and
 /// the settings.
 pub fn flash_size(signature: u16) -> Option<usize> {
@@ -1664,6 +1668,8 @@ pub fn flash_size(signature: u16) -> Option<usize> {
     }
 }
 
+// The firmware flash of TODO.md 3.2 uses it; until then only the tests and the hardware checks do.
+#[cfg_attr(not(test), allow(dead_code))]
 /// The flash of one ESC as its bootloader reads it.
 pub struct FlashDump {
     pub index: u8,
@@ -1673,6 +1679,8 @@ pub struct FlashDump {
     pub error: Option<String>,
 }
 
+// The firmware flash of TODO.md 3.2 uses it; until then only the tests and the hardware checks do.
+#[cfg_attr(not(test), allow(dead_code))]
 /// Saves a flash dump in the backup folder and returns its path. The name tells the ESC, the chip and, for a
 /// dump that is not complete, "part".
 pub fn save_dump(dump: &FlashDump) -> Result<PathBuf, String> {

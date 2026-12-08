@@ -16,6 +16,7 @@
 </p>
 
 <p align="center">
+  <a href="#reel">Reel</a> ·
   <a href="#features">Features</a> ·
   <a href="#screenshots">Screenshots</a> ·
   <a href="#tests-on-real-hardware">Hardware tests</a> ·
@@ -29,6 +30,17 @@
 
 <p align="center"><sub>Three Holybro X500 in ArduCopter SITL from <a href="https://github.com/Reutertu3/oxidesim">OxideSim</a>. Vehicle 1 hovers at 20 m.</sub></p>
 
+## Reel
+
+<p align="center">
+  <a href="docs/reel/oxide-reel.mp4"><img src="docs/reel/poster.jpg" width="720" alt="Reel: the attitude indicator of Oxide in a close-up, with the caption Smooth attitude"></a>
+</p>
+
+<p align="center"><sub>Push the picture to open the reel (89 s, 1080p, 60 fps): arm and take-off of three vehicles, live graphs, smooth attitude, the three
+themes, OpenIPC video on a second screen, setup and parameters of a real MicoAir743 v2, flight review and settings. All pictures are
+recordings of Oxide. The vehicles are OxideSim SITL vehicles. The video is a recorded OpenIPC flight, sent again as
+RTP.</sub></p>
+
 > [!NOTE]
 > Oxide is in active development. The main ground functions operate on two real ArduPilot flight controllers:
 > connection, parameters, sensor calibration, arm, disarm, flight modes, firmware flash, ESC settings and a
@@ -40,7 +52,7 @@
 
 |  |  |
 | --- | --- |
-| **Fly** | Map, attitude, compass, telemetry, video, camera and gimbal. Each vehicle command needs a confirm click. |
+| **Fly** | Map, attitude, compass, telemetry, video, camera and gimbal. The instruments move smoothly also on a 2 Hz link. Each vehicle command needs a confirm click. |
 | **GPS, battery and radio** | Windows with values and graphs, from a click on the top-bar readouts. |
 | **Plan** | Missions, geofences, rally points, survey areas and formation flight <sup>experimental</sup>. QGC `.plan` and Mission Planner `.waypoints` files. |
 | **Setup** | Calibration, flight modes, frame, power, safety, rangefinder, airspeed and optical flow, motor test, outputs, tuning, gamepad and logs. |

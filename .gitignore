@@ -8,3 +8,6 @@
 
 # Tools of the live checks (testing/setup.sh)
 .tools/
+
+# Reel sources and tooling: the raw OpenIPC recording shows GPS coordinates
+/assets/reel/

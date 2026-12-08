@@ -29,6 +29,24 @@ pub(super) struct Grid {
     /// Rows from the bottom that NTSC does not show.
     pub ntsc_cut: i32,
     pub hd: bool,
+    /// The cells of the whole video frame: the grid is at its top left.
+    pub frame: (i32, i32),
+    /// OSD_OPTIONS bit 0: a decimal point goes into the cell of the digit before it.
+    pub pack: bool,
+}
+
+impl Grid {
+    /// OpenIPC (msposd) draws the HD 50 × 18 grid on 53 × 20 cells of the video, as measured on the test drone.
+    pub(super) fn on_openipc(self) -> Self {
+        if (self.cols, self.rows) == (50, 18) {
+            Self {
+                frame: (53, 20),
+                ..self
+            }
+        } else {
+            self
+        }
+    }
 }
 
 const MAX7456: f64 = 1.0;
@@ -41,6 +59,8 @@ pub(super) fn grid(osd_type: f64, osd_type2: f64, txt_res: f64, ntsc: bool) -> G
         rows: 16,
         ntsc_cut: 0,
         hd: false,
+        frame: (30, 16),
+        pack: false,
     };
     if osd_type == MSP_DISPLAYPORT || osd_type2 == MSP_DISPLAYPORT {
         // OSDn_TXT_RES, ArduPilot 4.4 and later.
@@ -49,12 +69,14 @@ pub(super) fn grid(osd_type: f64, osd_type2: f64, txt_res: f64, ntsc: bool) -> G
                 cols: 50,
                 rows: 18,
                 hd: true,
+                frame: (50, 18),
                 ..sd
             },
             2 => Grid {
                 cols: 60,
                 rows: 22,
                 hd: true,
+                frame: (60, 22),
                 ..sd
             },
             _ => sd,
@@ -155,11 +177,21 @@ pub(super) fn shape(item: &str) -> ((i32, i32), Vec<&'static str>) {
     }
 }
 
-/// The cells of a sample line: one character, or one "{symbol}". A space is an empty cell.
-fn cells(line: &str) -> Vec<String> {
-    let mut out = Vec::new();
+/// The cells of a sample line: one character, or one "{symbol}". A space is an empty cell. With `pack`, a decimal
+/// point goes into the cell of the digit before it.
+fn cells(line: &str, pack: bool) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
     let mut chars = line.chars();
     while let Some(c) = chars.next() {
+        if pack
+            && c == '.'
+            && let Some(last) = out.last_mut()
+            && last.len() == 1
+            && last.bytes().all(|b| b.is_ascii_digit())
+        {
+            last.push('.');
+            continue;
+        }
         out.push(match c {
             '{' => chars.by_ref().take_while(|c| *c != '}').collect(),
             c => c.to_string(),
@@ -179,34 +211,36 @@ fn msp_only(item: &str) -> bool {
 }
 
 /// The cells of an item at (x, y): the first column and row, the width and the height.
-fn extent(item: &str, x: i32, y: i32) -> (i32, i32, i32, i32) {
+fn extent(item: &str, x: i32, y: i32, pack: bool) -> (i32, i32, i32, i32) {
     let ((dx, dy), lines) = shape(item);
-    let width = lines.iter().map(|l| cells(l).len()).max().unwrap_or(item.len()) as i32;
+    let width = lines.iter().map(|l| cells(l, pack).len()).max().unwrap_or(item.len()) as i32;
     (x + dx, y + dy, width.max(1), (lines.len() as i32).max(1))
 }
 
 /// (X, Y) on `grid` for an item: (X, Y) and the first cell of the item are on the grid. ArduPilot does not cut
-/// an item at the edge: the video system shows or cuts the cells past it (OpenIPC shows more than 50 columns).
+/// an item at the edge: the video system shows or cuts the cells past it (OpenIPC shows 53 columns).
 pub(super) fn clamp(item: &str, x: i32, y: i32, grid: Grid) -> (i32, i32) {
-    let (x0, y0, ..) = extent(item, x, y);
+    let (x0, y0, ..) = extent(item, x, y, grid.pack);
     let fit = |pos: i32, first: i32, cells: i32| pos.min(cells - 1).max(pos - first).max(0);
     (fit(x, x0, grid.cols), fit(y, y0, grid.rows))
 }
 
-/// (X, Y) so that all cells of the item are on the grid, as far as the item fits.
+/// (X, Y) on the grid so that all cells of the item are in the video frame, as far as the item fits.
 fn fit_inside(item: &str, x: i32, y: i32, grid: Grid) -> (i32, i32) {
-    let (x0, y0, w, h) = extent(item, x, y);
-    let fit = |pos: i32, off: i32, size: i32, cells: i32| pos.min(cells - size - off).max(-off).max(0);
+    let (x0, y0, w, h) = extent(item, x, y, grid.pack);
+    let fit = |pos: i32, off: i32, size: i32, frame: i32, cells: i32| {
+        pos.min(frame - size - off).min(cells - 1).max(-off).max(0)
+    };
     (
-        fit(x, x0 - x, w, grid.cols),
-        fit(y, y0 - y, h, grid.rows - grid.ntsc_cut),
+        fit(x, x0 - x, w, grid.frame.0, grid.cols),
+        fit(y, y0 - y, h, grid.frame.1 - grid.ntsc_cut, grid.rows),
     )
 }
 
-/// True when cells of the item are past the right or the bottom edge of the grid.
+/// True when cells of the item are past the right or the bottom edge of the video frame.
 fn past_edge(item: &str, x: i32, y: i32, grid: Grid) -> bool {
-    let (x0, y0, w, h) = extent(item, x, y);
-    x0 + w > grid.cols || y0 + h > grid.rows - grid.ntsc_cut
+    let (x0, y0, w, h) = extent(item, x, y, grid.pack);
+    x0 + w > grid.frame.0 || y0 + h > grid.frame.1 - grid.ntsc_cut
 }
 
 /// The items of screen `n`: the names that have _EN, _X and _Y parameters.
@@ -312,12 +346,16 @@ impl App {
             self.osd_settings(ui, s, n);
             return;
         }
-        let grid = grid(
+        let mut grid = grid(
             osd_type,
             osd_type2,
             value(self, &p("TXT_RES")).unwrap_or(0.0),
             self.osd.ntsc,
         );
+        grid.pack = value(self, "OSD_OPTIONS").is_some_and(|o| o as i32 & 1 != 0);
+        if self.video_config.link == crate::video::Link::OpenIpc {
+            grid = grid.on_openipc();
+        }
         let docs = self.param_docs(ui.ctx(), s).0;
         let description = |item: &str| {
             docs.as_ref()
@@ -348,10 +386,10 @@ impl App {
             ui.horizontal_wrapped(|ui| {
                 ui.label(
                     theme::caption(format!(
-                        "{} items reach past the edge of the {} × {} grid. The video system can cut them.",
+                        "{} items reach past the edge of the video ({} × {} characters). The video system can cut them.",
                         past.len(),
-                        grid.cols,
-                        grid.rows - grid.ntsc_cut
+                        grid.frame.0,
+                        grid.frame.1 - grid.ntsc_cut
                     ))
                     .color(theme::caution()),
                 );
@@ -508,27 +546,31 @@ impl App {
         let margin = Vec2::new(4.0, 1.0);
         let width = ui.available_width().min(theme::OSD_PREVIEW);
         let aspect = if grid.hd { 9.0 / 16.0 } else { 3.0 / 4.0 };
-        let cell = Vec2::new(width / (grid.cols as f32 + margin.x), width * aspect / grid.rows as f32);
-        let (area, _) = ui.allocate_exact_size(
-            cell * (Vec2::new(grid.cols as f32, grid.rows as f32) + margin),
-            Sense::hover(),
-        );
-        let frame = Rect::from_min_size(area.min, cell * Vec2::new(grid.cols as f32, grid.rows as f32));
+        let (cols, rows) = (grid.frame.0 as f32, grid.frame.1 as f32);
+        let cell_x = width / (cols + margin.x);
+        let cell = Vec2::new(cell_x, cell_x * cols * aspect / rows);
+        let (area, _) = ui.allocate_exact_size(cell * (Vec2::new(cols, rows) + margin), Sense::hover());
+        let frame = Rect::from_min_size(area.min, cell * Vec2::new(cols, rows));
         let painter = ui.painter_at(area);
         painter.rect_filled(frame, theme::RADIUS_CONTROL, theme::OSD_VIDEO);
-        for c in 1..grid.cols {
+        for c in 1..grid.frame.0 {
             painter.vline(
                 frame.left() + c as f32 * cell.x,
                 frame.y_range(),
                 Stroke::new(1.0, theme::OSD_GRID),
             );
         }
-        for r in 1..grid.rows {
+        for r in 1..grid.frame.1 {
             painter.hline(
                 frame.x_range(),
                 frame.top() + r as f32 * cell.y,
                 Stroke::new(1.0, theme::OSD_GRID),
             );
+        }
+        if grid.frame != (grid.cols, grid.rows) {
+            // The cells of the frame that X and Y of ArduPilot do not reach.
+            let reach = Rect::from_min_size(frame.min, cell * Vec2::new(grid.cols as f32, grid.rows as f32));
+            painter.rect_stroke(reach, 0.0, Stroke::new(1.0, theme::OSD_REACH), egui::StrokeKind::Middle);
         }
         if grid.ntsc_cut > 0 {
             let top = frame.top() + (grid.rows - grid.ntsc_cut) as f32 * cell.y;
@@ -546,7 +588,7 @@ impl App {
         let at = |c: i32, r: i32| frame.min + Vec2::new(c as f32 * cell.x, r as f32 * cell.y);
 
         for (item, x, y) in shown {
-            let (x0, y0, w, h) = extent(item, *x, *y);
+            let (x0, y0, w, h) = extent(item, *x, *y, grid.pack);
             let rect = Rect::from_min_size(at(x0, y0), Vec2::new(w as f32 * cell.x, h as f32 * cell.y));
             let id = ui.scope_id().with(("osd_item", n, item.as_str()));
             let r = ui.interact(rect.intersect(area), id, Sense::click_and_drag());
@@ -594,12 +636,30 @@ impl App {
             // An item that this OSD type does not draw shows dimmed.
             let alpha = if msp_only(item) && !msp { 90 } else { 255 };
             for (row, line) in lines.iter().enumerate() {
-                for (col, text) in cells(line).into_iter().enumerate().filter(|(_, t)| t != " ") {
+                for (col, text) in cells(line, grid.pack).into_iter().enumerate().filter(|(_, t)| t != " ") {
                     let (c, r) = (x0 + col as i32, y0 + row as i32);
                     let centre = at(c, r) + cell / 2.0;
-                    if c >= grid.cols || r >= grid.rows - grid.ntsc_cut {
+                    if c >= grid.frame.0 || r >= grid.frame.1 - grid.ntsc_cut {
                         let outside = Rect::from_center_size(centre, cell);
                         painter.rect_filled(outside, 0.0, theme::warning().gamma_multiply(0.35));
+                    }
+                    let draw = |at: Pos2, text: &str, font: FontId| {
+                        for o in [
+                            Vec2::new(1.0, 0.0),
+                            Vec2::new(-1.0, 0.0),
+                            Vec2::new(0.0, 1.0),
+                            Vec2::new(0.0, -1.0),
+                        ] {
+                            let edge = Color32::from_black_alpha(alpha);
+                            painter.text(at + o, Align2::CENTER_CENTER, text, font.clone(), edge);
+                        }
+                        painter.text(at, Align2::CENTER_CENTER, text, font, Color32::from_white_alpha(alpha));
+                    };
+                    if let Some(digit) = text.strip_suffix('.').filter(|d| d.len() == 1) {
+                        // A packed decimal: the digit and a point at the right of its cell.
+                        draw(centre - Vec2::new(cell.x * 0.12, 0.0), digit, font.clone());
+                        draw(centre + Vec2::new(cell.x * 0.36, 0.0), ".", font.clone());
+                        continue;
                     }
                     // A symbol of several letters fits in its one cell.
                     let n = text.chars().count() as f32;
@@ -608,22 +668,7 @@ impl App {
                     } else {
                         font.clone()
                     };
-                    for o in [
-                        Vec2::new(1.0, 0.0),
-                        Vec2::new(-1.0, 0.0),
-                        Vec2::new(0.0, 1.0),
-                        Vec2::new(0.0, -1.0),
-                    ] {
-                        let edge = Color32::from_black_alpha(alpha);
-                        painter.text(centre + o, Align2::CENTER_CENTER, &text, font.clone(), edge);
-                    }
-                    painter.text(
-                        centre,
-                        Align2::CENTER_CENTER,
-                        &text,
-                        font,
-                        Color32::from_white_alpha(alpha),
-                    );
+                    draw(centre, &text, font);
                 }
             }
         }
@@ -650,11 +695,15 @@ impl App {
             }
         }
         ui.horizontal(|ui| {
-            ui.label(theme::caption(format!(
-                "{} × {} characters",
-                grid.cols,
-                grid.rows - grid.ntsc_cut
-            )));
+            let text = if grid.frame == (grid.cols, grid.rows) {
+                format!("{} × {} characters", grid.cols, grid.rows - grid.ntsc_cut)
+            } else {
+                format!(
+                    "{} × {} characters at the top left of the {} × {} of OpenIPC",
+                    grid.cols, grid.rows, grid.frame.0, grid.frame.1
+                )
+            };
+            ui.label(theme::caption(text));
             if let Some(item) = &self.osd.selected
                 && let Some((_, x, y)) = shown.iter().find(|(i, ..)| i == item)
             {
@@ -741,18 +790,21 @@ mod tests {
 
     #[test]
     fn a_symbol_is_one_cell() {
-        assert_eq!(cells(" 54{km/h}◂"), [" ", "5", "4", "km/h", "◂"]);
-        assert_eq!(extent("GSPEED", 0, 0).2, 6, "symbol, arrow and \"%3d%c\"");
-        assert_eq!(extent("GPSLAT", 0, 0).2, 13, "\"%c%4ld.%07ld\"");
+        assert_eq!(cells(" 54{km/h}◂", false), [" ", "5", "4", "km/h", "◂"]);
+        assert_eq!(cells("▮4.12V", true), ["▮", "4.", "1", "2", "V"], "OSD_OPTIONS bit 0");
+        assert_eq!(cells("v.1", true), ["v", ".", "1"], "only a digit takes the point");
+        assert_eq!(extent("GSPEED", 0, 0, false).2, 6, "symbol, arrow and \"%3d%c\"");
+        assert_eq!(extent("GPSLAT", 0, 0, false).2, 13, "\"%c%4ld.%07ld\"");
         assert_eq!(
-            extent("SIDEBARS", 0, 0),
+            extent("SIDEBARS", 0, 0, false),
             (0, 0, 21, 7),
             "the altitude bar starts at x + 16"
         );
     }
 
     /// The OSD of the test drone (ArduPilot 4.7, MSP DisplayPort, HD 50 x 18, OpenIPC): the editor keeps its
-    /// layout. Five items on the right reach one or two cells past column 50, and OpenIPC shows them.
+    /// layout. On 2026-12-08 its video showed the grid on 53 x 20 cells, with packed decimals (OSD_OPTIONS 1): the
+    /// items on the right end in column 50 (CURRENT 47 to 50, AVGCELLV 45 to 49), two cells from the edge.
     #[test]
     fn the_layout_of_a_real_hd_osd_fits_its_grid() {
         use crate::params::Param;
@@ -772,8 +824,20 @@ mod tests {
             })
             .collect();
         let v = |k: &str| params.get(k).map_or(0.0, |p| p.value);
-        let grid = grid(v("OSD_TYPE"), v("OSD_TYPE2"), v("OSD1_TXT_RES"), false);
-        assert_eq!((grid.cols, grid.rows), (50, 18));
+        let plain = Grid {
+            pack: v("OSD_OPTIONS") as i32 & 1 != 0,
+            ..grid(v("OSD_TYPE"), v("OSD_TYPE2"), v("OSD1_TXT_RES"), false)
+        };
+        assert_eq!((plain.cols, plain.rows, plain.pack), (50, 18, true));
+        assert_eq!(extent("CURRENT", 47, 2, plain.pack), (47, 2, 4, 1));
+        assert_eq!(extent("AVGCELLV", 45, 1, plain.pack), (45, 1, 5, 1));
+        let grid = plain.on_openipc();
+        assert_eq!(grid.frame, (53, 20));
+        assert_eq!(
+            fit_inside("ALTITUDE", 49, 19, grid),
+            (48, 17),
+            "5 cells in 53 columns; Y stays on the grid"
+        );
         let names = items(&params, 1);
         assert!(names.len() >= 60, "{} items", names.len());
         let past: Vec<_> = names
@@ -788,7 +852,22 @@ mod tests {
                 )
             })
             .collect();
-        assert_eq!(past, ["ALTITUDE", "AVGCELLV", "CURRENT", "GSPEED", "VSPEED"]);
+        assert!(past.is_empty(), "{past:?}");
+        let on = |i: &&String| v(&format!("OSD1_{i}_EN")) != 0.0;
+        let at = |i: &str| (v(&format!("OSD1_{i}_X")) as i32, v(&format!("OSD1_{i}_Y")) as i32);
+        let past_50: Vec<_> = names
+            .iter()
+            .filter(on)
+            .filter(|i| {
+                let (x, y) = at(i);
+                past_edge(i, x, y, plain)
+            })
+            .collect();
+        assert_eq!(
+            past_50,
+            ["ALTITUDE", "CURRENT", "GSPEED", "VSPEED"],
+            "a frame of 50 columns"
+        );
         for item in names
             .iter()
             .filter(|i| v(&format!("OSD1_{i}_EN")) != 0.0 && !msp_only(i))
@@ -824,6 +903,6 @@ mod tests {
         );
         assert!(cut.ends_with('…') && cut.chars().count() <= 45, "{cut}");
         // An unknown item shows its name in the preview and has a size.
-        assert_eq!(extent("NEWITEM", 3, 4), (3, 4, 7, 1));
+        assert_eq!(extent("NEWITEM", 3, 4, false), (3, 4, 7, 1));
     }
 }

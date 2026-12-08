@@ -221,6 +221,8 @@ pub const OSD_PREVIEW: f32 = 720.0;
 /// The video behind the OSD preview and its character grid, the same in both themes.
 pub const OSD_VIDEO: Color32 = Color32::from_rgb(0x1C, 0x22, 0x28);
 pub const OSD_GRID: Color32 = Color32::from_rgba_premultiplied(14, 14, 14, 14);
+/// The edge of the cells that X and Y reach, when the video frame has more cells (OpenIPC). White at 18 %.
+pub const OSD_REACH: Color32 = Color32::from_rgba_premultiplied(46, 46, 46, 46);
 
 const BOLD: &str = "bold";
 

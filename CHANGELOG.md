@@ -40,6 +40,10 @@ All important changes to OxideGroundControl are in this file. The format follows
 - **Windows (openh264):** No conversion of a picture while the video is not visible.
 
 ### Fixed
+- **OSD editor:** With an OpenIPC video link, the preview shows the 53 × 20 cells of the video, with the 50 × 18
+  ArduPilot grid at the top left. Before, the grid filled the frame, and items on the right showed past the edge while
+  the video showed them with 2 free columns. The preview also packs decimal points as ArduPilot does with
+  OSD_OPTIONS bit 0.
 - **Video:** The detached video window stays open in all views. Before, it closed when you opened a view other than Fly.
 
 - **Video:** After some changes of the stream (seen for 4:2:0 to 4:4:4), the VA-API decoder failed on each picture

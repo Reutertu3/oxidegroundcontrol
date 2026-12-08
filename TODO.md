@@ -221,8 +221,9 @@ Still to do:
 
 1. On the test drone (MSP DisplayPort, OpenIPC, HD 50 × 18), move one item in Setup, OSD, write, and make sure that
    the item moves in the video. Move it back.
-2. Five items of the test drone reach one or two cells past column 50 (ALTITUDE, AVGCELLV, CURRENT, GSPEED,
-   VSPEED). Make sure that OpenIPC shows them complete. If OpenIPC shows 53 columns, add that grid to the preview.
+2. Done on 2026-12-08: OpenIPC shows the HD 50 × 18 grid at the top left of 53 × 20 cells of the video, and
+   ArduPilot packs decimal points (OSD_OPTIONS bit 0). The preview shows both. Still to do: the frame of HD 60 × 22
+   on OpenIPC, and the frames of other video systems (Walksnail, HDZero, DJI).
 3. HOMEDIST, HOMEDIR, POWER, BATTBAR and ARMING are on, but only the MSP OSD (OSD_TYPE 3) draws them. Make sure
    that they are not in the video.
 4. Analogue: examine the editor with a MAX7456 flight controller (PAL and NTSC).

@@ -6,6 +6,8 @@ All important changes to OxideGroundControl are in this file. The format follows
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-08
+
 ### Added
 - **Fly:** The Messages panel can go into its own window of the system, as the video can. It stays open in all
   views; Attach or closing the window puts it back.
@@ -38,6 +40,7 @@ All important changes to OxideGroundControl are in this file. The format follows
   Shrink.
 - **Fly:** The command panel is smaller: Takeoff alt on top, then Arm and Takeoff, Land and Return in two
   columns. A click on the Camera title shows or hides the camera controls.
+- **Vehicle commands:** The confirm step shows "Confirm?". The tooltip names the command.
 
 - **Video:** The decoder scales the picture to the size on the screen (on the GPU with VA-API) and does not copy
   a picture while the video is not visible (panel minimized, other view). 1080p60 H.265 in the video panel: 22 %
@@ -760,6 +763,7 @@ The first release. The functions are not yet tested on real hardware. Refer to [
 - Under Wine, the Windows exe starts only with `WGPU_BACKEND=vulkan`.
 - More limits are in [TODO.md](https://github.com/Reutertu3/oxidegroundcontrol/blob/master/TODO.md), section 2.2.
 
+[0.4.1]: https://github.com/Reutertu3/oxidegroundcontrol/releases/tag/v0.4.1
 [0.4.0]: https://github.com/Reutertu3/oxidegroundcontrol/releases/tag/v0.4.0
 [0.3.4]: https://github.com/Reutertu3/oxidegroundcontrol/releases/tag/v0.3.4
 [0.3.3]: https://github.com/Reutertu3/oxidegroundcontrol/releases/tag/v0.3.3

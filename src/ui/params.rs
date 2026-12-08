@@ -19,7 +19,7 @@ const GROUP_WIDTH: f32 = 158.0;
 const NAME_WIDTH: f32 = 190.0;
 const VALUE_WIDTH: f32 = 180.0;
 const UNITS_WIDTH: f32 = 64.0;
-/// Fits "Confirm Reboot vehicle".
+/// Fits "Reboot vehicle".
 pub(super) const REBOOT_WIDTH: f32 = 200.0;
 
 /// Two values are the same if they differ only by float rounding.

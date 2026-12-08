@@ -799,14 +799,19 @@ impl App {
             .confirm
             .is_some_and(|(a, t)| a == action && t.elapsed() < CONFIRM_WINDOW);
         let size = egui::vec2(ui.available_width(), theme::COMMAND_HEIGHT);
-        let button = if armed {
-            let text = RichText::new(format!("Confirm {}", action.label())).color(egui::Color32::BLACK);
-            egui::Button::new(text).fill(theme::DARK.caution)
+        // The confirm text is short, so that it fits the narrow columns of the Fly command panel.
+        let (button, hint) = if armed {
+            let text = RichText::new("Confirm?").color(egui::Color32::BLACK);
+            (
+                egui::Button::new(text).fill(theme::DARK.caution),
+                format!("Click again to confirm: {}", action.label()),
+            )
         } else {
-            egui::Button::new(action.label())
+            (egui::Button::new(action.label()), String::new())
         };
-        // The confirm text wraps in a narrow column, such as the Setup navigation.
-        if !ui.add_enabled(enabled, button.wrap().min_size(size)).clicked() {
+        let response = ui.add_enabled(enabled, button.wrap().min_size(size));
+        let response = if armed { response.on_hover_text(hint) } else { response };
+        if !response.clicked() {
             return false;
         }
         if !armed {

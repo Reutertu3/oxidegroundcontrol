@@ -381,6 +381,9 @@ to go back from Bluejay or to repair an ESC. Not BLHeli_32 (closed, not distribu
 obsolete). The firmware with the wrong target can switch the two transistors of a motor phase on together and
 burn the ESC. Thus:
 
+- The flash has its own tab in Setup ("ESC firmware"), apart from the ESC settings. It shows "HIGHLY EXPERIMENTAL"
+  and "DANGEROUS" in the warning colour, and tells the risk before each step: a wrong or interrupted flash can make
+  an ESC unserviceable or burn it. Each flash needs its own confirmation, with the propellers removed.
 - Flash only when the layout tag in the ESC agrees with the target of the file. An ESC without a tag needs a
   separate recovery procedure with a manual target and a confirmation.
 - Before each change, read the whole flash into a backup (`Session::read_flash`, done).

@@ -408,7 +408,9 @@ Steps, each one with a test against the fake flight controller (`esc::tests`) be
    0x300c.
 3. Restore the settings page of an ESC from a release file of its target (the test ESCs of 1.11 lost their tags).
    Done on the fake (`Job::restore_tags`, `esc::hardware::restore_tags`): the code of the ESC must be the code of
-   the file, the tags must be erased, and the settings of the ESC stay. Not yet done on the hardware.
+   the file, the tags must be erased, and the settings of the ESC stay. Done on the four test ESCs (2026-12-08):
+   only the 48 tag bytes changed. The first try found that Oxide ignored the erase answer of a real flight
+   controller (each BLHeli_S settings write failed). In that try the ESC did not erase its page.
 4. Flash Bluejay on one test ESC, then BLHeli_S 16.7 again. Then AM32 on the AM32 ESC of the MicoAir743.
 
 ### 3.3 Other planned features

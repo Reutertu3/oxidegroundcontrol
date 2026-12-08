@@ -17,6 +17,8 @@ All important changes to OxideGroundControl are in this file. The format follows
   board this probably erased the layout tags of four BLHeli_S ESCs.
 - **ESC settings:** The session waits 4 s with idle signal lines before it connects to the first ESC. Before, the
   first ESC often refused: the connect tries kept its firmware from going to the bootloader.
+- **ESC settings:** A BLHeli_S or Bluejay settings write failed with "no answer" on real flight controllers. They
+  answer a page erase with the page address, and Oxide ignored that answer.
 - **Autoconnect:** A flight controller port that autoconnect opens gets no MAVLink before MAVLink comes in from it.
   Betaflight takes some bytes of a MAVLink frame as commands: `#` opens its CLI and `R` restarts it in its
   bootloader. A port without MAVLink for 3 s gets one MSP request; a port that is not Betaflight then gets MAVLink,

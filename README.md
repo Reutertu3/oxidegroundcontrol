@@ -50,6 +50,7 @@
 | **Parameters** | Groups, search and descriptions. Compare a `.param` file before you load it. |
 | **Connections** | USB, serial, UDP and TCP. Many vehicles. Link statistics and DroneBridge for ESP32 settings. |
 | **RTK** | NTRIP client and u-blox base station. |
+| **Flight review** | ArduPilot and PX4 logs as a report in the web browser: charts, GPS track, filter review with notch suggestions and MagFit. Prints to PDF. |
 | **Tools** | MAVLink inspector, ADS-B traffic, offline maps, spoken announcements, diagnostic log and bug reports. |
 | **Settings** | Bright and dark theme, units, video link (RTP on UDP, OpenIPC, GStreamer) and flight defaults. |
 
@@ -283,6 +284,26 @@ To make the release packages, refer to [packaging/README.md](packaging/README.md
    log. It has no passwords, and the user name is removed from the paths. Read it, then attach it to the issue.
 
 "Show…" opens the log in a window, with a level filter and a text filter.
+
+## Flight review
+
+Open a log in Settings, General, Flight review, or in Setup, Logs, "Review a log file…". You can also drop a `.bin`
+or `.ulg` file on the window. Oxide writes the report to the `reviews` folder of its data folder and opens it in
+the web browser. The report has these parts:
+
+| Part | Content |
+| --- | --- |
+| Summary | Firmware, hardware, duration, armed time, altitude, speed, distance, battery, vibration, GPS, messages |
+| Flight modes | Each mode change; the modes are also coloured bands in the charts |
+| GPS track | The path in metres from the first fix, north up. The report has no coordinates and no map tiles |
+| Flight | Attitude, rates, altitude, climb rate, speed, throttle, battery, vibration, satellites, RC input, outputs. Setpoints are dashed. Move the pointer over a chart for the values |
+| Filter review | The gyro noise spectrum while armed, the peaks, the filter parameters and a notch suggestion |
+| MagFit | Compass 1 against the EKF earth field: the bias, the current interference, the error before and after, and new `COMPASS_*` values (ArduPilot) |
+| Messages, parameters | All text messages and all parameters of the log |
+
+For a good filter review, log the gyro before the filters at a high rate: on ArduPilot `INS_LOG_BAT_MASK = 1`
+(batch sampler); on PX4 `SDLOG_PROFILE` with "high rate" or "raw FIFO". "Print or save as PDF" in the report makes
+a PDF.
 
 ## Documentation
 

@@ -594,6 +594,17 @@ impl Vehicle {
         }
     }
 
+    /// The flight modes of ArduPilot by the vehicle name in a log ("ArduCopter", "ArduPlane").
+    pub fn ardupilot_modes_of(vehicle: &str) -> &'static [(&'static str, u32)] {
+        match vehicle {
+            "ArduCopter" => COPTER_MODES,
+            "ArduPlane" => PLANE_MODES,
+            "ArduRover" => ROVER_MODES,
+            "ArduSub" => SUB_MODES,
+            _ => &[],
+        }
+    }
+
     /// The vehicle flies its mission: Mission on PX4, Auto on ArduPilot.
     pub fn in_mission(&self) -> bool {
         matches!(self.mode_name().as_str(), "Mission" | "Auto")

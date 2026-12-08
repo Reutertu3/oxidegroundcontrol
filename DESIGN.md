@@ -220,6 +220,11 @@ No pill shapes. Inner radius is never larger than the outer radius.
 - Diagnostic log: a window 900 wide. Filters in one row, then one line for each entry in Monospace: time and module
   in `muted`, the level (WARN in `caution`, ERROR in `warning`), the text in `text`. A long line is cut; its
   tooltip has the full text. The list stays at the bottom while new entries come.
+- Flight review report (HTML, outside egui): white or `#191919` surface after the system theme, system font 14 px.
+  Line charts 220 px high with recessive grid and axes; lines 1.5 px; setpoints dashed in their own colour. Series
+  colours in a fixed order (blue, orange, aqua, yellow, magenta, green, violet, red), at most eight in a chart, no
+  generated colours. Flight modes are bands at 10 % opacity behind the lines. A legend above each chart with two
+  lines or more. A crosshair with a tooltip on hover. Print: A4, 12 mm margins, no chart cut between pages.
 - Windows (Links, Vehicle GPS, Battery, MAVLink inspector, Diagnostic log, Offline maps) use the `Foreground` order: the Messages
   and Video panels of the Fly view must not cover them. A window with a fixed height starts below the top bar
   (`content_top` + `SPACE_6`) and gets lower on a low screen.

@@ -141,6 +141,23 @@ impl App {
                     }
                 });
                 ui.end_row();
+                ui.label("Flight review");
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled(self.review.is_none(), egui::Button::new("Open a log…"))
+                        .on_hover_text(
+                            "Makes a report of an ArduPilot (.bin) or PX4 (.ulg) log and opens it in the web browser: \
+                             charts, filter review and MagFit. You can also drop a log on the window.",
+                        )
+                        .clicked()
+                    {
+                        self.review_dialog(ui.ctx());
+                    }
+                    if self.review.is_some() {
+                        ui.spinner();
+                    }
+                });
+                ui.end_row();
                 if let Some(outcome) = &self.log_view.outcome {
                     ui.label("");
                     match outcome {

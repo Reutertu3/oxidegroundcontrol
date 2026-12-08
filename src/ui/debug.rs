@@ -9,7 +9,7 @@ use super::App;
 use crate::video::{Link, Video};
 
 const HELP: &str =
-    "commands: video, apply, start, stop, maximize, restore, detach, attach, log, screenshot [PATH], help";
+    "commands: video, apply, start, stop, maximize, restore, detach, attach, log, review PATH, screenshot [PATH], help";
 
 /// The state of the debug socket in the app.
 pub struct Debug {
@@ -60,6 +60,11 @@ impl App {
                         "diagnostic log window {}",
                         if self.log_view.open { "open" } else { "closed" }
                     )
+                }
+                "review" => {
+                    let path: String = command.trim().strip_prefix("review").unwrap_or_default().trim().into();
+                    self.review(ctx, path.into());
+                    "flight review started; it opens in the web browser".into()
                 }
                 "detach" | "attach" => {
                     self.video_detached = command.trim() == "detach";

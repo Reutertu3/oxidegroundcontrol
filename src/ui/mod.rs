@@ -14,6 +14,7 @@ mod params;
 mod plan;
 mod radio;
 mod rc_link;
+mod review;
 mod rtk;
 mod settings;
 mod setup;
@@ -296,6 +297,8 @@ pub struct App {
     motor_running: Option<usize>,
     show_inspector: bool,
     log_view: logview::LogView,
+    /// The flight review that is made on its thread.
+    review: review::Pending,
     inspect_sel: Option<(u8, u8, &'static str)>,
     ntrip_config: ntrip::Config,
     ntrip_profiles: Vec<ntrip::Profile>,
@@ -442,6 +445,7 @@ impl App {
             motor_running: None,
             show_inspector: false,
             log_view: logview::LogView::default(),
+            review: None,
             inspect_sel: None,
             ntrip_config: settings.ntrip.clone(),
             ntrip_profiles: settings.ntrip_profiles.clone(),
@@ -1025,6 +1029,7 @@ impl eframe::App for App {
         if self.log_view.open {
             self.log_window(&ctx, &s);
         }
+        self.poll_review(&ctx);
         if self.show_inspector {
             self.inspector_window(&ctx, &s);
         }

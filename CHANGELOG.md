@@ -12,6 +12,17 @@ All important changes to OxideGroundControl are in this file. The format follows
   libraries. Settings, General, Diagnostic log: "Show…" opens the log with level and text filters, "Record to a
   file" writes it to the `logs` folder (also the last lines before a crash), "Save bug report…" writes one text
   file with the version, the system, the links, the vehicles, the video state and the log, without passwords.
+- **Flight review:** Oxide reads ArduPilot DataFlash (`.bin`) and PX4 ULog (`.ulg`) logs and writes a report as one
+  HTML file that opens in the web browser. The report has a summary, the flight modes, the GPS track, charts of
+  attitude, rates, altitude, speed, throttle, battery, vibration, RC input and outputs with their setpoints, all
+  messages and all parameters. "Print or save as PDF" makes a PDF. The report loads nothing from the network.
+  Open it from Settings, General, Flight review, from Setup, Logs, "Review a log file…", or drop a log on the
+  window.
+- **Filter review:** The report has the gyro noise spectrum while armed (Welch's method), from the best source in
+  the log (ArduPilot batch sampler or raw IMU log; PX4 `sensor_gyro_fifo`), the strongest peaks, the filter
+  parameters and a suggestion for the harmonic notch (ArduPilot) or the static or dynamic notch (PX4).
+- **MagFit:** The report compares compass 1 with the earth field of the EKF in the body frame and finds the bias
+  and the part from the battery current. For ArduPilot it gives new `COMPASS_OFS_*` and `COMPASS_MOT_*` values.
 
 ### Changed
 

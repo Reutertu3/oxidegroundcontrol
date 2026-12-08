@@ -14,6 +14,7 @@ mod desktop;
 mod diag;
 mod esc;
 mod firmware;
+mod flightlog;
 mod formation;
 mod ftp;
 mod joystick;

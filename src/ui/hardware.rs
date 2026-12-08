@@ -499,6 +499,13 @@ impl App {
             if logs.listing.is_some() {
                 ui.spinner();
             }
+            if ui
+                .add_enabled(self.review.is_none(), egui::Button::new("Review a log file…"))
+                .on_hover_text("Opens the flight review of a downloaded log in the web browser.")
+                .clicked()
+            {
+                self.review_dialog(ui.ctx());
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.set_max_width(200.0);
                 let enabled = !busy && !s.vehicle.armed && !logs.entries.is_empty();

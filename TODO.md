@@ -344,7 +344,9 @@ against a simulated u-blox receiver on a pseudo-terminal only.
 - The bootloader protocol revision 2 is not supported. Revisions 3 to 5 are supported.
 - The map overlays (vehicle, route, traffic labels) use the dark palette in both themes. They have black outlines
   for contrast on the map imagery.
-- egui cannot blur the background. The panels use transparency and a highlight to look like glass.
+- egui cannot blur the background. The Glass theme uses transparency (84 %), a light edge and a soft shadow. The
+  egui_glass crate blurs only a backdrop that is rendered again in each frame; not used because of the load on a
+  laptop battery.
 
 ## 3. Future work
 
@@ -356,9 +358,9 @@ that autopilot. QGroundControl is the reference for PX4 mode. Mission Planner is
 
 ArduPilot mode needs these Mission Planner functions:
 
-- DataFlash log download, graphs and analysis.
-- All ArduPilot setup pages: servo outputs, optional hardware (rangefinder, airspeed, optical
-  flow, OSD) and MAVLink signing.
+- DataFlash log download, graphs and analysis: done (Setup, Logs and the flight review). A log browser in the
+  application (charts of any field) is not done.
+- All ArduPilot setup pages: MAVLink signing. Servo outputs, rangefinder, airspeed, optical flow and OSD are done.
 - Mission items of ArduPilot only (DO_JUMP and the conditional commands), splines, and the auto grid.
 - OxideSim started from the application (refer to the TODO.md of OxideSim).
 

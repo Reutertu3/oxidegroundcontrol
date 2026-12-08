@@ -30,7 +30,7 @@ started:
 | `testing/debug.sh start`, `stop` | Pushes Start or Stop of the video panel (OpenIPC with a kernel driver: polkit password) |
 | `testing/debug.sh maximize`, `restore`, `detach`, `attach` | Changes the video panel as the buttons do |
 | `testing/debug.sh log` | Opens or closes the diagnostic log window |
-| `testing/debug.sh view NAME` | Shows the view `fly`, `plan`, `setup`, `parameters` or `settings` |
+| `testing/debug.sh view NAME` | Shows the view `fly`, `plan`, `setup`, `parameters` or `settings`; `hardware` shows Setup, Optional hardware |
 | `testing/debug.sh review PATH` | Makes the flight review of the log at PATH and opens it, as a dropped file does. Set `BROWSER=true` before `cargo run` to not open a browser |
 | `testing/debug.sh screenshot [PATH]` | Saves the window as PNG (default: `$XDG_RUNTIME_DIR/oxide-gcs-screenshot.png`) |
 

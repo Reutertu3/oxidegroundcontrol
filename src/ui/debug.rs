@@ -67,6 +67,10 @@ impl App {
                         "setup" => Some(super::View::Setup),
                         "parameters" => Some(super::View::Params),
                         "settings" => Some(super::View::Settings),
+                        "hardware" => {
+                            self.setup_tab = super::setup::Tab::Hardware;
+                            Some(super::View::Setup)
+                        }
                         _ => None,
                     };
                     match view {
@@ -74,7 +78,7 @@ impl App {
                             self.view = v;
                             "view changed".into()
                         }
-                        None => "view fly|plan|setup|parameters|settings".into(),
+                        None => "view fly|plan|setup|parameters|settings|hardware".into(),
                     }
                 }
                 "review" => {

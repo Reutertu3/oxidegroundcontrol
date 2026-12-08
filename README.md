@@ -43,7 +43,7 @@
 | **Fly** | Map, attitude, compass, telemetry, video, camera and gimbal. Each vehicle command needs a confirm click. |
 | **GPS, battery and radio** | Windows with values and graphs, from a click on the top-bar readouts. |
 | **Plan** | Missions, geofences, rally points, survey areas and formation flight <sup>experimental</sup>. QGC `.plan` and Mission Planner `.waypoints` files. |
-| **Setup** | Calibration, flight modes, frame, power, safety, motor test, outputs, tuning, gamepad and logs. |
+| **Setup** | Calibration, flight modes, frame, power, safety, rangefinder, airspeed and optical flow, motor test, outputs, tuning, gamepad and logs. |
 | **Firmware** | Flash PX4 and ArduPilot Stable or Beta over USB. |
 | **OSD** | ArduPilot OSD editor for analogue, SD and HD screens. |
 | **ESC** <sup>experimental</sup> | AM32, BLHeli_S and Bluejay settings and startup tunes, by USB. A backup before each write. |

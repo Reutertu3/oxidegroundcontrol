@@ -220,6 +220,8 @@ pub struct App {
     popup_was_open: bool,
     /// Values that the operator changed and did not write yet, and the vehicle (ID, generation) they belong to.
     param_changes: std::collections::BTreeMap<String, f64>,
+    /// The parameter documentation of this frame, for the value names in the setup tables.
+    setup_docs: Option<std::sync::Arc<crate::param_meta::MetaMap>>,
     param_changes_of: Option<(u8, u64)>,
     /// A parameter file beside the vehicle, before its values become changes.
     param_compare: Option<params::Comparison>,
@@ -399,6 +401,7 @@ impl App {
             param_edit_drawn: false,
             popup_was_open: false,
             param_changes: Default::default(),
+            setup_docs: None,
             param_changes_of: None,
             param_compare: None,
             param_batch: Vec::new(),

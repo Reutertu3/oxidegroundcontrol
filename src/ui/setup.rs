@@ -49,13 +49,14 @@ pub enum Tab {
     Esc,
     Osd,
     Safety,
+    Hardware,
     Tuning,
     Joystick,
     Logs,
     Firmware,
 }
 
-const TABS: [(Tab, &str); 15] = [
+const TABS: [(Tab, &str); 16] = [
     (Tab::Summary, "Summary"),
     (Tab::Sensors, "Sensors"),
     (Tab::Radio, "Radio"),
@@ -67,6 +68,7 @@ const TABS: [(Tab, &str); 15] = [
     (Tab::Esc, "ESC"),
     (Tab::Osd, "OSD"),
     (Tab::Safety, "Safety"),
+    (Tab::Hardware, "Optional hardware"),
     (Tab::Tuning, "Tuning"),
     (Tab::Joystick, "Joystick"),
     (Tab::Logs, "Logs"),
@@ -342,6 +344,51 @@ const SAFETY: ParamRows = &[
     ("COM_DISARM_LAND", "Disarm after landing", "s", None),
 ];
 
+/// Setup, Optional hardware: ArduPilot and PX4 rows together; a row shows only when the vehicle has the parameter.
+const RANGEFINDER: ParamRows = &[
+    ("RNGFND1_TYPE", "Type", "", None),
+    ("RNGFND1_ORIENT", "Orientation", "", None),
+    ("RNGFND1_MIN_CM", "Shortest distance", "cm", None),
+    ("RNGFND1_MAX_CM", "Longest distance", "cm", None),
+    ("RNGFND1_MIN", "Shortest distance", "m", None),
+    ("RNGFND1_MAX", "Longest distance", "m", None),
+    ("RNGFND1_GNDCLEAR", "Distance to the ground when landed", "cm", None),
+    ("RNGFND1_GNDCLR", "Distance to the ground when landed", "m", None),
+    ("EKF2_RNG_CTRL", "Use for the height", "", None),
+    ("EKF2_MIN_RNG", "Distance to the ground when landed", "m", None),
+    ("EKF2_RNG_A_HMAX", "Highest height for range aiding", "m", None),
+    ("SENS_EN_LL40LS", "LidarLite", "", None),
+    ("SENS_EN_TFMINI", "Benewake TFmini", "", None),
+    ("SENS_EN_SF1XX", "LightWare SF1xx", "", None),
+];
+
+const AIRSPEED: ParamRows = &[
+    ("ARSPD_TYPE", "Type", "", None),
+    ("ARSPD_USE", "Use for control", "", None),
+    ("ARSPD_PIN", "Analog pin", "", None),
+    ("ARSPD_RATIO", "Ratio", "", None),
+    ("ARSPD_TUBE_ORDR", "Tube order", "", None),
+    ("ARSPD_AUTOCAL", "Calibrate in flight", "", None),
+    ("ASPD_PRIMARY", "Primary sensor", "", None),
+    ("SENS_EN_MS4525DO", "MS4525DO", "", None),
+    ("SENS_EN_SDP3X", "Sensirion SDP3x", "", None),
+    ("CAL_AIR_CMODEL", "Tube model", "", None),
+    ("CAL_AIR_TUBELEN", "Tube length", "m", None),
+    ("ASPD_SCALE_1", "Scale", "", None),
+];
+
+const FLOW: ParamRows = &[
+    ("FLOW_TYPE", "Type", "", None),
+    ("FLOW_FXSCALER", "X scale", "", None),
+    ("FLOW_FYSCALER", "Y scale", "", None),
+    ("FLOW_ORIENT_YAW", "Yaw orientation", "cdeg", None),
+    ("SENS_FLOW_ROT", "Orientation", "", None),
+    ("SENS_FLOW_MINHGT", "Lowest height", "m", None),
+    ("SENS_FLOW_MAXHGT", "Highest height", "m", None),
+    ("EKF2_OF_CTRL", "Use for the position", "", None),
+    ("EKF2_OF_QMIN", "Lowest quality", "", None),
+];
+
 /// Shown in Plan, Geofence.
 pub(super) const FENCE: ParamRows = &[
     ("FENCE_ENABLE", "Geofence", "", Some(ON_OFF)),
@@ -612,6 +659,30 @@ impl App {
                             }
                         });
                 }
+                // The documentation names the values of many parameters (sensor types, on and off). A parameter with
+                // a range keeps the number field: its named values are only special points.
+                None if let Some(values) = self
+                    .setup_docs
+                    .as_ref()
+                    .and_then(|d| d.get(name))
+                    .filter(|m| m.range.is_none() && !m.values.is_empty())
+                    .map(|m| m.values.clone()) =>
+                {
+                    let selected = values
+                        .iter()
+                        .find(|(v, _)| *v == shown)
+                        .map_or_else(|| format!("{shown}"), |(_, n)| n.clone());
+                    egui::ComboBox::from_id_salt(("param", name))
+                        .selected_text(selected)
+                        .width(200.0)
+                        .show_ui(ui, |ui| {
+                            for (v, n) in &values {
+                                if ui.selectable_label(*v == shown, n).clicked() {
+                                    self.stage(name, *v, value);
+                                }
+                            }
+                        });
+                }
                 None => {
                     let mut edit = shown;
                     // Gains of 0.003 and altitudes of 3000 both need a step that suits them.
@@ -706,6 +777,7 @@ impl App {
                     }
                     ui.add_space(theme::SPACE_4);
                     let docs = self.param_docs(ctx, s).0;
+                    self.setup_docs = docs.clone();
                     self.write_bar(ui, s, docs.as_deref());
                 });
                 ui.separator();
@@ -731,6 +803,7 @@ impl App {
                                 self.param_table(ui, s, "safety", SAFETY);
                                 ui.label(theme::caption("The geofence settings are in Plan, Geofence."));
                             }
+                            Tab::Hardware => self.hardware_tab(ui, s),
                             Tab::Tuning => {
                                 ui.label(theme::caption(
                                     "Change gains in small steps and test each change in a hover.",
@@ -751,6 +824,62 @@ impl App {
                 });
             });
         });
+    }
+
+    /// Rangefinder, airspeed and optical flow: the live value, then the parameters (Mission Planner, Optional
+    /// hardware; QGroundControl, Sensors and Parameters).
+    fn hardware_tab(&mut self, ui: &mut egui::Ui, s: &VehicleCtx) {
+        let v = &s.vehicle;
+        let fresh = |at: Instant| at.elapsed().as_secs_f32() < 3.0;
+        let has = |rows: ParamRows| rows.iter().any(|r| s.params.params.contains_key(r.0));
+        let mut any = false;
+        let sections: [(&str, ParamRows, Option<String>); 3] = [
+            (
+                "Rangefinder",
+                RANGEFINDER,
+                Some(match v.rangefinder {
+                    Some((d, at)) if fresh(at) => format!("Distance now: {d:.2} m"),
+                    _ => "No distance from a downward rangefinder.".into(),
+                }),
+            ),
+            (
+                "Airspeed",
+                AIRSPEED,
+                Some(format!(
+                    "Airspeed now: {:.1} m/s (an estimate when no sensor is set)",
+                    v.airspeed
+                )),
+            ),
+            (
+                "Optical flow",
+                FLOW,
+                Some(match v.flow_quality {
+                    Some((q, at)) if fresh(at) => format!("Quality now: {q} of 255"),
+                    _ => "No optical flow data.".into(),
+                }),
+            ),
+        ];
+        for (title, rows, live) in sections {
+            if !has(rows) {
+                continue;
+            }
+            any = true;
+            theme::section(ui, title);
+            if let Some(live) = live {
+                ui.label(theme::caption(live));
+            }
+            self.param_table(ui, s, title, rows);
+            ui.add_space(theme::SPACE_4);
+        }
+        if !any {
+            ui.label(theme::caption(
+                "The vehicle has no rangefinder, airspeed or optical flow parameters.",
+            ));
+        } else {
+            ui.label(theme::caption(
+                "A new sensor type needs a reboot of the vehicle. Then refresh the parameters for the settings of the sensor.",
+            ));
+        }
     }
 
     pub(super) fn param_table(&mut self, ui: &mut egui::Ui, s: &VehicleCtx, id: &str, rows: ParamRows) {

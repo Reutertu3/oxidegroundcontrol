@@ -56,6 +56,12 @@ pub struct Vehicle {
     pub alt_amsl_m: f32,
     pub ground_speed: f32,
     pub climb_rate: f32,
+    /// m/s, from VFR_HUD. Without an airspeed sensor, the autopilot sends an estimate.
+    pub airspeed: f32,
+    /// Distance of the downward rangefinder in metres, and when it came (DISTANCE_SENSOR).
+    pub rangefinder: Option<(f32, Instant)>,
+    /// Quality of the optical flow sensor, 0 to 255, and when it came (OPTICAL_FLOW).
+    pub flow_quality: Option<(u8, Instant)>,
     pub gps_fix: apm::GpsFixType,
     pub satellites: u8,
     /// Horizontal and vertical dilution of precision.
@@ -792,7 +798,14 @@ impl Vehicle {
             MavMessage::VFR_HUD(v) => {
                 self.ground_speed = v.groundspeed;
                 self.climb_rate = v.climb;
+                self.airspeed = v.airspeed;
             }
+            MavMessage::DISTANCE_SENSOR(d)
+                if d.orientation == apm::MavSensorOrientation::MAV_SENSOR_ROTATION_PITCH_270 =>
+            {
+                self.rangefinder = Some((f32::from(d.current_distance) / 100.0, Instant::now()));
+            }
+            MavMessage::OPTICAL_FLOW(f) => self.flow_quality = Some((f.quality, Instant::now())),
             MavMessage::GPS_RAW_INT(g) => {
                 self.gps_fix = g.fix_type;
                 self.satellites = g.satellites_visible;

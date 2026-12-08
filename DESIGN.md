@@ -178,7 +178,7 @@ No pill shapes. Inner radius is never larger than the outer radius.
 | Component | Height | Padding | Notes |
 | --- | --- | --- | --- |
 | Button | 28 | 12 × 4 | Raised fill. Primary: command fill. |
-| Vehicle command button | 32 | 12 × 4 | Full panel width. Second click inside 4 s confirms (confirm amber fill). |
+| Vehicle command button | 32 | 12 × 4 | Fly: two columns in the 240 wide command panel (Arm and Takeoff, Land and Return), Start mission at full width. Second click inside 4 s confirms (confirm amber fill). |
 | Field, combo box | 28 | 8 × 4 | |
 | Icon button (`ICON_BUTTON`, `theme::icon_button`) | 24 × 24 | — | Raised fill. A 12 × 12 symbol in 1.5 pt lines in the text colour: Play, Stop, Minimize, Maximize, Restore, Expand, Shrink, Detach (a diagonal arrow that points out at both ends), Attach (two diagonal arrows that point in). The tooltip gives the name. `SPACE_1` between icon buttons. |
 | Chip / annunciator (`CHIP_HEIGHT`) | 22 | 8 × 0, text centred | Colour at 10 % fill, 1 pt frame in the same colour |

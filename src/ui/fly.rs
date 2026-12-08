@@ -18,7 +18,7 @@ const MESSAGES_HEIGHT: f32 = 180.0;
 const MESSAGES_EXPANDED: f32 = 0.6;
 const VIDEO_WIDTH: f32 = 320.0;
 const INSTRUMENT_WIDTH: f32 = 232.0;
-const COMMAND_WIDTH: f32 = 200.0;
+const COMMAND_WIDTH: f32 = 240.0;
 /// The camera and gimbal controls in the Fly view.
 pub(super) struct Camera {
     collapsed: bool,
@@ -175,23 +175,19 @@ impl App {
         theme::card(ctx, "actions", Align2::RIGHT_TOP, [-theme::EDGE, top], |ui| {
             ui.set_width(COMMAND_WIDTH);
             let connected = v.connected();
-            if v.armed {
-                self.action_button(ui, Action::Disarm, connected);
-            } else {
-                self.action_button(ui, Action::Arm, connected);
-            }
-            ui.add_space(theme::SPACE_2);
+            let arm = if v.armed { Action::Disarm } else { Action::Arm };
             ui.horizontal(|ui| {
-                ui.label("Takeoff altitude");
+                ui.label("Takeoff alt").on_hover_text("Takeoff altitude");
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.add(units::distance_field(&mut self.takeoff_alt).range(1.0..=500.0));
                 });
             });
-            self.action_button(ui, Action::Takeoff, connected && v.armed);
-            ui.add_space(theme::SPACE_2);
-            self.action_button(ui, Action::Land, connected);
-            self.action_button(ui, Action::ReturnHome, connected);
-            ui.add_space(theme::SPACE_2);
+            ui.columns(2, |c| {
+                self.action_button(&mut c[0], arm, connected);
+                self.action_button(&mut c[1], Action::Takeoff, connected && v.armed);
+                self.action_button(&mut c[0], Action::Land, connected);
+                self.action_button(&mut c[1], Action::ReturnHome, connected);
+            });
             self.action_button(ui, Action::StartMission, connected && !s.vehicle_mission.is_empty());
             ui.separator();
             self.camera_section(ui, v);
@@ -557,12 +553,18 @@ impl App {
     fn camera_section(&mut self, ui: &mut egui::Ui, v: &Vehicle) {
         let connected = v.connected();
         let camera = v.camera.as_ref();
-        ui.horizontal(|ui| {
+        let open = !self.camera.collapsed;
+        let hint = if open {
+            "Hide the camera controls"
+        } else {
+            "Show the camera controls"
+        };
+        if theme::clickable_readouts(ui, open, hint, |ui| {
+            ui.set_width(ui.available_width());
             ui.label(camera.map_or("Camera", |c| c.name.as_str()));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                hide_button(ui, &mut self.camera.collapsed);
-            });
-        });
+        }) {
+            self.camera.collapsed = open;
+        }
         if self.camera.collapsed {
             return;
         }

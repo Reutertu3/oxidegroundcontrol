@@ -20,6 +20,13 @@ pub const RAW_IMU: u16 = 102;
 pub const RC: u16 = 105;
 pub const RAW_GPS: u16 = 106;
 pub const ALTITUDE: u16 = 109;
+pub const MODE_RANGES: u16 = 34;
+pub const SET_MODE_RANGE: u16 = 35;
+pub const RX_MAP: u16 = 64;
+pub const SET_RX_MAP: u16 = 65;
+pub const BOXNAMES: u16 = 116;
+pub const BOXIDS: u16 = 119;
+pub const EEPROM_WRITE: u16 = 250;
 pub const ACC_CALIBRATION: u16 = 205;
 pub const MAG_CALIBRATION: u16 = 206;
 pub const ATTITUDE: u16 = 108;
@@ -102,7 +109,17 @@ pub fn reply(buf: &[u8]) -> Option<(Frame, usize)> {
 
 /// Sends a request and waits for its reply. Replies to other commands are skipped.
 pub fn ask(port: &mut RawPort, cmd: u16, data: &[u8], timeout: Duration) -> Result<Vec<u8>, String> {
-    port.write(&request(cmd, data)).map_err(|e| e.to_string())?;
+    ask_frame(port, &request(cmd, data), cmd, timeout)
+}
+
+/// [`ask`] in MSP version 2, for a reply that can be longer than 255 bytes: Betaflight answers in the version of the
+/// request.
+pub fn ask_v2(port: &mut RawPort, cmd: u16, data: &[u8], timeout: Duration) -> Result<Vec<u8>, String> {
+    ask_frame(port, &request_v2(cmd, data), cmd, timeout)
+}
+
+fn ask_frame(port: &mut RawPort, frame: &[u8], cmd: u16, timeout: Duration) -> Result<Vec<u8>, String> {
+    port.write(frame).map_err(|e| e.to_string())?;
     let until = std::time::Instant::now() + timeout;
     loop {
         let left = until
@@ -207,6 +224,8 @@ pub struct Status {
     pub sensors: u16,
     /// Processor load in percent.
     pub cpu_load: Option<u16>,
+    /// The modes that are on, one bit for each box in the order of MSP_BOXNAMES. Bit 0 is ARM.
+    pub modes: u128,
 }
 
 pub const SENSOR_ACC: u16 = 1 << 0;
@@ -219,12 +238,69 @@ pub const SENSOR_GYRO: u16 = 1 << 5;
 /// MSP_STATUS: cycle time u16, I2C errors u16, sensors u16, flight mode flags u32, profile u8, CPU load u16, ... Bit
 /// 0 of the flight mode flags is ARM: Betaflight puts BOXARM first in its list of active boxes.
 pub fn status(d: &[u8]) -> Option<Status> {
+    let mut modes = u128::from(u32_at(d, 6)?);
+    // The bits after the first 32: a count of bytes at 15, then the bytes.
+    let more = d.get(15).map_or(0, |n| usize::from(*n).min(12));
+    for (i, b) in d.iter().skip(16).take(more).enumerate() {
+        modes |= u128::from(*b) << (32 + 8 * i);
+    }
     Some(Status {
         cycle_us: u16_at(d, 0)?,
-        armed: u32_at(d, 6)? & 1 != 0,
+        armed: modes & 1 != 0,
         sensors: u16_at(d, 4)?,
         cpu_load: u16_at(d, 11),
+        modes,
     })
+}
+
+/// One mode activation range (MSP_MODE_RANGES): the mode is on while the AUX channel is in the range. A step is
+/// 25 µs from 900 µs.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ModeRange {
+    /// The permanent ID of the mode (MSP_BOXIDS).
+    pub id: u8,
+    /// 0 is AUX 1, the fifth channel.
+    pub aux: u8,
+    pub start: u8,
+    pub end: u8,
+}
+
+impl ModeRange {
+    /// Betaflight uses a range only when it is not empty.
+    pub fn used(&self) -> bool {
+        self.start < self.end
+    }
+
+    pub fn us(step: u8) -> u16 {
+        900 + 25 * u16::from(step)
+    }
+
+    /// The step of a channel value, limited to 900 to 2100 µs.
+    pub fn step(us: u16) -> u8 {
+        ((us.clamp(900, 2100) - 900 + 12) / 25) as u8
+    }
+
+    /// The payload of MSP_SET_MODE_RANGE for slot `index`.
+    pub fn set(&self, index: u8) -> [u8; 5] {
+        [index, self.id, self.aux, self.start, self.end]
+    }
+}
+
+pub fn mode_ranges(d: &[u8]) -> Vec<ModeRange> {
+    d.as_chunks::<4>()
+        .0
+        .iter()
+        .map(|&[id, aux, start, end]| ModeRange { id, aux, start, end })
+        .collect()
+}
+
+/// MSP_BOXNAMES: the names, each with a `;` after it.
+pub fn box_names(d: &[u8]) -> Vec<String> {
+    String::from_utf8_lossy(d)
+        .split(';')
+        .filter(|n| !n.is_empty())
+        .map(str::to_string)
+        .collect()
 }
 
 /// MSP_RAW_IMU, in the units of the Betaflight configurator.
@@ -343,6 +419,7 @@ mod tests {
         let st = status(&hex("7d0000002300000000000029000400001a04000000001d00")).unwrap();
         assert_eq!((st.cycle_us, st.armed, st.cpu_load), (125, false, Some(41)));
         assert_eq!(st.sensors, SENSOR_ACC | SENSOR_BARO | SENSOR_GYRO);
+        assert_eq!(st.modes, 0);
 
         let imu = raw_imu(&hex("fffa3c005c06fdffc8ff080000000000000000")).unwrap();
         assert_eq!(imu.acc[0], -1281.0 / 2048.0);
@@ -452,6 +529,27 @@ mod tests {
     }
 
     #[test]
+    fn reads_the_modes() {
+        // MSP_STATUS with 34 boxes: ANGLE (bit 1) and bit 33 on.
+        let mut s = hex("7d000000230002000000002900040001");
+        s.push(0b10);
+        assert_eq!(status(&s).unwrap().modes, (1 << 33) | 0b10);
+
+        assert_eq!(box_names(b"ARM;ANGLE;HORIZON;"), ["ARM", "ANGLE", "HORIZON"]);
+        let ranges = mode_ranges(&[0, 0, 36, 48, 1, 1, 0, 0]);
+        assert!(ranges[0].used() && !ranges[1].used());
+        assert_eq!(
+            (ModeRange::us(ranges[0].start), ModeRange::us(ranges[0].end)),
+            (1800, 2100)
+        );
+        assert_eq!(
+            (ModeRange::step(1500), ModeRange::step(3000), ModeRange::step(0)),
+            (24, 48, 0)
+        );
+        assert_eq!(ranges[0].set(3), [3, 0, 0, 36, 48]);
+    }
+
+    #[test]
     fn decodes_the_telemetry() {
         let mut s = vec![0x7d, 0x00, 0, 0, 0x23, 0x00];
         s.extend_from_slice(&1u32.to_le_bytes());
@@ -462,6 +560,7 @@ mod tests {
                 armed: true,
                 sensors: 0x23,
                 cpu_load: None,
+                modes: 1,
             })
         );
         s[6] = 0b10;

@@ -17,6 +17,7 @@ ASD-STE100 (Simplified Technical English).
 | `OXIDE_CYCLES=5 cargo test hardware::msp_after_esc_sessions -- --ignored --nocapture` | Opens ESC sessions on a Betaflight board one after the other and shows how soon MSP and the pass-through operate again | No |
 | `OXIDE_DFU=read cargo test betaflight::hardware::dfu_read_only -- --ignored --nocapture` | Saves the Betaflight settings, restarts the board into DFU, reads the flash, then starts the firmware again | No: two restarts |
 | `OXIDE_DFU=flash cargo test betaflight::hardware::flash_stable -- --ignored --nocapture` | Flashes the newest Betaflight Stable with the options of the board, as the Firmware tab does (settings backup first) | **Yes: the firmware** |
+| `cargo test betaflight::hardware::read_all_settings -- --ignored --nocapture` | Reads all settings with the CLI and measures when MSP answers again | No: Betaflight before 4.5.4 restarts |
 | `OXIDE_CAL=acc cargo test betaflight::hardware::calibrate_level -- --ignored --nocapture` | Calibrates the accelerometer of a Betaflight board that is level and still | **Yes: the calibration** |
 | `OXIDE_WRITE=restore-tags OXIDE_HEX=<file> OXIDE_ESC=1 cargo test hardware::restore_tags -- --ignored` | Saves the whole flash, then puts the tags of a BLHeli_S release file back into one ESC | **Yes** |
 | `OXIDE_WRITE=flash OXIDE_HEX=<file> OXIDE_ESC=1 cargo test hardware::flash_firmware -- --ignored` | Saves the whole flash, then flashes a BLHeli_S or Bluejay file into one ESC | **Yes: the firmware** |
@@ -38,7 +39,8 @@ started:
 | `testing/debug.sh start`, `stop` | Pushes Start or Stop of the video panel (OpenIPC with a kernel driver: polkit password) |
 | `testing/debug.sh maximize`, `restore`, `detach`, `attach` | Changes the video panel as the buttons do; `detach messages` and `attach messages` change the messages panel |
 | `testing/debug.sh log` | Opens or closes the diagnostic log window |
-| `testing/debug.sh view NAME` | Shows the view `fly`, `plan`, `setup`, `parameters` or `settings`; `hardware` shows Setup, Optional hardware, and `osd` shows Setup, OSD |
+| `testing/debug.sh view NAME` | Shows the view `fly`, `plan`, `setup`, `parameters` or `settings`; `hardware` shows Setup, Optional hardware, `osd` shows Setup, OSD, `radio` Setup, Radio and `modes` Setup, Flight modes |
+| `testing/debug.sh refresh` | Reads all parameters of the active vehicle again, as Refresh does. A Betaflight board before 4.5.4 restarts after it |
 | `testing/debug.sh review PATH` | Makes the flight review of the log at PATH and opens it, as a dropped file does. Set `BROWSER=true` before `cargo run` to not open a browser |
 | `testing/debug.sh screenshot [PATH]` | Saves the window as PNG (default: `$XDG_RUNTIME_DIR/oxide-gcs-screenshot.png`) |
 

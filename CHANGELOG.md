@@ -23,6 +23,19 @@ All important changes to OxideGroundControl are in this file. The format follows
   DFU. The flash erases only the pages of the firmware, so the settings stay, and reads all data back. A local .hex
   file is also possible; Oxide refuses a file without the name of the connected board.
 
+- **Betaflight settings:** The Parameters view shows the settings of a Betaflight board (CLI `get`): numbers with
+  their range, selection lists, the default when a value is not the default, and the PID and rate profile in use.
+  A write sends the changed settings with CLI `set`, shows each value that the board did not accept, then saves
+  them; the board restarts. Save to file writes CLI `set` lines; Load from file reads them, also from a `diff all`
+  backup, and compares them with the board. Betaflight 4.5.4 and 2025.12 or later read the settings at connection;
+  an older Betaflight reads them only with Refresh, because it restarts after the CLI.
+
+- **Betaflight radio and modes:** Setup, Radio shows the channels of a Betaflight board live with their names
+  (roll, pitch, yaw, throttle, AUX) and sets the channel map (AETR1234 or TAER1234). Setup, Flight modes shows each
+  mode with its ranges on the AUX channels: a bar with the range and the live channel value, and the mode name in
+  green while the mode is on. The ranges can be added, changed and removed; Save writes them with MSP and saves
+  them without a restart. The board must be disarmed.
+
 - **Betaflight sensors:** Setup, Sensors shows the sensors that a Betaflight board found (gyro, accelerometer,
   compass, barometer, GPS, rangefinder) with live values, and calibrates the accelerometer and the compass. The
   barometer altitude, the GPS position and satellites, the rangefinder, the RC channels and the CPU load go to the

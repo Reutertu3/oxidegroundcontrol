@@ -107,7 +107,61 @@ fn betaflight_summary(ui: &mut egui::Ui, v: &crate::vehicle::Vehicle) {
 }
 
 /// The tabs that operate on a Betaflight board. The others need MAVLink.
-const BETAFLIGHT_TABS: &[Tab] = &[Tab::Summary, Tab::Sensors, Tab::Esc, Tab::EscFirmware, Tab::Firmware];
+const BETAFLIGHT_TABS: &[Tab] = &[
+    Tab::Summary,
+    Tab::Sensors,
+    Tab::Radio,
+    Tab::FlightModes,
+    Tab::Esc,
+    Tab::EscFirmware,
+    Tab::Firmware,
+];
+
+/// One mode range on the channel scale, 900 to 2100 µs, with the live channel value.
+fn range_bar(ui: &mut egui::Ui, r: crate::msp::ModeRange, value: Option<u16>, on: bool) {
+    let (rect, _) = ui.allocate_exact_size(theme::MODE_RANGE_BAR, egui::Sense::hover());
+    let x = |us: u16| rect.left() + f32::from(us.clamp(900, 2100) - 900) / 1200.0 * rect.width();
+    let radius = theme::radius_control();
+    let painter = ui.painter();
+    painter.rect_filled(rect, radius, theme::hairline());
+    let range = egui::Rect::from_x_y_ranges(
+        x(crate::msp::ModeRange::us(r.start))..=x(crate::msp::ModeRange::us(r.end)),
+        rect.y_range(),
+    );
+    painter.rect_filled(range, radius, if on { theme::engaged() } else { theme::muted() });
+    if let Some(v) = value {
+        painter.vline(x(v), rect.y_range(), egui::Stroke::new(2.0, theme::text()));
+    }
+}
+
+/// The name of a channel of Betaflight: its channels come after the channel map, sticks first.
+fn betaflight_channel(i: usize) -> String {
+    ["Roll", "Pitch", "Yaw", "Throttle"]
+        .get(i)
+        .map_or_else(|| format!("AUX {}", i - 3), |n| n.to_string())
+}
+
+/// The functions of the Betaflight channel map, in the order of MSP_RX_MAP.
+const MAP_LETTERS: &[u8; 8] = b"AERT1234";
+
+/// The channel map as Betaflight writes it: the letter of the function of each receiver channel.
+fn map_text(map: &[u8]) -> String {
+    let mut out = vec![b'-'; map.len()];
+    for (letter, &channel) in MAP_LETTERS.iter().zip(map) {
+        if let Some(o) = out.get_mut(usize::from(channel)) {
+            *o = *letter;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// MSP_RX_MAP from a map text such as `TAER1234`.
+fn map_from_text(text: &str) -> Option<Vec<u8>> {
+    MAP_LETTERS
+        .iter()
+        .map(|l| text.bytes().position(|b| b == *l).map(|p| p as u8))
+        .collect()
+}
 
 const NAV_WIDTH: f32 = 160.0;
 /// Settings grids: labels on one keyline, controls on the next.
@@ -1626,6 +1680,10 @@ impl App {
 
     fn radio_tab(&mut self, ui: &mut egui::Ui, s: &VehicleCtx) {
         let rc = &s.vehicle.rc;
+        let betaflight = s.vehicle.firmware == Firmware::Betaflight;
+        if betaflight {
+            self.betaflight_map(ui, s);
+        }
         if rc.is_empty() {
             ui.label(RichText::new("⚠ No RC input. Switch on the transmitter.").color(theme::caution()));
             return;
@@ -1652,7 +1710,11 @@ impl App {
                     rc.iter().map(|&v| f32::from(v)).collect()
                 };
                 for (i, &v) in rc.iter().enumerate() {
-                    ui.label(format!("Channel {}", i + 1));
+                    ui.label(if betaflight {
+                        betaflight_channel(i)
+                    } else {
+                        format!("Channel {}", i + 1)
+                    });
                     let frac = (shown.get(i).copied().unwrap_or(f32::from(v)) - 800.0) / 1400.0;
                     let bar = theme::bar(frac.clamp(0.0, 1.0))
                         .desired_width(320.0)
@@ -1668,6 +1730,13 @@ impl App {
                 }
             });
         ui.add_space(theme::SPACE_2);
+        if betaflight {
+            ui.label(theme::caption(
+                "Betaflight uses the receiver range as it is. The receiver settings are in Parameters: \
+                 serialrx_provider, rssi_channel and rc_smoothing.",
+            ));
+            return;
+        }
         match &self.rc_cal {
             None => {
                 if ui
@@ -1705,8 +1774,173 @@ impl App {
         }
     }
 
+    /// The channel map of a Betaflight board, with the usual orders to select.
+    fn betaflight_map(&mut self, ui: &mut egui::Ui, s: &VehicleCtx) {
+        let Some(modes) = &s.betaflight_modes else { return };
+        let current = map_text(&modes.rx_map);
+        egui::Grid::new("rx_map").num_columns(2).spacing(GRID).show(ui, |ui| {
+            ui.label("Channel map")
+                .on_hover_text("The function of each receiver channel, as the CLI command map");
+            ui.add_enabled_ui(!s.vehicle.armed, |ui| {
+                egui::ComboBox::from_id_salt("rx_map")
+                    .selected_text(theme::data(&current))
+                    .width(160.0)
+                    .show_ui(ui, |ui| {
+                        for order in ["AETR1234", "TAER1234"] {
+                            if ui.selectable_label(current == order, order).clicked()
+                                && current != order
+                                && let (Some(map), Some(system)) = (map_from_text(order), self.active)
+                            {
+                                self.manager
+                                    .send(Command::BetaflightModes(system, Vec::new(), Some(map)));
+                            }
+                        }
+                    });
+            });
+            ui.end_row();
+        });
+        ui.add_space(theme::SPACE_2);
+    }
+
+    /// The modes of a Betaflight board: each mode with its ranges on the AUX channels, the live channel value and
+    /// whether the mode is on.
+    fn betaflight_modes_tab(&mut self, ui: &mut egui::Ui, s: &VehicleCtx) {
+        use crate::msp::ModeRange;
+        let v = &s.vehicle;
+        let Some(modes) = &s.betaflight_modes else {
+            ui.label(theme::caption("The board did not send its modes."));
+            return;
+        };
+        let (Some(system), key) = (self.active, (self.active.unwrap_or(0), s.generation)) else {
+            return;
+        };
+        if self.mode_edits.as_ref().is_some_and(|(k, _)| *k != key) {
+            self.mode_edits = None;
+        }
+        let mut ranges = self
+            .mode_edits
+            .as_ref()
+            .map_or_else(|| modes.ranges.clone(), |(_, r)| r.clone());
+        let changed: Vec<(u8, ModeRange)> = ranges
+            .iter()
+            .zip(&modes.ranges)
+            .enumerate()
+            .filter(|(_, (a, b))| a != b)
+            .map(|(i, (a, _))| (i as u8, *a))
+            .collect();
+        if !changed.is_empty() {
+            ui.horizontal(|ui| {
+                let n = changed.len();
+                let label = format!("Save {n} {}", if n == 1 { "change" } else { "changes" });
+                if ui
+                    .add_enabled(!v.armed && v.connected(), theme::primary(&label))
+                    .on_disabled_hover_text("Disarm the vehicle")
+                    .clicked()
+                {
+                    self.manager
+                        .send(Command::BetaflightModes(system, changed.clone(), None));
+                    self.mode_edits = None;
+                }
+                if ui.button("Discard").clicked() {
+                    self.mode_edits = None;
+                }
+            });
+            ui.add_space(theme::SPACE_2);
+        }
+        if !ranges.iter().any(ModeRange::used) {
+            ui.label(theme::caption(
+                "No mode has a range. The board arms only with a range for ARM.",
+            ));
+        }
+        let aux_count = v.rc.len().saturating_sub(4).max(4);
+        let mut edited = false;
+        egui::Grid::new("bf_modes")
+            .num_columns(5)
+            .spacing([theme::SPACE_3, theme::SPACE_2])
+            .show(ui, |ui| {
+                for (bit, (id, name)) in modes.boxes.iter().enumerate() {
+                    let slots: Vec<usize> = (0..ranges.len())
+                        .filter(|&i| ranges[i].id == *id && ranges[i].used())
+                        .collect();
+                    if slots.is_empty() {
+                        continue;
+                    }
+                    let on = bit < 128 && v.betaflight_modes_on & (1 << bit) != 0;
+                    for (row, &i) in slots.iter().enumerate() {
+                        let label = if row == 0 { name.as_str() } else { "" };
+                        ui.label(if on {
+                            RichText::new(label).strong().color(theme::engaged())
+                        } else {
+                            RichText::new(label)
+                        });
+                        let r = &mut ranges[i];
+                        egui::ComboBox::from_id_salt(("bf_aux", i))
+                            .selected_text(betaflight_channel(usize::from(r.aux) + 4))
+                            .width(90.0)
+                            .show_ui(ui, |ui| {
+                                for aux in 0..aux_count as u8 {
+                                    let text = betaflight_channel(usize::from(aux) + 4);
+                                    edited |= ui.selectable_value(&mut r.aux, aux, text).changed();
+                                }
+                            });
+                        let mut us = [ModeRange::us(r.start), ModeRange::us(r.end)];
+                        let mut moved = false;
+                        ui.horizontal(|ui| {
+                            for u in &mut us {
+                                moved |= ui
+                                    .add(egui::DragValue::new(u).range(900..=2100).speed(5.0).suffix(" µs"))
+                                    .changed();
+                            }
+                        });
+                        if moved {
+                            (r.start, r.end) = (
+                                ModeRange::step(us[0]),
+                                ModeRange::step(us[1]).max(ModeRange::step(us[0]) + 1),
+                            );
+                            edited = true;
+                        }
+                        let value = v.rc.get(usize::from(r.aux) + 4).copied();
+                        range_bar(ui, *r, value, on);
+                        if ui.button("Remove").clicked() {
+                            *r = ModeRange::default();
+                            edited = true;
+                        }
+                        ui.end_row();
+                    }
+                }
+            });
+        ui.add_space(theme::SPACE_2);
+        // A new range takes the first slot that is not used.
+        if let Some(free) = ranges.iter().position(|r| !r.used()) {
+            egui::ComboBox::from_id_salt("bf_add_mode")
+                .selected_text("Add a range…")
+                .width(200.0)
+                .show_ui(ui, |ui| {
+                    for (id, name) in &modes.boxes {
+                        if ui.selectable_label(false, name).clicked() {
+                            ranges[free] = ModeRange {
+                                id: *id,
+                                aux: 0,
+                                start: ModeRange::step(1700),
+                                end: ModeRange::step(2100),
+                            };
+                            edited = true;
+                        }
+                    }
+                });
+        } else {
+            ui.label(theme::caption(format!("All {} range slots are used.", ranges.len())));
+        }
+        if edited {
+            self.mode_edits = Some((key, ranges));
+        }
+    }
+
     fn modes_tab(&mut self, ui: &mut egui::Ui, s: &VehicleCtx) {
         let v = &s.vehicle;
+        if v.firmware == Firmware::Betaflight {
+            return self.betaflight_modes_tab(ui, s);
+        }
         let has = |n: &str| s.params.params.contains_key(n);
         let (channel_param, slot_prefix, options): (&str, &str, Vec<(f64, &str)>) = match v.firmware {
             Firmware::Px4 => ("RC_MAP_FLTMODE", "COM_FLTMODE", PX4_FLIGHT_MODES.to_vec()),
@@ -2387,6 +2621,19 @@ mod tests {
         assert!(!sh.on_usb(2), "a telemetry radio");
         assert!(!sh.on_usb(3), "UDP");
         assert!(!sh.on_usb(4), "no link");
+    }
+
+    #[test]
+    fn betaflight_channel_map() {
+        // AETR: roll on channel 1, pitch 2, throttle 3, yaw 4.
+        assert_eq!(map_text(&[0, 1, 3, 2, 4, 5, 6, 7]), "AETR1234");
+        assert_eq!(map_from_text("TAER1234"), Some(vec![1, 2, 3, 0, 4, 5, 6, 7]));
+        assert_eq!(map_text(&map_from_text("TAER1234").unwrap()), "TAER1234");
+        assert_eq!(map_from_text("TAE"), None);
+        assert_eq!(
+            (betaflight_channel(3), betaflight_channel(4)),
+            ("Throttle".into(), "AUX 1".into())
+        );
     }
 
     #[test]

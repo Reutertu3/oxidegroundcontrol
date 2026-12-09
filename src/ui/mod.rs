@@ -261,6 +261,8 @@ pub struct App {
     /// The Tuning tab asked the vehicle for fast attitude messages.
     fast_rates: bool,
     rc_cal: Option<setup::RcCal>,
+    /// Betaflight mode ranges that are changed and not saved, for the vehicle (system ID, generation).
+    mode_edits: Option<((u8, u64), Vec<crate::msp::ModeRange>)>,
     shown_rc: setup::ShownRc,
     firmware_file: Option<(String, Image)>,
     /// A local Betaflight HEX file, by address.
@@ -434,6 +436,7 @@ impl App {
             bar_widths: [0.0; 4],
             mounts: None,
             rc_cal: None,
+            mode_edits: None,
             shown_rc: setup::ShownRc::default(),
             firmware_file: None,
             firmware_hex: None,

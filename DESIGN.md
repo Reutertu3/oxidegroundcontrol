@@ -188,6 +188,7 @@ No pill shapes. Inner radius is never larger than the outer radius.
 | Motor slider (`MOTOR_SLIDER`) | 180 wide | — | The sliders and the motor diagram fit in the Setup content column. |
 | ESC card (`ESC_CARD`) | 150 wide | 8 | Setup, ESC: one card for each ESC, in a row that wraps. 1 pt hairline frame, `command` frame when the ESC is selected. `RADIUS_CONTROL`. |
 | Setting slider (`SETTING_SLIDER`) | 180 wide | — | Setup, ESC: a number setting. The value with its unit is at the right of the slider. |
+| Mode range bar (`MODE_RANGE_BAR`) | 240 × 12 | — | Setup, Modes of Betaflight: the channel scale from 900 to 2100 µs on `hairline`, the activation range on `engaged` (`muted` when the mode is off), and the live channel value as a 2 pt `text` line. `RADIUS_CONTROL`. |
 | OSD preview (`OSD_PREVIEW`) | 720 wide maximum, 16:9 (HD) or 4:3 (SD, analogue) | — | Setup, OSD: the character grid of the screen on `OSD_VIDEO` (#1C2228) with `OSD_GRID` lines (white at 6 %). With OpenIPC, the frame has 53 × 20 cells and an `OSD_REACH` line (white at 18 %) marks the 50 × 18 cells that X and Y reach, and a margin of 4 columns and 1 row for cells past the edge (`warning` at 35 %). Item text is white with a black edge, as the OSD shows it, in both themes. Each cell holds one character; a font symbol such as km/h is smaller to fit its cell. The selected item has a `command` frame, an item under the pointer a white frame at 35 %. An item that the OSD type does not draw is at 35 % opacity. |
 
 ## Layout

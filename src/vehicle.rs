@@ -93,6 +93,8 @@ pub struct Vehicle {
     pub gps_log: VecDeque<GpsSample>,
     /// Raw RC input in microseconds, one entry per received channel.
     pub rc: Vec<u16>,
+    /// Betaflight: the modes that are on, one bit for each mode in the order of MSP_BOXNAMES.
+    pub betaflight_modes_on: u128,
     /// RC_CHANNELS.rssi in percent and when it came. None when the autopilot has no RSSI source (255).
     pub rc_rssi: Option<(f32, Instant)>,
     /// The RC signal in percent, one sample each second, for the last `comms::HISTORY` seconds.

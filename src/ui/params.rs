@@ -69,7 +69,9 @@ impl App {
                 self.param_changes.clear();
                 self.param_edit = None;
             }
-            if self.param_changes.keys().any(reboot_required) {
+            if s.vehicle.firmware == Firmware::Betaflight {
+                ui.label(theme::caption("The board saves and restarts"));
+            } else if self.param_changes.keys().any(reboot_required) {
                 ui.label(theme::caption("Reboot the vehicle after writing").color(theme::caution()));
             }
             return;
@@ -140,28 +142,40 @@ impl App {
                 ui.set_width(size.x);
                 ui.set_height(size.y);
                 ui.horizontal(|ui| {
-                    theme::title(ui, "Parameters");
+                    let betaflight = s.vehicle.firmware == Firmware::Betaflight;
+                    theme::title(ui, if betaflight { "Settings" } else { "Parameters" });
                     let (got, total) = store.progress();
                     ui.label(theme::data(format!("{got} of {total}")).color(theme::muted()));
                     ui.label(theme::caption(docs_note));
+                    if betaflight && store.params.is_empty() {
+                        ui.label(theme::caption("Refresh reads the settings from the CLI."));
+                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let any = !store.params.is_empty();
+                        let hover = match s.vehicle.firmware {
+                            Firmware::Betaflight if s.vehicle.version < Some((4, 5, 4)) => {
+                                "Read all settings from the CLI. Betaflight before 4.5.4 restarts after it."
+                            }
+                            Firmware::Betaflight => "Read all settings from the CLI",
+                            _ => "Read all parameters from the vehicle again",
+                        };
                         if ui
                             .add_enabled(connected, egui::Button::new("Refresh"))
-                            .on_hover_text("Read all parameters from the vehicle again")
+                            .on_hover_text(hover)
                             .clicked()
                         {
                             self.cmd(VehicleCmd::RequestParams);
                         }
                         if ui.add_enabled(any, egui::Button::new("Save to file…")).clicked() {
-                            self.save_params(s);
+                            self.save_params(s, docs.as_deref());
                         }
                         if ui
                             .add_enabled(any, egui::Button::new("Load from file…"))
                             .on_hover_text("The values of the file become changes. Write them to send them.")
                             .clicked()
                         {
-                            self.load_params(&store.params);
+                            let betaflight = docs.as_deref().filter(|_| s.vehicle.firmware == Firmware::Betaflight);
+                            self.load_params(&store.params, betaflight);
                         }
                     });
                 });
@@ -187,7 +201,7 @@ impl App {
     /// The documentation of the vehicle's parameters, and a note on its state.
     pub(super) fn param_docs(&mut self, ctx: &egui::Context, s: &VehicleCtx) -> (Option<Arc<MetaMap>>, String) {
         let v = &s.vehicle;
-        if v.firmware == Firmware::Px4 {
+        if matches!(v.firmware, Firmware::Px4 | Firmware::Betaflight) {
             return match &s.px4_docs {
                 Px4Docs::Idle => (None, String::new()),
                 Px4Docs::Asked(_) | Px4Docs::Reading(..) => (None, "Loading the descriptions from the vehicle…".into()),
@@ -498,9 +512,14 @@ impl App {
         new
     }
 
-    fn save_params(&mut self, s: &VehicleCtx) {
+    fn save_params(&mut self, s: &VehicleCtx, docs: Option<&MetaMap>) {
         let qgc = s.vehicle.firmware == Firmware::Px4;
-        let ext = if qgc { "params" } else { "param" };
+        let betaflight = s.vehicle.firmware == Firmware::Betaflight;
+        let ext = match (qgc, betaflight) {
+            (_, true) => "txt",
+            (true, _) => "params",
+            _ => "param",
+        };
         let secs = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs() as u32);
@@ -515,12 +534,11 @@ impl App {
         else {
             return;
         };
-        let text = write_file(
-            &s.params.params,
-            qgc,
-            s.vehicle.target.unwrap_or_default(),
-            &format!("{saved} UTC"),
-        );
+        let saved = format!("{saved} UTC");
+        let text = match docs {
+            Some(docs) if betaflight => crate::betaflight::write_set_lines(&s.params.params, docs, &saved),
+            _ => write_file(&s.params.params, qgc, s.vehicle.target.unwrap_or_default(), &saved),
+        };
         match std::fs::write(&path, text) {
             Ok(()) => self.notify(format!("Saved {} parameters", s.params.params.len())),
             Err(e) => self.notify(format!("Could not save the parameters: {e}")),
@@ -528,7 +546,7 @@ impl App {
     }
 
     /// Reads a parameter file and shows its differences from the vehicle. The selected ones become changes.
-    fn load_params(&mut self, params: &BTreeMap<String, Param>) {
+    fn load_params(&mut self, params: &BTreeMap<String, Param>, betaflight: Option<&MetaMap>) {
         let Some(path) = rfd::FileDialog::new()
             .add_filter("Parameter file", &["param", "parm", "params", "txt"])
             .set_title("Load parameters")
@@ -543,7 +561,11 @@ impl App {
         let name = path
             .file_name()
             .map_or(String::new(), |n| n.to_string_lossy().into_owned());
-        let c = compare(name, params, read_file(&text));
+        let values = match betaflight {
+            Some(docs) => crate::betaflight::read_set_lines(&text, docs),
+            None => read_file(&text),
+        };
+        let c = compare(name, params, values);
         if c.rows.is_empty() {
             let notes = c.notes().join(" ");
             self.stage_comparison(c);

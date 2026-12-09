@@ -55,7 +55,7 @@ https://github.com/user-attachments/assets/96f17246-87e3-48d8-95e2-150498486848
 | **OSD** | ArduPilot OSD editor for analogue, SD and HD screens. |
 | **ESC** <sup>experimental</sup> | AM32, BLHeli_S and Bluejay settings and startup tunes, by USB. A backup before each write. |
 | **ESC firmware** <sup>highly experimental</sup> | Flash BLHeli_S and Bluejay into SiLabs ESCs, after a backup of the whole flash. A wrong or interrupted flash can make an ESC unserviceable. |
-| **Parameters** | Groups, search and descriptions. Compare a `.param` file before you load it. |
+| **Parameters** | Groups, search and descriptions. Compare a `.param` file before you load it. Betaflight <sup>experimental</sup>: the CLI settings with their ranges and value lists. |
 | **Connections** | USB, serial, UDP and TCP. Many vehicles. Link statistics and DroneBridge for ESP32 settings. |
 | **RTK** | NTRIP client and u-blox base station. |
 | **Flight review** | ArduPilot and PX4 logs as a report in the web browser: charts, GPS track, filter review with notch suggestions and MagFit. Prints to PDF. |
@@ -229,7 +229,7 @@ Planned features. [TODO.md](TODO.md) has the details. Tell us what you need in t
 [issues](https://github.com/Reutertu3/oxidegroundcontrol/issues).
 
 - [ ] **Betaflight** over MSP: setup, OSD, Blackbox logs in the flight review. Started: board detection,
-  attitude, battery, sensors and calibration, the ESC settings and the firmware flash
+  attitude, battery, sensors and calibration, the settings, radio and modes, the ESC settings and the firmware flash
 - [ ] **ArduPilot and PX4**: ArduPilot mission items (DO_JUMP, conditions), MAVLink signing, a log browser
 - [ ] **Tools**: flight logbook, preflight checklists, Remote ID, ArduPilot Lua scripts
 - [ ] **Links**: ExpressLRS as a MAVLink link, SiK radio firmware

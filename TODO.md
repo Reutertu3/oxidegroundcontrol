@@ -358,6 +358,15 @@ identification, attitude, armed state, battery, the pass-through, and MSP after 
    0, 0, 1.000 g. The attitude showed -0.1° roll and +1.2° pitch (Oxide sign) after it, probably because of a gyro offset of
    12 deg/s (the board started while it moved). Still to do: the attitude after a start at rest, a board with a
    compass (30 s calibration) and a board with GPS (position on the map, satellites).
+10. Parameters view on a Betaflight board: read done on 2026-12-09 (OMNIBUSF4SD, 4.5.2,
+   `betaflight::hardware::read_all_settings` and `testing/debug.sh refresh`): 573 settings in 0.66 s, 162
+   selection lists, 133 profile settings. The board restarted after `exit noreboot` (4.5.2 does not know it) and
+   answered MSP again after 5 s on the same link. Still to do: a write on hardware (one setting, then back), and a
+   read without a restart on Betaflight 4.5.4 or 2025.12.
+11. Setup, Radio and Flight modes on a Betaflight board: read done on 2026-12-09 (OMNIBUSF4SD, 4.5.2, no receiver):
+   the channel map AETR1234, 16 channels, the mode names and IDs (MSP version 2: the names of 32 modes are longer
+   than 255 bytes) and 20 empty range slots. Still to do: with a receiver, the live bars and a mode that goes on with
+   its switch; a save of a range and of the channel map on hardware.
 
 ## 2. Work that is not done
 
@@ -454,11 +463,16 @@ The README roadmap gives these features. They have no design yet.
 
 - Betaflight over MSP (branch `dev-betaflight`). Done: the board detection, the attitude, battery and armed state,
   the ESC pass-through, the sensors (IMU, barometer, GPS, rangefinder, RC channels) and the accelerometer and
-  compass calibration (`src/msp.rs`, `src/betaflight.rs`). With a GPS fix, the vehicle shows on the map. Still to
-  do: the hardware tests in 1.11, the setup pages (ports, receiver, modes, rates and PIDs: MSP and the CLI `diff`),
+  compass calibration (`src/msp.rs`, `src/betaflight.rs`), the settings in the Parameters view (CLI), the radio
+  channels with the channel map and the mode ranges. With a GPS
+  fix, the vehicle shows on the map. Still to
+  do: the hardware tests in 1.11, the text and array settings (`name`, `acc_calibration`), the settings of the PID
+  and rate profiles that are not in use, the mode logic (AND, OR) and linked modes, the adjustment ranges, the setup
+  pages (ports, rates and PIDs over MSP),
   the OSD, Blackbox logs in the flight review, the sensor chip names (CLI `sensor_hardware`, only outside the
   polls) and the accelerometer trim (MSP_ACC_TRIM).
-- Betaflight firmware flash: done in the Firmware tab (2026-12-09), flashed on hardware (refer to 1.11, step 8). Still to do: restore the saved `diff all` through the CLI after a flash (now the user does it in the Betaflight
-  CLI), read protection (now the erase fails with a message), and the WinUSB driver on Windows.
+- Betaflight firmware flash: done in the Firmware tab (2026-12-09), flashed on hardware (refer to 1.11, step 8). Still to do: restore the whole saved `diff all` through the CLI after a flash (now Load from file in Parameters
+  restores only its `set` lines of the profiles in use; `feature`, `serial`, `aux` and the other lines need the
+  Betaflight CLI), read protection (now the erase fails with a message), and the WinUSB driver on Windows.
 - A flight logbook, preflight checklists, Remote ID and ArduPilot Lua scripts (upload with MAVLink FTP).
 - A macOS package.

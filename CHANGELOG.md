@@ -23,7 +23,13 @@ All important changes to OxideGroundControl are in this file. The format follows
   DFU. The flash erases only the pages of the firmware, so the settings stay, and reads all data back. A local .hex
   file is also possible; Oxide refuses a file without the name of the connected board.
 
+- **Betaflight sensors:** Setup, Sensors shows the sensors that a Betaflight board found (gyro, accelerometer,
+  compass, barometer, GPS, rangefinder) with live values, and calibrates the accelerometer and the compass. The
+  barometer altitude, the GPS position and satellites, the rangefinder, the RC channels and the CPU load go to the
+  same places as for ArduPilot: with a GPS fix, the vehicle shows on the map.
+
 ### Changed
+- **Betaflight:** Oxide sends no MAVLink to the port of a Betaflight board.
 - **Betaflight:** The version of Betaflight 2025.12 and later shows as the release name (2026.6.2). Over MSP the
   firmware sends 26.6.2.
 - **ESC settings:** Oxide changes no ESC settings until all ESCs are read and have the same firmware, version and

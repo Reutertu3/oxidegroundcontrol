@@ -352,6 +352,12 @@ identification, attitude, armed state, battery, the pass-through, and MSP after 
    write and read-back). The build had the 11 options of the old firmware. The settings stayed: the `diff all`
    after the flash differs only by the new empty `battery_profile` lines. Still to do: the same flash with the button
    in the tab, and a local .hex file with the procedure "unplug, push Flash, hold the boot button, connect".
+9. Setup, Sensors on a Betaflight board: done read-only on 2026-12-09 (OMNIBUSF4SD, 4.5.2): gyro, accelerometer
+   and barometer found with live values, no compass, GPS or rangefinder. Accelerometer calibration
+   (`betaflight::hardware::calibrate_level`), board level: the accelerometer went from -0.010, -0.007, 1.016 g to
+   0, 0, 1.000 g. The attitude showed -0.1° roll and -1.2° pitch after it, probably because of a gyro offset of
+   12 deg/s (the board started while it moved). Still to do: the attitude after a start at rest, a board with a
+   compass (30 s calibration) and a board with GPS (position on the map, satellites).
 
 ## 2. Work that is not done
 
@@ -447,9 +453,11 @@ Steps, each one with a test against the fake flight controller (`esc::tests`) be
 The README roadmap gives these features. They have no design yet.
 
 - Betaflight over MSP (branch `dev-betaflight`). Done: the board detection, the attitude, battery and armed state,
-  and the ESC pass-through (`src/msp.rs`, `src/betaflight.rs`). Still to do: the hardware tests in 1.11, the setup
-  pages (ports, receiver, modes, rates and PIDs: MSP and the CLI `diff`), the OSD, Blackbox logs in the flight
-  review. Betaflight sends no position: the map shows no vehicle.
+  the ESC pass-through, the sensors (IMU, barometer, GPS, rangefinder, RC channels) and the accelerometer and
+  compass calibration (`src/msp.rs`, `src/betaflight.rs`). With a GPS fix, the vehicle shows on the map. Still to
+  do: the hardware tests in 1.11, the setup pages (ports, receiver, modes, rates and PIDs: MSP and the CLI `diff`),
+  the OSD, Blackbox logs in the flight review, the sensor chip names (CLI `sensor_hardware`, only outside the
+  polls) and the accelerometer trim (MSP_ACC_TRIM).
 - Betaflight firmware flash: done in the Firmware tab (2026-12-09), flashed on hardware (refer to 1.11, step 8). Still to do: restore the saved `diff all` through the CLI after a flash (now the user does it in the Betaflight
   CLI), read protection (now the erase fails with a message), and the WinUSB driver on Windows.
 - A flight logbook, preflight checklists, Remote ID and ArduPilot Lua scripts (upload with MAVLink FTP).

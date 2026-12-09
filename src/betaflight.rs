@@ -68,6 +68,19 @@ pub fn identify(port: &mut RawPort) -> Result<Board, String> {
     })
 }
 
+/// Starts a calibration in the board: the accelerometer (Accel or Level, the board level and still) or the compass.
+/// Returns the time that Betaflight takes, as the Betaflight configurator waits it. The board saves the result.
+pub fn calibrate(port: &mut RawPort, sensor: crate::calibration::Sensor) -> Result<Duration, String> {
+    use crate::calibration::Sensor;
+    let (cmd, time) = match sensor {
+        Sensor::Accel | Sensor::Level => (msp::ACC_CALIBRATION, Duration::from_secs(2)),
+        Sensor::Compass => (msp::MAG_CALIBRATION, Duration::from_secs(30)),
+        Sensor::Gyro | Sensor::Baro => return Err("Betaflight calibrates this sensor at each start.".into()),
+    };
+    msp::ask(port, cmd, &[], REPLY_TIMEOUT)?;
+    Ok(time)
+}
+
 /// Saves the settings as the text of the CLI command `diff all`, then restarts the board into its ROM DFU bootloader
 /// (CLI `bl`). The board must be disarmed. The text can go back into the CLI of the same firmware version.
 pub fn diff_and_bootloader(port: &mut RawPort) -> Result<String, String> {
@@ -129,47 +142,105 @@ pub fn vehicle(board: &Board, now: Instant) -> Vehicle {
     v
 }
 
-/// One poll of the board. The status and the battery are read only in some polls.
+/// One poll of the board. The slow values are read only in some polls.
 #[derive(Debug, Default, PartialEq)]
 pub struct Sample {
     pub attitude: (f32, f32, f32),
+    pub imu: Option<msp::Imu>,
     pub status: Option<msp::Status>,
     pub analog: Option<msp::Analog>,
+    /// Altitude above the start point (m) and climb rate (m/s).
+    pub altitude: Option<(f32, f32)>,
+    pub gps: Option<msp::Gps>,
+    /// The poll asked the rangefinder; None in it is no valid reading.
+    pub rangefinder: Option<Option<f32>>,
+    pub rc: Option<Vec<u16>>,
 }
+
+/// The MAV_SYS_STATUS_SENSOR bit of each Betaflight sensor bit, for the sensor health of the vehicle.
+const SENSOR_BITS: [(u16, u32); 6] = [
+    (msp::SENSOR_GYRO, 1 << 0),
+    (msp::SENSOR_ACC, 1 << 1),
+    (msp::SENSOR_MAG, 1 << 2),
+    (msp::SENSOR_BARO, 1 << 3),
+    (msp::SENSOR_GPS, 1 << 5),
+    (msp::SENSOR_RANGEFINDER, 1 << 8),
+];
 
 impl Sample {
     pub fn apply(&self, v: &mut Vehicle, now: Instant) {
+        use mavlink::dialects::ardupilotmega::GpsFixType;
         (v.roll_deg, v.pitch_deg, v.heading_deg) = self.attitude;
         v.attitude_at = Some(now);
+        if self.imu.is_some() {
+            v.imu = self.imu;
+        }
         if let Some(s) = &self.status {
             v.armed = s.armed;
+            v.cpu_load = s.cpu_load.map(f32::from);
+            // Betaflight sends the sensors that it found and uses: present, enabled and healthy are the same.
+            let bits = SENSOR_BITS
+                .iter()
+                .filter(|(bf, _)| s.sensors & bf != 0)
+                .fold(0, |all, (_, mav)| all | mav);
+            v.sensors = Some((bits, bits, bits));
         }
         if let Some(a) = &self.analog {
             v.battery_v = Some(a.volts);
             v.battery_a = Some(a.amps);
             v.battery_used_mah = Some(f32::from(a.used_mah));
         }
+        if let Some((alt, climb)) = self.altitude {
+            (v.alt_rel_m, v.climb_rate) = (alt, climb);
+        }
+        if let Some(g) = &self.gps {
+            v.satellites = g.satellites;
+            v.gps_fix = if g.fix {
+                GpsFixType::GPS_FIX_TYPE_3D_FIX
+            } else {
+                GpsFixType::GPS_FIX_TYPE_NO_FIX
+            };
+            if g.fix {
+                v.set_position((g.lat, g.lon));
+                v.alt_amsl_m = g.alt_m;
+                v.ground_speed = g.speed;
+            }
+        }
+        if let Some(r) = self.rangefinder {
+            v.rangefinder = r.map(|m| (m, now));
+        }
+        if let Some(rc) = &self.rc {
+            v.rc.clone_from(rc);
+        }
         v.last_heartbeat = Some(now);
     }
 }
 
-/// Polls the board. `round` counts the polls; the status and the battery are read at each fifth.
+/// Polls the board. `round` counts the polls: the attitude and the IMU each time, the rest at each fifth.
 pub fn poll(port: &mut RawPort, round: u32) -> Result<Sample, String> {
     let mut ask = |cmd| msp::ask(port, cmd, &[], REPLY_TIMEOUT);
     let attitude = msp::attitude(&ask(msp::ATTITUDE)?).ok_or("short MSP_ATTITUDE")?;
-    let (status, analog) = if round.is_multiple_of(SLOW_EVERY) {
-        (
-            ask(msp::STATUS).ok().and_then(|d| msp::status(&d)),
-            ask(msp::ANALOG).ok().and_then(|d| msp::analog(&d)),
-        )
-    } else {
-        (None, None)
-    };
-    Ok(Sample {
+    let mut sample = Sample {
         attitude,
-        status,
-        analog,
-    })
+        imu: ask(msp::RAW_IMU).ok().and_then(|d| msp::raw_imu(&d)),
+        ..Default::default()
+    };
+    if round.is_multiple_of(SLOW_EVERY) {
+        sample.status = ask(msp::STATUS).ok().and_then(|d| msp::status(&d));
+        sample.analog = ask(msp::ANALOG).ok().and_then(|d| msp::analog(&d));
+        let sensors = sample.status.as_ref().map_or(0, |s| s.sensors);
+        if sensors & msp::SENSOR_BARO != 0 || sensors & msp::SENSOR_GPS != 0 {
+            sample.altitude = ask(msp::ALTITUDE).ok().and_then(|d| msp::altitude(&d));
+        }
+        if sensors & msp::SENSOR_GPS != 0 {
+            sample.gps = ask(msp::RAW_GPS).ok().and_then(|d| msp::raw_gps(&d));
+        }
+        if sensors & msp::SENSOR_RANGEFINDER != 0 {
+            sample.rangefinder = ask(msp::SONAR_ALTITUDE).ok().map(|d| msp::rangefinder(&d));
+        }
+        sample.rc = ask(msp::RC).ok().map(|d| msp::rc(&d));
+    }
+    Ok(sample)
 }
 
 #[cfg(test)]
@@ -251,7 +322,29 @@ pub mod tests {
                             msp::NAME => Some(b"Whoop".to_vec()),
                             msp::BUILD_INFO => Some(b"Aug 15 202500:39:14024f8e1\x01\x10\x27\x20".to_vec()),
                             msp::ATTITUDE => Some([-125i16, 300, 270].iter().flat_map(|v| v.to_le_bytes()).collect()),
-                            msp::STATUS => Some(vec![0x7d, 0, 0, 0, 0x23, 0, 1, 0, 0, 0, 0]),
+                            // Gyro, accelerometer, barometer and GPS; 41 % CPU load.
+                            msp::STATUS => Some(vec![0x7d, 0, 0, 0, 0x2b, 0, 1, 0, 0, 0, 0, 41, 0]),
+                            msp::RAW_IMU => Some(
+                                [-1281i16, 60, 1628, -3, -56, 8, 0, 0, 0]
+                                    .iter()
+                                    .flat_map(|v| v.to_le_bytes())
+                                    .collect(),
+                            ),
+                            msp::ALTITUDE => Some(vec![0xa7, 0, 0, 0, 0x32, 0]),
+                            msp::RAW_GPS => {
+                                let mut d = vec![2, 14];
+                                d.extend(512_345_678i32.to_le_bytes());
+                                d.extend(70_123_456i32.to_le_bytes());
+                                d.extend([123, 0, 0xf4, 0x01, 0, 0]);
+                                Some(d)
+                            }
+                            msp::ACC_CALIBRATION | msp::MAG_CALIBRATION => Some(Vec::new()),
+                            msp::RC => Some(
+                                [1500u16, 1500, 1500, 885]
+                                    .iter()
+                                    .flat_map(|v| v.to_le_bytes())
+                                    .collect(),
+                            ),
                             msp::ANALOG => Some(vec![168, 0xdc, 0x05, 0, 2, 0xd2, 0x04, 0x93, 0x06]),
                             _ => None,
                         };
@@ -337,6 +430,35 @@ pub mod tests {
         first.apply(&mut v, now);
         assert!(v.armed && v.connected());
         assert_eq!((v.roll_deg, v.battery_v), (-12.5, Some(16.83)));
+        assert_eq!(v.cpu_load, Some(41.0));
+        assert_eq!(
+            v.sensors,
+            Some((0b10_1011, 0b10_1011, 0b10_1011)),
+            "gyro, acc, baro, GPS"
+        );
+        assert_eq!(v.imu.unwrap().acc[2], 1628.0 / 2048.0);
+        assert_eq!((v.alt_rel_m, v.climb_rate), (1.67, 0.5));
+        assert_eq!((v.satellites, v.alt_amsl_m, v.ground_speed), (14, 123.0, 5.0));
+        let (lat, lon) = v.position.unwrap();
+        assert!((lat - 51.2345678).abs() < 1e-9 && (lon - 7.0123456).abs() < 1e-9);
+        assert_eq!(v.trail.len(), 1);
+        assert_eq!(v.rc, [1500, 1500, 1500, 885]);
+        assert!(
+            second.imu.is_some() && second.gps.is_none(),
+            "the IMU each poll, the GPS at each fifth"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn starts_a_calibration() {
+        use crate::calibration::Sensor;
+        let times = with_fake_board(false, |mut port| {
+            [Sensor::Level, Sensor::Compass, Sensor::Gyro].map(|s| calibrate(&mut port, s))
+        });
+        assert_eq!(times[0], Ok(Duration::from_secs(2)));
+        assert_eq!(times[1], Ok(Duration::from_secs(30)));
+        assert!(times[2].as_ref().is_err_and(|e| e.contains("at each start")));
     }
 
     #[cfg(unix)]
@@ -636,5 +758,29 @@ mod hardware {
             "after: {} {:?}, api {:?}, options {:x?}",
             board.board.board, board.version, board.api, board.options
         );
+    }
+
+    /// Calibrates the accelerometer: the board must be level and still. WRITES THE CALIBRATION. OXIDE_CAL=acc cargo
+    /// test betaflight::hardware::calibrate_level -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn calibrate_level() {
+        assert_eq!(std::env::var("OXIDE_CAL").as_deref(), Ok("acc"), "set OXIDE_CAL=acc");
+        let link = open_link();
+        let mut port = link.raw().unwrap();
+        let board = identify(&mut port).unwrap();
+        let attitude = |port: &mut RawPort| {
+            let samples: Vec<Sample> = (0..5).map(|r| poll(port, r * SLOW_EVERY).unwrap()).collect();
+            let s = samples.last().unwrap();
+            (s.attitude, s.imu.map(|i| i.acc), s.status.as_ref().map(|s| s.armed))
+        };
+        println!("{} {:?}", board.board.board, board.version);
+        let (before, acc, armed) = attitude(&mut port);
+        println!("before: attitude {before:?}, acc {acc:?} g");
+        assert_eq!(armed, Some(false), "the board must be disarmed");
+        let time = calibrate(&mut port, crate::calibration::Sensor::Level).unwrap();
+        std::thread::sleep(time + Duration::from_millis(500));
+        let (after, acc, _) = attitude(&mut port);
+        println!("after: attitude {after:?}, acc {acc:?} g");
     }
 }

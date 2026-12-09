@@ -229,7 +229,7 @@ Planned features. [TODO.md](TODO.md) has the details. Tell us what you need in t
 [issues](https://github.com/Reutertu3/oxidegroundcontrol/issues).
 
 - [ ] **Betaflight** over MSP: setup, OSD, Blackbox logs in the flight review. Started: board detection,
-  attitude, battery, the ESC settings and the firmware flash
+  attitude, battery, sensors and calibration, the ESC settings and the firmware flash
 - [ ] **ArduPilot and PX4**: ArduPilot mission items (DO_JUMP, conditions), MAVLink signing, a log browser
 - [ ] **Tools**: flight logbook, preflight checklists, Remote ID, ArduPilot Lua scripts
 - [ ] **Links**: ExpressLRS as a MAVLink link, SiK radio firmware

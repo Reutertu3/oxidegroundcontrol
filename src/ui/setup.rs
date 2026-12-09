@@ -102,7 +102,7 @@ fn betaflight_summary(ui: &mut egui::Ui, v: &crate::vehicle::Vehicle) {
 }
 
 /// The tabs that operate on a Betaflight board. The others need MAVLink.
-const BETAFLIGHT_TABS: &[Tab] = &[Tab::Summary, Tab::Esc, Tab::EscFirmware, Tab::Firmware];
+const BETAFLIGHT_TABS: &[Tab] = &[Tab::Summary, Tab::Sensors, Tab::Esc, Tab::EscFirmware, Tab::Firmware];
 
 const NAV_WIDTH: f32 = 160.0;
 /// Settings grids: labels on one keyline, controls on the next.
@@ -1204,6 +1204,9 @@ impl App {
     }
 
     fn sensors_tab(&mut self, ui: &mut egui::Ui, s: &VehicleCtx) {
+        if s.vehicle.firmware == Firmware::Betaflight {
+            return self.betaflight_sensors(ui, s);
+        }
         let running = s.calibration.as_ref().is_some_and(|c| c.running());
         let idle = !running && !s.vehicle.armed;
         let px4 = s.vehicle.firmware == Firmware::Px4;
@@ -1388,6 +1391,114 @@ impl App {
             });
     }
 
+    /// Betaflight: the sensors that the board found, their live values, and the calibrations that Betaflight has.
+    fn betaflight_sensors(&mut self, ui: &mut egui::Ui, s: &VehicleCtx) {
+        let v = &s.vehicle;
+        let running = s.calibration.as_ref().is_some_and(|c| c.running());
+        let found = |bit: u32| v.sensors.is_some_and(|(present, _, _)| present & bit != 0);
+        let (gyro, acc, mag, baro, gps, range) = (
+            found(1),
+            found(1 << 1),
+            found(1 << 2),
+            found(1 << 3),
+            found(1 << 5),
+            found(1 << 8),
+        );
+        ui.label(RichText::new("Calibration").strong());
+        ui.add_space(theme::SPACE_1);
+        if v.armed {
+            ui.label(RichText::new("⚠ Disarm the vehicle to calibrate.").color(theme::caution()));
+        }
+        egui::Grid::new("bf_calibration")
+            .num_columns(3)
+            .spacing(GRID)
+            .show(ui, |ui| {
+                let rows = [
+                    (
+                        Sensor::Accel,
+                        "Accelerometer",
+                        "Put the vehicle level and keep it still. It takes 2 s.",
+                        acc,
+                    ),
+                    (
+                        Sensor::Compass,
+                        "Compass",
+                        "Turn the vehicle around all axes for 30 s, away from metal.",
+                        mag,
+                    ),
+                ];
+                for (sensor, name, hint, _) in rows.into_iter().filter(|r| r.3) {
+                    ui.label(name);
+                    ui.label(theme::caption(hint));
+                    if ui
+                        .add_enabled(!running && !v.armed, egui::Button::new("Calibrate"))
+                        .clicked()
+                    {
+                        self.cmd(VehicleCmd::Calibrate(sensor));
+                    }
+                    ui.end_row();
+                }
+            });
+        ui.label(theme::caption(
+            "Betaflight calibrates the gyro and the barometer at each start. Keep the vehicle still while it starts.",
+        ));
+        if let Some(c) = &s.calibration {
+            self.calibration_status(ui, c);
+        }
+
+        theme::section(ui, "Sensors");
+        let xyz = |a: [f32; 3], unit: &str| format!("{:6.2} {:6.2} {:6.2} {unit}", a[0], a[1], a[2]);
+        let imu = v.imu;
+        let rows: [(&str, bool, Option<String>); 6] = [
+            ("Gyroscope", gyro, imu.map(|i| xyz(i.gyro, "deg/s"))),
+            ("Accelerometer", acc, imu.map(|i| xyz(i.acc, "g"))),
+            (
+                "Compass",
+                mag,
+                imu.map(|i| format!("{} {} {}", i.mag[0], i.mag[1], i.mag[2])),
+            ),
+            (
+                "Barometer",
+                baro,
+                Some(format!("{:.2} m, climb {:.1} m/s", v.alt_rel_m, v.climb_rate)),
+            ),
+            (
+                "GPS",
+                gps,
+                Some(format!(
+                    "{}, {} satellites",
+                    if v.gps_fix as u8 >= 3 { "3D fix" } else { "No fix" },
+                    v.satellites
+                )),
+            ),
+            (
+                "Rangefinder",
+                range,
+                Some(v.rangefinder.map_or("No reading".into(), |(m, _)| format!("{m:.2} m"))),
+            ),
+        ];
+        egui::Grid::new("bf_sensors")
+            .num_columns(3)
+            .spacing(GRID)
+            .show(ui, |ui| {
+                for (name, present, value) in rows {
+                    ui.label(name);
+                    if present {
+                        ui.label(theme::caption("Found").color(theme::engaged()));
+                        ui.label(theme::data(value.unwrap_or_default()).monospace());
+                    } else {
+                        ui.label(theme::caption("Not found"));
+                        ui.label("");
+                    }
+                    ui.end_row();
+                }
+            });
+        ui.label(theme::caption(
+            "The sensors that Betaflight found at its start and uses. Raw values in the units of the Betaflight \
+             configurator.",
+        ));
+    }
+
     /// The state of a running or finished calibration.
     fn calibration_status(&mut self, ui: &mut egui::Ui, c: &crate::calibration::Calibration) {
         theme::section(ui, c.sensor.name());
@@ -1458,7 +1569,7 @@ impl App {
             {
                 self.cmd(VehicleCmd::AcceptCalibration);
             }
-            if c.running() && ui.button("Cancel").clicked() {
+            if c.can_cancel() && ui.button("Cancel").clicked() {
                 self.cmd(VehicleCmd::CancelCalibration);
             }
         });

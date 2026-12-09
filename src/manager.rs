@@ -10,7 +10,7 @@ use eframe::egui;
 use mavlink::dialects::ardupilotmega::{self as apm, MavCmd, MavMessage, MavResult, MavSeverity};
 use mavlink::{MavHeader, MavlinkVersion, Message};
 
-use crate::calibration::{Calibration, Sensor};
+use crate::calibration::{CalState, Calibration, Sensor};
 use crate::comms::{self, LinkHandle, LinkInfo, LinkKind, PortInfo};
 use crate::joystick::{self, ButtonAction, Joystick, Sticks};
 use crate::logs::Logs;
@@ -355,6 +355,8 @@ enum BoardCmd {
     Esc(Receiver<EscStep>),
     /// Save the settings and restart into the DFU bootloader. The board thread ends after it.
     Bootloader(Sender<Result<String, String>>),
+    /// Calibrate the accelerometer (level) or the compass.
+    Calibrate(Sensor),
 }
 
 struct BoardThread {
@@ -648,11 +650,37 @@ impl Worker {
                 return true;
             };
             let (mut round, mut answered) = (0u32, Instant::now());
+            // A calibration in the board: when it started and how long it takes.
+            let mut calibrating: Option<(Instant, Duration)> = None;
             loop {
                 match rx.recv_timeout(betaflight::POLL) {
                     Ok(BoardCmd::Esc(steps)) => {
                         esc_session(&mut port, Firmware::Betaflight, system, &steps, &notify);
                         answered = Instant::now();
+                    }
+                    Ok(BoardCmd::Calibrate(sensor)) => {
+                        let armed = notify
+                            .shared
+                            .lock()
+                            .unwrap()
+                            .vehicles
+                            .get(&system)
+                            .is_some_and(|v| v.vehicle.armed);
+                        let started = if armed {
+                            Err("Disarm the vehicle.".to_string())
+                        } else {
+                            betaflight::calibrate(&mut port, sensor)
+                        };
+                        let mut cal = Calibration::betaflight(sensor);
+                        if let Err(e) = &started {
+                            cal.state = CalState::Failed(e.clone());
+                        }
+                        notify.update(|s| {
+                            if let Some(v) = s.vehicles.get_mut(&system) {
+                                v.calibration = Some(cal);
+                            }
+                        });
+                        calibrating = started.ok().map(|d| (Instant::now(), d));
                     }
                     Ok(BoardCmd::Bootloader(reply)) => {
                         let armed = notify
@@ -679,9 +707,20 @@ impl Worker {
                 match betaflight::poll(&mut port, round) {
                     Ok(sample) => {
                         answered = Instant::now();
+                        let progress = calibrating.map(|(t, d)| t.elapsed().as_secs_f32() / d.as_secs_f32());
+                        if progress.is_some_and(|p| p >= 1.0) {
+                            calibrating = None;
+                        }
                         notify.update(|s| {
                             if let Some(v) = s.vehicles.get_mut(&system) {
                                 sample.apply(&mut v.vehicle, Instant::now());
+                                if let (Some(p), Some(c)) = (progress, v.calibration.as_mut()) {
+                                    c.progress = (p.min(1.0) * 100.0) as u8;
+                                    if p >= 1.0 {
+                                        c.state = CalState::Done;
+                                        c.instruction = "Betaflight saved the calibration.".into();
+                                    }
+                                }
                             }
                         });
                     }
@@ -992,6 +1031,22 @@ impl Worker {
                 }
             }
             Command::Vehicle(system, cmd) => {
+                let betaflight = {
+                    let s = self.shared.lock().unwrap();
+                    s.vehicles
+                        .get(&system)
+                        .filter(|v| v.vehicle.firmware == Firmware::Betaflight)
+                        .map(|v| v.link)
+                };
+                // The port of a Betaflight board speaks MSP: no MAVLink goes to it.
+                if let Some(link) = betaflight {
+                    if let VehicleCmd::Calibrate(sensor) = cmd
+                        && let Some(board) = self.boards.get(&link)
+                    {
+                        let _ = board.tx.send(BoardCmd::Calibrate(sensor));
+                    }
+                    return;
+                }
                 let out = {
                     let mut s = self.shared.lock().unwrap();
                     match s.vehicles.get_mut(&system) {

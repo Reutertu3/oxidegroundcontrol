@@ -116,6 +116,8 @@ pub struct Vehicle {
     pub board: Option<(String, String)>,
     /// The output protocols of the ArduPilot banner, as "DS300:1-4 PWM:5-13".
     pub outputs: Option<String>,
+    /// Raw accelerometer, gyro and magnetometer of a Betaflight board (MSP_RAW_IMU).
+    pub imu: Option<crate::msp::Imu>,
     /// The keys of the build options of a Betaflight firmware (MSP_BUILD_INFO), for a new build with the same options.
     pub build_options: Vec<u16>,
 }
@@ -498,6 +500,21 @@ impl Vehicle {
         self.release_version().map(|[a, b, c]| format!("{a}.{b}.{c}"))
     }
 
+    /// The position, and the track for the map.
+    pub fn set_position(&mut self, pos: (f64, f64)) {
+        self.position = Some(pos);
+        if self
+            .trail
+            .back()
+            .is_none_or(|last| (last.0 - pos.0).abs() + (last.1 - pos.1).abs() > 2e-6)
+        {
+            self.trail.push_back(pos);
+            if self.trail.len() > TRAIL_MAX {
+                self.trail.pop_front();
+            }
+        }
+    }
+
     pub fn firmware_name(&self) -> &'static str {
         match self.firmware {
             Firmware::Px4 => "PX4",
@@ -803,18 +820,7 @@ impl Vehicle {
                 if p.lat == 0 && p.lon == 0 {
                     return;
                 }
-                let pos = (p.lat as f64 / 1e7, p.lon as f64 / 1e7);
-                self.position = Some(pos);
-                if self
-                    .trail
-                    .back()
-                    .is_none_or(|last| (last.0 - pos.0).abs() + (last.1 - pos.1).abs() > 2e-6)
-                {
-                    self.trail.push_back(pos);
-                    if self.trail.len() > TRAIL_MAX {
-                        self.trail.pop_front();
-                    }
-                }
+                self.set_position((p.lat as f64 / 1e7, p.lon as f64 / 1e7));
             }
             MavMessage::VFR_HUD(v) => {
                 self.ground_speed = v.groundspeed;

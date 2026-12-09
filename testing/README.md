@@ -16,6 +16,7 @@ ASD-STE100 (Simplified Technical English).
 | `OXIDE_ESC=2 cargo test hardware::dump_flash -- --ignored` | Reads the whole flash of one ESC into `esc-backups` | No |
 | `OXIDE_CYCLES=5 cargo test hardware::msp_after_esc_sessions -- --ignored --nocapture` | Opens ESC sessions on a Betaflight board one after the other and shows how soon MSP and the pass-through operate again | No |
 | `OXIDE_DFU=read cargo test betaflight::hardware::dfu_read_only -- --ignored --nocapture` | Saves the Betaflight settings, restarts the board into DFU, reads the flash, then starts the firmware again | No: two restarts |
+| `OXIDE_DFU=flash cargo test betaflight::hardware::flash_stable -- --ignored --nocapture` | Flashes the newest Betaflight Stable with the options of the board, as the Firmware tab does (settings backup first) | **Yes: the firmware** |
 | `OXIDE_WRITE=restore-tags OXIDE_HEX=<file> OXIDE_ESC=1 cargo test hardware::restore_tags -- --ignored` | Saves the whole flash, then puts the tags of a BLHeli_S release file back into one ESC | **Yes** |
 | `OXIDE_WRITE=flash OXIDE_HEX=<file> OXIDE_ESC=1 cargo test hardware::flash_firmware -- --ignored` | Saves the whole flash, then flashes a BLHeli_S or Bluejay file into one ESC | **Yes: the firmware** |
 | `OXIDE_WFB=usb:3-2.4.1:161 cargo test wfb::tests::receive_on_hardware -- --ignored --nocapture` | Receives an OpenIPC camera for 30 s with the built-in RTL8812AU driver (the USB port as in Settings; needs the udev rule of the README) | No |

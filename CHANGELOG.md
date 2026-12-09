@@ -24,6 +24,8 @@ All important changes to OxideGroundControl are in this file. The format follows
   file is also possible; Oxide refuses a file without the name of the connected board.
 
 ### Changed
+- **Betaflight:** The version of Betaflight 2025.12 and later shows as the release name (2026.6.2). Over MSP the
+  firmware sends 26.6.2.
 - **ESC settings:** Oxide changes no ESC settings until all ESCs are read and have the same firmware, version and
   settings layout. A setting can have the same position and name in two firmwares, but another meaning. The ESC tab
   tells which ESC has which firmware, and the ESC firmware tab tells which ESCs still need the file.

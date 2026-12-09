@@ -482,6 +482,22 @@ impl Vehicle {
             .unwrap_or_default()
     }
 
+    /// The version as the firmware names it. Betaflight 2025.12 and later send the year without the century over
+    /// MSP: 26.6.2 is the release 2026.6.2.
+    pub fn release_version(&self) -> Option<[u32; 3]> {
+        let (a, b, c) = self.version?;
+        let a = if self.firmware == Firmware::Betaflight && a >= 25 {
+            2000 + u32::from(a)
+        } else {
+            u32::from(a)
+        };
+        Some([a, u32::from(b), u32::from(c)])
+    }
+
+    pub fn version_text(&self) -> Option<String> {
+        self.release_version().map(|[a, b, c]| format!("{a}.{b}.{c}"))
+    }
+
     pub fn firmware_name(&self) -> &'static str {
         match self.firmware {
             Firmware::Px4 => "PX4",

@@ -215,6 +215,7 @@ Test a function with motors only with the propellers removed.
 | NTRIP | Mountpoint list of a public caster; RTCM messages of a real network as test data | ✅ |
 | RTK fix with an RTK receiver | | ⏳ Not tested |
 | Missions, formation flight, live video | | ⏳ Not tested |
+| Betaflight firmware flash | DAKEFPVF722 from 4.5.2 to 2026.6.2 Stable: a build with the options of the board, DFU flash and read-back in 112 s, settings kept | ✅ |
 | Betaflight board | Identification, attitude, armed state and battery of a DAKEFPVF722 (Betaflight 4.5.2); read of BLHeli_S ESCs | ⚠️ Partly: refer to TODO.md 1.11 |
 
 > [!IMPORTANT]

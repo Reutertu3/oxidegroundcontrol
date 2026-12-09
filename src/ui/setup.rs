@@ -85,7 +85,7 @@ fn betaflight_summary(ui: &mut egui::Ui, v: &crate::vehicle::Vehicle) {
     ui.label(RichText::new("Flight controller").strong());
     ui.add_space(theme::SPACE_1);
     let mut short = Vec::new();
-    let version = v.version.map_or(String::new(), |(a, b, c)| format!(" {a}.{b}.{c}"));
+    let version = v.version_text().map_or(String::new(), |t| format!(" {t}"));
     short.push(("Firmware".to_string(), format!("Betaflight{version}").into()));
     if let Some((board, _)) = &v.board {
         short.push(("Board".to_string(), board.clone().into()));
@@ -1052,8 +1052,8 @@ impl App {
         let (mut short, mut long) = (Vec::new(), Vec::new());
         {
             let mut firmware = v.firmware_name().to_string();
-            if let Some((a, b, c)) = v.version {
-                firmware += &format!(" {a}.{b}.{c}");
+            if let Some(t) = v.version_text() {
+                firmware += &format!(" {t}");
             }
             if let Some(info) = &v.autopilot {
                 firmware += &format!(" ({})", info.release);
@@ -1992,7 +1992,7 @@ impl App {
     fn firmware_versions(&mut self, ui: &mut egui::Ui, s: &VehicleCtx) {
         let v = &s.vehicle;
         let connected = v.connected();
-        let installed = v.version.filter(|_| connected);
+        let installed = v.release_version().filter(|_| connected);
         let board = v.autopilot.as_ref().map(|a| a.board_id).filter(|_| connected);
         let mut rows: Vec<(&str, RichText, Option<RichText>)> = Vec::new();
         // The name from the ArduPilot banner, else from the board ID.
@@ -2027,7 +2027,7 @@ impl App {
         rows.push((
             "Installed",
             match installed {
-                Some((a, b, c)) => {
+                Some([a, b, c]) => {
                     let release = v.autopilot.as_ref().map_or("", |i| i.release);
                     let board = board.map_or(String::new(), |b| format!(", board {b}"));
                     theme::data(format!("{} {a}.{b}.{c} {release}{board}", v.firmware_name()))
@@ -2045,10 +2045,10 @@ impl App {
             None => false,
         };
         let compare = |available: &str| -> Option<RichText> {
-            let (a, b, c) = installed.filter(|_| same_kind)?;
+            let installed = installed.filter(|_| same_kind)?;
             let mut key = releases::version_key(available);
             key.truncate(3);
-            Some(match key.cmp(&vec![u32::from(a), u32::from(b), u32::from(c)]) {
+            Some(match key[..].cmp(&installed[..]) {
                 std::cmp::Ordering::Greater => theme::caption("Newer than installed").color(theme::command()),
                 std::cmp::Ordering::Equal => theme::caption("Installed"),
                 std::cmp::Ordering::Less => theme::caption("Older than installed"),

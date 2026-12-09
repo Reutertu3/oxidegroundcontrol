@@ -117,10 +117,8 @@ pub fn vehicle(board: &Board, now: Instant) -> Vehicle {
     v.log(
         mavlink::dialects::ardupilotmega::MavSeverity::MAV_SEVERITY_INFO,
         format!(
-            "Betaflight {}.{}.{} on {label}{}",
-            board.version.0,
-            board.version.1,
-            board.version.2,
+            "Betaflight {} on {label}{}",
+            v.version_text().unwrap_or_default(),
             if board.name.is_empty() {
                 String::new()
             } else {
@@ -329,6 +327,13 @@ pub mod tests {
         let mut v = vehicle(&board, now);
         assert_eq!(v.firmware, Firmware::Betaflight);
         assert_eq!(v.board.as_ref().unwrap().0, "SPEEDYBEEF7V3");
+        assert_eq!(v.version_text().as_deref(), Some("4.5.1"));
+        v.version = Some((26, 6, 2));
+        assert_eq!(
+            v.release_version(),
+            Some([2026, 6, 2]),
+            "Betaflight sends 2026.6.2 as 26.6.2"
+        );
         first.apply(&mut v, now);
         assert!(v.armed && v.connected());
         assert_eq!((v.roll_deg, v.battery_v), (-12.5, Some(16.83)));
@@ -561,6 +566,75 @@ mod hardware {
             "firmware again after {:.1} s: {:?}",
             t.elapsed().as_secs_f32(),
             board.version
+        );
+    }
+
+    /// Flashes the newest Stable release with the build options of the board, as the Firmware tab does: the build
+    /// server, the settings backup, DFU. WRITES THE FIRMWARE. OXIDE_DFU=flash cargo test
+    /// betaflight::hardware::flash_stable -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn flash_stable() {
+        use crate::firmware::{Betaflight, Stage};
+        assert_eq!(
+            std::env::var("OXIDE_DFU").as_deref(),
+            Ok("flash"),
+            "set OXIDE_DFU=flash"
+        );
+        let link = open_link();
+        let mut port = link.raw().unwrap();
+        let board = identify(&mut port).unwrap();
+        println!(
+            "before: {} {:?}, options {:x?}",
+            board.board.board, board.version, board.options
+        );
+        let firmware = Betaflight::Build {
+            target: board.board.board.clone(),
+            channel: crate::releases::Channel::Stable,
+            keys: board.options.clone(),
+        };
+        let reboot: crate::firmware::Reboot = Box::new(move || diff_and_bootloader(&mut port));
+        let t = Instant::now();
+        let last = std::sync::Mutex::new(String::new());
+        let result = crate::firmware::run_betaflight(firmware, Some(reboot), &|stage: Stage| {
+            let text = match &stage {
+                Stage::Programming(f) => format!("Programming {}%", (f * 10.0) as u32 * 10),
+                s => format!("{s:?}"),
+            };
+            let mut last = last.lock().unwrap();
+            if *last != text {
+                println!("[{:6.1}s] {text}", t.elapsed().as_secs_f32());
+                *last = text;
+            }
+        });
+        println!("result: {result:?}");
+        drop(link);
+        result.unwrap();
+        let t = Instant::now();
+        while !crate::comms::scan_ports().iter().any(|p| p.flight_controller) {
+            assert!(
+                t.elapsed() < Duration::from_secs(30),
+                "the board did not come back on USB"
+            );
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        let link = open_link();
+        let t = Instant::now();
+        let board = loop {
+            std::thread::sleep(Duration::from_millis(500));
+            if let Some(mut port) = link.raw()
+                && let Ok(b) = identify(&mut port)
+            {
+                break b;
+            }
+            assert!(
+                t.elapsed() < Duration::from_secs(30),
+                "the new firmware does not answer MSP"
+            );
+        };
+        println!(
+            "after: {} {:?}, api {:?}, options {:x?}",
+            board.board.board, board.version, board.api, board.options
         );
     }
 }

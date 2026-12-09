@@ -381,7 +381,11 @@ fn betaflight_target_in(image: &std::collections::BTreeMap<u32, u8>, target: &st
     !target.is_empty() && bytes.windows(target.len()).any(|w| w == target.as_bytes())
 }
 
-fn run_betaflight(firmware: Betaflight, reboot: Option<Reboot>, set: &dyn Fn(Stage)) -> Result<String, String> {
+pub(crate) fn run_betaflight(
+    firmware: Betaflight,
+    reboot: Option<Reboot>,
+    set: &dyn Fn(Stage),
+) -> Result<String, String> {
     let mut notes = Vec::new();
     let (image, target) = match firmware {
         Betaflight::Build { target, channel, keys } => {

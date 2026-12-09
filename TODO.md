@@ -440,6 +440,11 @@ The README roadmap gives these features. They have no design yet.
 - Betaflight over MSP (branch `dev-betaflight`). Done: the board detection, the attitude, battery and armed state,
   and the ESC pass-through (`src/msp.rs`, `src/betaflight.rs`). Still to do: the hardware tests in 1.11, the setup
   pages (ports, receiver, modes, rates and PIDs: MSP and the CLI `diff`), the OSD, Blackbox logs in the flight
-  review, and the firmware flash (DFU). Betaflight sends no position: the map shows no vehicle.
+  review. Betaflight sends no position: the map shows no vehicle.
+- Betaflight firmware flash. Save the CLI `diff all` first. Send MSP_SET_REBOOT with the DFU bootloader type, then
+  flash over STM32 USB DFU (DfuSe, 0483:df11; a udev rule on Linux, a WinUSB driver on Windows). Since 4.4 the
+  firmware comes from the Betaflight cloud build for each target and set of options, not from one release file:
+  examine the build API, and also take a local .hex file. Make sure that the target in the file agrees with the
+  board (MSP_BOARD_INFO), as the configurator does. Mark it experimental, as the ESC firmware tab.
 - A flight logbook, preflight checklists, Remote ID and ArduPilot Lua scripts (upload with MAVLink FTP).
 - A macOS package.

@@ -58,7 +58,7 @@ https://github.com/user-attachments/assets/96f17246-87e3-48d8-95e2-150498486848
 | **Parameters** | Groups, search and descriptions. Compare a `.param` file before you load it. Betaflight <sup>experimental</sup>: the CLI settings with their ranges and value lists. |
 | **Connections** | USB, serial, UDP and TCP. Many vehicles. Link statistics and DroneBridge for ESP32 settings. |
 | **RTK** | NTRIP client and u-blox base station. |
-| **Flight review** | ArduPilot and PX4 logs as a report in the web browser: charts, GPS track, filter review with notch suggestions and MagFit. Prints to PDF. |
+| **Flight review** | ArduPilot, PX4 and Betaflight Blackbox logs as a report in the web browser: charts, GPS track, filter review with notch suggestions and MagFit. Prints to PDF. |
 | **Tools** | MAVLink inspector, ADS-B traffic, offline maps, spoken announcements, diagnostic log and bug reports. |
 | **Settings** | Dark, bright and glass theme, units, video link (RTP on UDP, OpenIPC, GStreamer) and flight defaults. |
 
@@ -230,7 +230,8 @@ Planned features. [TODO.md](TODO.md) has the details. Tell us what you need in t
 
 - [ ] **Betaflight** over MSP: setup, OSD, Blackbox logs in the flight review. Started: board detection,
   attitude, battery, sensors and calibration, the settings, ports, configuration, radio and modes, tuning and
-  rates, power, failsafe and GPS Rescue, the motor test, the ESC settings and the firmware flash
+  rates, power, failsafe and GPS Rescue, the motor test, the OSD and VTX, the Blackbox (download, erase, settings, logs in the flight
+  review), the ESC settings and the firmware flash
 - [ ] **ArduPilot and PX4**: ArduPilot mission items (DO_JUMP, conditions), MAVLink signing, a log browser
 - [ ] **Tools**: flight logbook, preflight checklists, Remote ID, ArduPilot Lua scripts
 - [ ] **Links**: ExpressLRS as a MAVLink link, SiK radio firmware
@@ -312,8 +313,9 @@ To make the release packages, refer to [packaging/README.md](packaging/README.md
 
 ## Flight review
 
-Open a log in Settings, General, Flight review, or in Setup, Logs, "Review a log file…". You can also drop a `.bin`
-or `.ulg` file on the window. OGC writes the report to the `reviews` folder of its data folder and opens it in
+Open a log in Settings, General, Flight review, or in Setup, Logs, "Review a log file…". You can also drop a `.bin`,
+`.ulg` or `.bbl` file on the window. A Betaflight Blackbox file with more than one log gives the longest log; the
+report has no MagFit part for it. OGC writes the report to the `reviews` folder of its data folder and opens it in
 the web browser. The report has these parts:
 
 | Part | Content |

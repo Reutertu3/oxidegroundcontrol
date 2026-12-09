@@ -150,8 +150,8 @@ impl App {
                     if ui
                         .add_enabled(self.review.is_none(), egui::Button::new("Open a log…"))
                         .on_hover_text(
-                            "Makes a report of an ArduPilot (.bin) or PX4 (.ulg) log and opens it in the web browser: \
-                             charts, filter review and MagFit. You can also drop a log on the window.",
+                            "Makes a report of an ArduPilot (.bin), PX4 (.ulg) or Betaflight (.bbl) log and opens it in the web \
+                             browser: charts, filter review and MagFit. You can also drop a log on the window.",
                         )
                         .clicked()
                     {

@@ -90,7 +90,16 @@ pub enum Command {
     /// 300 ms; without it the board thread stops all motors.
     BetaflightMotors(u8, Vec<u16>),
     /// Writes mode range slots (by index) and a new channel map to this Betaflight vehicle, then saves them.
-    BetaflightModes(u8, Vec<(u8, crate::msp::ModeRange)>, Option<Vec<u8>>),
+    BetaflightModes(
+        u8,
+        Vec<(u8, crate::msp::ModeRange)>,
+        Vec<(u8, crate::msp::Adjustment)>,
+        Option<Vec<u8>>,
+    ),
+    /// A Blackbox action on this Betaflight vehicle.
+    BetaflightBlackbox(u8, BlackboxCmd),
+    /// Runs CLI lines on this Betaflight vehicle (a text setting, the `aux` or `led` lines of a backup) and saves.
+    BetaflightCli(u8, Vec<String>),
     /// Saves the settings of this Betaflight vehicle (CLI `diff all`) and restarts it into its DFU bootloader. The
     /// answer is the settings text.
     BetaflightBootloader(u8, Sender<Result<String, String>>),
@@ -148,6 +157,10 @@ pub struct VehicleCtx {
     pub px4_docs: Px4Docs,
     /// The modes, ranges and channel map of a Betaflight board.
     pub betaflight_modes: Option<crate::betaflight::Modes>,
+    /// The flash chip and the SD card of a Betaflight board, as last read.
+    pub blackbox_storage: Option<crate::msp::Storage>,
+    /// A flash download: the bytes read and the bytes to read.
+    pub blackbox_progress: Option<(u32, u32)>,
     /// The RAM of an ArduPilot vehicle, read when the setup summary shows.
     pub memory: crate::sensors::MemoryRead,
     transfer: Option<Transfer>,
@@ -362,6 +375,19 @@ struct Worker {
     esc_board: Option<u32>,
 }
 
+/// The Blackbox actions on a Betaflight board.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum BlackboxCmd {
+    /// Read the state of the flash and of the SD card.
+    Summary,
+    /// Copy the logs in the flash into a `.bbl` file.
+    Download,
+    /// Erase the flash.
+    Erase,
+    /// Restart the board as a USB drive, which shows the logs on the SD card.
+    MassStorage,
+}
+
 enum BoardCmd {
     /// Run an ESC session with these steps.
     Esc(Receiver<EscStep>),
@@ -376,7 +402,44 @@ enum BoardCmd {
     /// Spin the motors with these values (1000 to 2000) for the next 300 ms.
     MotorTest(Vec<u16>),
     /// Write mode range slots (by index) and a channel map, then save them.
-    WriteModes(Vec<(u8, crate::msp::ModeRange)>, Option<Vec<u8>>),
+    WriteModes(
+        Vec<(u8, crate::msp::ModeRange)>,
+        Vec<(u8, crate::msp::Adjustment)>,
+        Option<Vec<u8>>,
+    ),
+    Blackbox(BlackboxCmd),
+    Cli(Vec<String>),
+}
+
+/// Copies the used part of the flash into `<data folder>/blackbox/<board>_<time>.bbl` and returns the path.
+fn blackbox_download(
+    port: &mut crate::comms::RawPort,
+    board: &crate::betaflight::Board,
+    mut progress: impl FnMut(u32, u32),
+) -> Result<String, String> {
+    let used = match crate::betaflight::read_storage(port)?.flash {
+        Some((_, _, used)) if used > 0 => used,
+        Some(_) => return Err("The flash has no logs.".into()),
+        None => return Err("The board has no flash. Use the SD card as a USB drive.".into()),
+    };
+    progress(0, used);
+    let data = crate::betaflight::download_flash(port, used, |done| progress(done, used))?;
+    let dir = crate::diag::data_dir()
+        .ok_or("Oxide found no folder for the log.")?
+        .join("blackbox");
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let name = if board.board.board.is_empty() {
+        &board.board.id
+    } else {
+        &board.board.board
+    };
+    let path = dir.join(format!("{name}_{secs}.bbl"));
+    std::fs::create_dir_all(&dir)
+        .and_then(|()| std::fs::write(&path, data))
+        .map_err(|e| format!("Cannot save {}: {e}", path.display()))?;
+    Ok(path.display().to_string())
 }
 
 struct BoardThread {
@@ -733,11 +796,94 @@ impl Worker {
                         });
                     }
                     Ok(BoardCmd::MotorTest(values)) => motor_test = Some((values, Instant::now())),
-                    Ok(BoardCmd::WriteModes(ranges, map)) => {
+                    Ok(BoardCmd::Cli(lines)) => {
+                        // One command for each line: no line breaks or control characters.
+                        let printable =
+                            |l: &String| !l.is_empty() && l.chars().all(|c| c.is_ascii_graphic() || c == ' ');
+                        let result = if armed() {
+                            Err("Disarm the vehicle.".to_string())
+                        } else if !lines.iter().all(printable) {
+                            Err("Use letters, digits, spaces and signs only.".to_string())
+                        } else {
+                            betaflight::write_settings(&mut port, &lines)
+                        };
+                        let name = match lines.as_slice() {
+                            [one] => one.clone(),
+                            more => format!("{} CLI lines", more.len()),
+                        };
+                        answered = Instant::now() + betaflight::RESTART;
+                        notify.update(|s| {
+                            let Some(v) = s.vehicles.get_mut(&system) else { return };
+                            let (errors, fresh) = result.unwrap_or_else(|e| (vec![e], None));
+                            for e in &errors {
+                                v.vehicle.log(MavSeverity::MAV_SEVERITY_WARNING, format!("{name}: {e}"));
+                            }
+                            if let Some((params, meta)) = fresh {
+                                docs = Arc::new(meta);
+                                v.params.replace(params);
+                                v.px4_docs = Px4Docs::Ready(docs.clone());
+                                if errors.is_empty() {
+                                    v.vehicle.log(MavSeverity::MAV_SEVERITY_INFO, format!("{name} saved"));
+                                }
+                            }
+                        });
+                    }
+                    Ok(BoardCmd::Blackbox(action)) => {
+                        let log = |level, text: String| {
+                            notify.update(|s| {
+                                if let Some(v) = s.vehicles.get_mut(&system) {
+                                    v.vehicle.log(level, text);
+                                }
+                            })
+                        };
+                        if action != BlackboxCmd::Summary && armed() {
+                            log(
+                                MavSeverity::MAV_SEVERITY_WARNING,
+                                "Blackbox: disarm the vehicle.".into(),
+                            );
+                            continue;
+                        }
+                        let result = match action {
+                            BlackboxCmd::Summary => Ok(()),
+                            BlackboxCmd::Download => blackbox_download(&mut port, &board, |done, total| {
+                                notify.update(|s| {
+                                    if let Some(v) = s.vehicles.get_mut(&system) {
+                                        v.blackbox_progress = (done < total).then_some((done, total));
+                                    }
+                                })
+                            })
+                            .map(|path| log(MavSeverity::MAV_SEVERITY_INFO, format!("Blackbox log saved: {path}"))),
+                            BlackboxCmd::Erase => betaflight::erase_flash(&mut port)
+                                .map(|()| log(MavSeverity::MAV_SEVERITY_INFO, "Blackbox flash erased".into())),
+                            BlackboxCmd::MassStorage => {
+                                let reply = crate::msp::ask(
+                                    &mut port,
+                                    crate::msp::REBOOT,
+                                    &[crate::msp::REBOOT_MSC],
+                                    Duration::from_secs(1),
+                                );
+                                answered = Instant::now() + betaflight::RESTART;
+                                reply.map(|_| ())
+                            }
+                        };
+                        if let Err(e) = result {
+                            log(MavSeverity::MAV_SEVERITY_WARNING, format!("Blackbox: {e}"));
+                        }
+                        if action != BlackboxCmd::MassStorage {
+                            let storage = betaflight::read_storage(&mut port).ok();
+                            notify.update(|s| {
+                                if let Some(v) = s.vehicles.get_mut(&system) {
+                                    v.blackbox_storage = storage;
+                                    v.blackbox_progress = None;
+                                }
+                            });
+                        }
+                    }
+                    Ok(BoardCmd::WriteModes(ranges, adjustments, map)) => {
                         let result = if armed() {
                             Err("Disarm the vehicle.".to_string())
                         } else {
-                            betaflight::write_modes(&mut port, &ranges, map.as_deref())
+                            betaflight::write_modes(&mut port, &ranges, &adjustments, map.as_deref())
                         };
                         notify.update(|s| {
                             if let Some(v) = s.vehicles.get_mut(&system) {
@@ -1105,10 +1251,22 @@ impl Worker {
                     let _ = board.tx.send(BoardCmd::MotorTest(values));
                 }
             }
-            Command::BetaflightModes(system, ranges, map) => {
+            Command::BetaflightCli(system, lines) => {
                 let link = self.shared.lock().unwrap().vehicles.get(&system).map(|v| v.link);
                 if let Some(board) = link.and_then(|l| self.boards.get(&l)) {
-                    let _ = board.tx.send(BoardCmd::WriteModes(ranges, map));
+                    let _ = board.tx.send(BoardCmd::Cli(lines));
+                }
+            }
+            Command::BetaflightBlackbox(system, action) => {
+                let link = self.shared.lock().unwrap().vehicles.get(&system).map(|v| v.link);
+                if let Some(board) = link.and_then(|l| self.boards.get(&l)) {
+                    let _ = board.tx.send(BoardCmd::Blackbox(action));
+                }
+            }
+            Command::BetaflightModes(system, ranges, adjustments, map) => {
+                let link = self.shared.lock().unwrap().vehicles.get(&system).map(|v| v.link);
+                if let Some(board) = link.and_then(|l| self.boards.get(&l)) {
+                    let _ = board.tx.send(BoardCmd::WriteModes(ranges, adjustments, map));
                 }
             }
             Command::BetaflightBootloader(system, reply) => {
@@ -1990,7 +2148,7 @@ mod tests {
 
         w.on_command(Command::Vehicle(system, VehicleCmd::RequestParams));
         assert!(w.restarts.contains_key(&2), "the link stays while the board restarts");
-        wait("no settings", &|v| v.params.params.len() == 19);
+        wait("no settings", &|v| v.params.params.len() == 28);
         w.on_command(Command::Vehicle(
             system,
             VehicleCmd::SetParam("gyro_lpf1_type".into(), 2.0),

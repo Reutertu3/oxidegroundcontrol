@@ -23,6 +23,9 @@ pub const ALTITUDE: u16 = 109;
 pub const MOTOR: u16 = 104;
 pub const SET_MOTOR: u16 = 214;
 pub const MODE_RANGES: u16 = 34;
+pub const MODE_RANGES_EXTRA: u16 = 238;
+pub const ADJUSTMENT_RANGES: u16 = 52;
+pub const SET_ADJUSTMENT_RANGE: u16 = 53;
 pub const SET_MODE_RANGE: u16 = 35;
 pub const RX_MAP: u16 = 64;
 pub const SET_RX_MAP: u16 = 65;
@@ -34,6 +37,13 @@ pub const MAG_CALIBRATION: u16 = 206;
 pub const ATTITUDE: u16 = 108;
 pub const ANALOG: u16 = 110;
 pub const SET_PASSTHROUGH: u16 = 245;
+pub const REBOOT: u16 = 68;
+pub const DATAFLASH_SUMMARY: u16 = 70;
+pub const DATAFLASH_READ: u16 = 71;
+pub const DATAFLASH_ERASE: u16 = 72;
+pub const SDCARD_SUMMARY: u16 = 79;
+/// MSP_REBOOT: restart as a USB mass storage device, which shows the files of the SD card.
+pub const REBOOT_MSC: u8 = 2;
 
 /// A reply of the flight controller. `error` is true for a `!` frame: the flight controller does not know the
 /// command, or refused it.
@@ -228,6 +238,8 @@ pub struct Status {
     pub cpu_load: Option<u16>,
     /// The modes that are on, one bit for each box in the order of MSP_BOXNAMES. Bit 0 is ARM.
     pub modes: u128,
+    /// Why the board does not arm: the number of flags of the firmware and the flags (`armingDisableFlags_e`).
+    pub arming: Option<(u8, u32)>,
 }
 
 pub const SENSOR_ACC: u16 = 1 << 0;
@@ -242,16 +254,19 @@ pub const SENSOR_GYRO: u16 = 1 << 5;
 pub fn status(d: &[u8]) -> Option<Status> {
     let mut modes = u128::from(u32_at(d, 6)?);
     // The bits after the first 32: a count of bytes at 15, then the bytes.
-    let more = d.get(15).map_or(0, |n| usize::from(*n).min(12));
-    for (i, b) in d.iter().skip(16).take(more).enumerate() {
+    let count = d.get(15).map_or(0, |n| usize::from(*n));
+    for (i, b) in d.iter().skip(16).take(count.min(12)).enumerate() {
         modes |= u128::from(*b) << (32 + 8 * i);
     }
+    // Then the number of arming flags and the flags.
+    let arming = d.get(16 + count).and_then(|n| Some((*n, u32_at(d, 17 + count)?)));
     Some(Status {
         cycle_us: u16_at(d, 0)?,
         armed: modes & 1 != 0,
         sensors: u16_at(d, 4)?,
         cpu_load: u16_at(d, 11),
         modes,
+        arming,
     })
 }
 
@@ -265,12 +280,16 @@ pub struct ModeRange {
     pub aux: u8,
     pub start: u8,
     pub end: u8,
+    /// How the ranges of one mode combine: 0 OR, 1 AND (MSP_MODE_RANGES_EXTRA).
+    pub logic: u8,
+    /// The permanent ID of the mode that this mode follows, 0 for none. Then the channel and range do not count.
+    pub linked: u8,
 }
 
 impl ModeRange {
-    /// Betaflight uses a range only when it is not empty.
+    /// Betaflight uses a range only when it is not empty, or when it is linked to a mode.
     pub fn used(&self) -> bool {
-        self.start < self.end
+        self.start < self.end || self.linked != 0
     }
 
     pub fn us(step: u8) -> u16 {
@@ -282,17 +301,69 @@ impl ModeRange {
         ((us.clamp(900, 2100) - 900 + 12) / 25) as u8
     }
 
-    /// The payload of MSP_SET_MODE_RANGE for slot `index`.
-    pub fn set(&self, index: u8) -> [u8; 5] {
-        [index, self.id, self.aux, self.start, self.end]
+    /// The payload of MSP_SET_MODE_RANGE for slot `index`, with the logic and the linked mode.
+    pub fn set(&self, index: u8) -> [u8; 7] {
+        [index, self.id, self.aux, self.start, self.end, self.logic, self.linked]
     }
+}
+
+/// MSP_MODE_RANGES_EXTRA: the count, then for each slot the permanent ID, the logic and the linked mode.
+pub fn mode_ranges_extra(d: &[u8], ranges: &mut [ModeRange]) {
+    for (r, &[_, logic, linked]) in ranges.iter_mut().zip(d.get(1..).unwrap_or_default().as_chunks::<3>().0) {
+        (r.logic, r.linked) = (logic, linked);
+    }
+}
+
+/// An adjustment range: while channel `aux` is in the range, channel `switch_aux` changes the value of `function`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Adjustment {
+    /// 0 is AUX 1.
+    pub aux: u8,
+    pub start: u8,
+    pub end: u8,
+    /// `adjustmentFunction_e` of fc/rc_adjustments.h, 0 for none.
+    pub function: u8,
+    /// The channel that sets the value, 0 is AUX 1.
+    pub switch_aux: u8,
+}
+
+impl Adjustment {
+    pub fn used(&self) -> bool {
+        self.start < self.end
+    }
+
+    /// The payload of MSP_SET_ADJUSTMENT_RANGE for slot `index`.
+    pub fn set(&self, index: u8) -> [u8; 7] {
+        [index, 0, self.aux, self.start, self.end, self.function, self.switch_aux]
+    }
+}
+
+/// MSP_ADJUSTMENT_RANGES: for each slot a zero byte, the channel, the range, the function and the value channel.
+pub fn adjustment_ranges(d: &[u8]) -> Vec<Adjustment> {
+    d.as_chunks::<6>()
+        .0
+        .iter()
+        .map(|&[_, aux, start, end, function, switch_aux]| Adjustment {
+            aux,
+            start,
+            end,
+            function,
+            switch_aux,
+        })
+        .collect()
 }
 
 pub fn mode_ranges(d: &[u8]) -> Vec<ModeRange> {
     d.as_chunks::<4>()
         .0
         .iter()
-        .map(|&[id, aux, start, end]| ModeRange { id, aux, start, end })
+        .map(|&[id, aux, start, end]| ModeRange {
+            id,
+            aux,
+            start,
+            end,
+            ..Default::default()
+        })
         .collect()
 }
 
@@ -414,6 +485,43 @@ pub fn analog(d: &[u8]) -> Option<Analog> {
         rssi: u16_at(d, 3)?,
         amps: f32::from(i16_at(d, 5)?) / 100.0,
     })
+}
+
+/// The log storage of the board: the flash chip and the SD card.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Storage {
+    /// The flash: ready, size and used bytes. None without a flash chip.
+    pub flash: Option<(bool, u32, u32)>,
+    /// The SD card: state (0 none, 1 error, 2 and 3 starting, 4 ready), free and total kB. None without a slot.
+    pub sd: Option<(u8, u32, u32)>,
+}
+
+/// MSP_DATAFLASH_SUMMARY: flags u8 (bit 0 ready, bit 1 supported), sectors u32, size u32, used u32.
+pub fn dataflash_summary(d: &[u8]) -> Option<(bool, u32, u32)> {
+    let flags = *d.first()?;
+    (flags & 2 != 0).then_some((flags & 1 != 0, u32_at(d, 5)?, u32_at(d, 9)?))
+}
+
+/// MSP_SDCARD_SUMMARY: flags u8 (bit 0 supported), state u8, last error u8, free kB u32, total kB u32.
+pub fn sdcard_summary(d: &[u8]) -> Option<(u8, u32, u32)> {
+    (*d.first()? & 1 != 0).then_some((*d.get(1)?, u32_at(d, 3)?, u32_at(d, 7)?))
+}
+
+/// The request of MSP_DATAFLASH_READ: address u32, length u16, compression u8 (0: no compression).
+pub fn dataflash_request(address: u32, len: u16) -> Vec<u8> {
+    let mut d = address.to_le_bytes().to_vec();
+    d.extend(len.to_le_bytes());
+    d.push(0);
+    d
+}
+
+/// The reply of MSP_DATAFLASH_READ: address u32, length u16, compression u8, then the data.
+pub fn dataflash_data(d: &[u8]) -> Option<(u32, &[u8])> {
+    let len = usize::from(u16_at(d, 4)?);
+    if *d.get(6)? != 0 {
+        return None;
+    }
+    Some((u32_at(d, 0)?, d.get(7..7 + len)?))
 }
 
 #[cfg(test)]
@@ -563,7 +671,7 @@ mod tests {
             (ModeRange::step(1500), ModeRange::step(3000), ModeRange::step(0)),
             (24, 48, 0)
         );
-        assert_eq!(ranges[0].set(3), [3, 0, 0, 36, 48]);
+        assert_eq!(ranges[0].set(3), [3, 0, 0, 36, 48, 0, 0]);
     }
 
     #[test]
@@ -578,6 +686,7 @@ mod tests {
                 sensors: 0x23,
                 cpu_load: None,
                 modes: 1,
+                arming: None,
             })
         );
         s[6] = 0b10;
@@ -603,5 +712,61 @@ mod tests {
         an.extend_from_slice(&1683u16.to_le_bytes());
         assert_eq!(analog(&an).unwrap().volts, 16.83);
         assert_eq!(analog(&an).unwrap().amps, 12.34);
+    }
+
+    #[test]
+    fn blackbox_storage() {
+        // The answers of an OMNIBUSF4SD (4.5.2) without a flash chip and without an SD card.
+        assert_eq!(dataflash_summary(&[0; 13]), None);
+        assert_eq!(sdcard_summary(&hex("0100000000000000000000")), Some((0, 0, 0)));
+        let mut flash = vec![3];
+        for v in [32u32, 2_097_152, 4096] {
+            flash.extend(v.to_le_bytes());
+        }
+        assert_eq!(dataflash_summary(&flash), Some((true, 2_097_152, 4096)));
+        assert_eq!(dataflash_request(0x1000, 4096), hex("00100000001000"));
+        let reply = hex("0010000003000048324e");
+        assert_eq!(dataflash_data(&reply), Some((0x1000, &b"H2N"[..])));
+        assert_eq!(dataflash_data(&hex("001000000300014832")), None);
+    }
+
+    #[test]
+    fn mode_logic_and_adjustments() {
+        let mut ranges = mode_ranges(&hex("000024300101000c"));
+        mode_ranges_extra(&hex("02000000010101"), &mut ranges);
+        assert_eq!((ranges[1].logic, ranges[1].linked), (1, 1));
+        assert_eq!(ranges[1].set(1), [1, 1, 1, 0, 12, 1, 1]);
+        let linked = ModeRange {
+            id: 13,
+            linked: 1,
+            ..Default::default()
+        };
+        assert!(linked.used(), "a linked mode needs no range");
+        let adj = adjustment_ranges(&hex("000230300c01000000000000"));
+        assert_eq!(adj.len(), 2);
+        assert_eq!(
+            adj[0],
+            Adjustment {
+                aux: 2,
+                start: 48,
+                end: 48,
+                function: 12,
+                switch_aux: 1
+            }
+        );
+        assert!(!adj[0].used() && !adj[1].used());
+        assert_eq!(adj[0].set(4), [4, 0, 2, 48, 48, 12, 1]);
+    }
+
+    #[test]
+    fn arming_flags_after_the_modes() {
+        // Two extra mode bytes, then 26 flags: bit 2 (no receiver signal) and bit 25 (arm switch).
+        let mut d = hex("7d0000002b000000000000290000");
+        d.extend([0, 2, 0xAA, 0xBB, 26]);
+        d.extend((1u32 << 2 | 1 << 25).to_le_bytes());
+        let s = status(&d).unwrap();
+        assert_eq!(s.modes >> 32, 0xBBAA);
+        assert_eq!(s.arming, Some((26, 1 << 2 | 1 << 25)));
+        assert_eq!(status(&hex("7d0000002b0000000000002900")).unwrap().arming, None);
     }
 }

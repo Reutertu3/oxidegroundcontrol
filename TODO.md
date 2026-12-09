@@ -7,31 +7,37 @@ The text follows ASD-STE100 (Simplified Technical English).
 ## 0. Open first
 
 - **Betaflight: the remaining work (branch `dev-betaflight`), in this order.**
-  1. Hardware checks of the work that is done (refer to 1.11, steps 10 to 12). Close Oxide first: a serial port
-     has one user. Run `OXIDE_WRITE=settings cargo test betaflight::hardware::write_setting_and_mode_and_back --
-     --ignored --nocapture` (a setting and a mode range, each changed and put back). Examine the tabs Tuning,
-     Ports, Configuration, Power, Safety, Radio and Flight modes with `testing/debug.sh view NAME`. With a
-     receiver: the live channels and a mode switch. With ESCs and motors, propellers off: the motor test.
-  2. OSD: the element positions (`osd_*_pos` settings: the position and the profile bits), the OSD profile and
-     the warnings, with the preview of the OSD tab of ArduPilot. The OSD type (analogue, HD, MSP DisplayPort).
-  3. VTX: band, channel and power (`vtx_band`, `vtx_channel`, `vtx_power`, `vtx_pit_mode`) and the VTX table (CLI
-     `vtxtable`). LED strip (CLI `led` and `color`): lower priority.
-  4. Blackbox: the settings (device, rate, debug mode), the download from the onboard flash (MSP_DATAFLASH_SUMMARY
-     and MSP_DATAFLASH_READ) and from an SD card (MSC mode), the erase, and the decoding of `.bbl` logs for the
-     flight review. The decoding is the largest item.
-  5. Settings that the editor does not show: text and array settings (`name`, `acc_calibration`), the PID and rate
-     profiles that are not in use, and the selection of the active profile.
-  6. Modes: the mode logic (AND, OR), linked modes and the adjustment ranges.
-  7. Motors: the motor order (CLI `resource` or `mmix`) and the mixer type.
-  8. Arming: show why the board does not arm (MSP_STATUS arming disable flags) in Summary and Fly.
-  9. The other open items: the firmware build options and older releases (next item), the pass-through case
-     (below), restoring the lines of a `diff all` that are not `set`, `feature` or `serial` (`aux`, `map`, `led`,
-     `vtxtable`) after a flash, read protection, and the WinUSB driver on Windows.
+  1. Hardware checks: done on 2026-12-09 on an OMNIBUSF4SD with Betaflight 4.5.2, without a receiver and
+     without ESCs. `OXIDE_WRITE=settings cargo test betaflight::hardware::write_setting_and_mode_and_back --
+     --ignored --nocapture` passed (a setting and a mode range, each changed and put back), and the tabs showed
+     the values of the board (`testing/debug.sh view NAME`). Still open: with a receiver, the live channels and a
+     mode switch; with ESCs and motors, propellers off, the motor test and the motor order.
+  2. OSD: done on 2026-12-09 (Setup, OSD). Still open: the OSD statistics (`osd_stat_*`), the timers and the
+     element variants (the bits above the profile bits).
+  3. VTX: done on 2026-12-09 (Setup, VTX), with the labels of the VTX table. The test board has an empty VTX table,
+     thus the band, channel and power lists were examined only with a unit test. Still open: an editor for the VTX
+     table (CLI `vtxtable`), and the LED strip (CLI `led` and `color`), lower priority.
+  4. Blackbox: done on 2026-12-09 (Setup, Logs, and the flight review). The test board has no flash and no SD
+     card: the download and the erase were examined only with the fake board, and the decoder with three public
+     logs of Betaflight 4.2 (not in the repository). Still open: a download and an erase on a board with a flash,
+     the USB drive mode with an SD card, a log of Betaflight 4.5 or 2025.12 (new encodings and fields), the
+     selection of one log of a file with more than one, and Huffman-compressed downloads.
+  5. Settings: done on 2026-12-09. Arrays are one parameter for each element (`acc_calibration[0]`), the profiles
+     that are not in use are `name@N` (from CLI `dump all`), the selection is `pid_profile` and `rate_profile`,
+     and the text settings are in Setup, Configuration. Not examined on hardware: a write of each of these.
+  6. Modes: done on 2026-12-09 (AND and OR, linked modes, adjustment ranges in Setup, Flight modes). The write of a
+     mode range with the logic and the link (7 bytes) operated on the test board (4.5.2). Not examined on hardware:
+     an adjustment write and a linked mode in flight.
+  7. Motors: done on 2026-12-09 (Setup, Motors: the frame, CLI `mixer`; the mixer type; the motor order,
+     `motor_output_reordering`). Not examined on hardware: a write of the order with motors.
+  8. Arming: done on 2026-12-09 (Setup, Summary and a card in Fly, from the MSP_STATUS flags). The test board
+     showed "No receiver signal", which is correct.
+  9. The other open items. Done on 2026-12-09: the version to build and the build options in the Firmware tab
+     (not flashed: the build and the flash of a chosen version were not examined), and the restore of the lines of
+     a `diff all` that are not settings (`aux`, `map`, `led`, `vtxtable` and others: Parameters, Load from file,
+     then a dialog). Still open: the pass-through case (below), read protection of the flash in the DFU flash
+     (it needs a board with read protection), and the WinUSB driver on Windows (it needs Windows).
 
-- **Betaflight firmware: select the build options and older releases.** Now the Firmware tab builds only the newest
-  Stable or Beta release, with the build options of the firmware on the board. Show the options of the release
-  (`/api/options/<release>`: radio, telemetry, OSD, motor protocol and general options), preselected from the board,
-  and let the user change them. Show all releases of the target that are not withdrawn, also the older ones.
 - **Betaflight pass-through right after a session.** Partly done on 2026-12-09: after an ESC session the board
   sometimes does not read USB for up to 1 s, and a write times out after 5 ms. `Session::open` now tries again in
   that case, and the message tells the user to wait. `betaflight::hardware::msp_after_esc_sessions` opened all 10

@@ -194,6 +194,19 @@ impl App {
                 ui.separator();
                 self.camera_section(ui, v);
             });
+        } else if let (false, Some(problems)) = (v.armed, &v.betaflight_arming) {
+            // A Betaflight board arms from the transmitter: show why it does not.
+            theme::card(ctx, "bf_arming", Align2::RIGHT_TOP, [-theme::EDGE, top], |ui| {
+                ui.set_width(COMMAND_WIDTH);
+                if problems.is_empty() {
+                    ui.label(RichText::new("Ready to arm").color(theme::engaged()));
+                } else {
+                    ui.label(RichText::new("Not ready to arm").strong().color(theme::caution()));
+                    for p in problems {
+                        ui.label(p);
+                    }
+                }
+            });
         }
 
         self.messages_card(ctx, v);

@@ -38,6 +38,8 @@ pub struct Meta {
     pub read_only: bool,
     /// The group of the parameter view. Only PX4 gives one.
     pub group: String,
+    /// The value of a text setting of Betaflight, which is not a parameter.
+    pub text: Option<String>,
 }
 
 pub type MetaMap = HashMap<String, Meta>;
@@ -511,6 +513,7 @@ pub fn parse_px4(json: &str) -> Result<MetaMap, String> {
                 reboot_required: p.reboot_required,
                 read_only: false,
                 group: p.group,
+                text: None,
             };
             (p.name, meta)
         })

@@ -124,6 +124,7 @@ impl App {
 
     pub(super) fn params_panel(&mut self, ctx: &egui::Context, s: &VehicleCtx) {
         self.param_compare_modal(ctx);
+        self.bf_restore_modal(ctx);
         let (docs, docs_note) = self.param_docs(ctx, s);
         let screen = ctx.content_rect();
         let size = egui::vec2(
@@ -565,6 +566,10 @@ impl App {
             Some(docs) => crate::betaflight::read_set_lines(&text, docs),
             None => read_file(&text),
         };
+        if betaflight.is_some() {
+            let other = crate::betaflight::other_lines(&text);
+            self.bf_restore = (!other.is_empty()).then(|| (name.clone(), other));
+        }
         let c = compare(name, params, values);
         if c.rows.is_empty() {
             let notes = c.notes().join(" ");
@@ -572,6 +577,46 @@ impl App {
             self.notify(format!("The file has the values of the vehicle. {notes}"));
         } else {
             self.param_compare = Some(c);
+        }
+    }
+
+    /// The lines of a Betaflight backup that are not settings: shown after the comparison, written on request.
+    fn bf_restore_modal(&mut self, ctx: &egui::Context) {
+        if self.param_compare.is_some() {
+            return;
+        }
+        let Some((file, lines)) = &self.bf_restore else { return };
+        let (mut write, mut close) = (false, false);
+        let modal = egui::Modal::new(egui::Id::unique("bf_restore")).show(ctx, |ui| {
+            ui.set_width(COMPARE_WIDTH);
+            theme::title(ui, &format!("More in {file}"));
+            ui.add_space(theme::SPACE_2);
+            let mut kinds: Vec<&str> = lines.iter().filter_map(|l| l.split_whitespace().next()).collect();
+            kinds.dedup();
+            ui.label(format!(
+                "The file also has {} lines that are not settings: {}. Write them to the board and save? The board \
+                 restarts. Write the settings first if you changed them.",
+                lines.len(),
+                kinds.join(", ")
+            ));
+            ui.add_space(theme::SPACE_2);
+            egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
+                for l in lines {
+                    ui.label(theme::data(l));
+                }
+            });
+            ui.add_space(theme::SPACE_2);
+            ui.horizontal(|ui| {
+                write = ui.add(theme::primary("Write and save")).clicked();
+                close = ui.button("Skip").clicked();
+            });
+        });
+        if write && let Some(system) = self.active {
+            self.manager
+                .send(crate::manager::Command::BetaflightCli(system, lines.clone()));
+        }
+        if write || close || modal.should_close() {
+            self.bf_restore = None;
         }
     }
 

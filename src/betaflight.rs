@@ -151,10 +151,110 @@ fn read_all(port: &mut RawPort) -> Result<(BTreeMap<String, Param>, MetaMap), St
     let (mut params, mut docs) = parse_settings(&got);
     let mut run = |line| cli_run(port, line, Duration::from_secs(2));
     let (serial, available, enabled) = (run("serial")?, run("feature list")?, run("feature")?);
+    let vtx = run("vtxtable")?;
+    let (mixer, mixers) = (run("mixer")?, run("mixer list")?);
     let (more, more_docs) = command_settings(&serial, &available, &enabled);
     params.extend(more);
     docs.extend(more_docs);
+    if let Some(meta) = mixer_setting(&mixers) {
+        let current = mixer.lines().find_map(|l| l.trim().strip_prefix("Mixer: "));
+        if let Some((value, _)) = meta.values.iter().find(|(_, n)| Some(n.as_str()) == current) {
+            params.insert(
+                "mixer".into(),
+                Param {
+                    value: *value,
+                    ptype: MavParamType::MAV_PARAM_TYPE_INT32,
+                },
+            );
+            docs.insert("mixer".into(), meta);
+        }
+    }
+    let dump = cli_run(port, "dump all", Duration::from_secs(10))?;
+    let (more, more_docs) = profile_settings(&dump, &docs);
+    params.extend(more);
+    docs.extend(more_docs);
+    // A label in `values` would go into `set`, so the VTX table is the description of `vtx_band`.
+    if let Some(meta) = docs.get_mut("vtx_band") {
+        meta.description = vtx
+            .lines()
+            .filter(|l| l.starts_with("vtxtable "))
+            .collect::<Vec<_>>()
+            .join("\n");
+    }
     Ok((params, docs))
+}
+
+/// The flash chip and the SD card of the board.
+pub fn read_storage(port: &mut RawPort) -> Result<msp::Storage, String> {
+    let t = Duration::from_millis(500);
+    let flash = msp::ask(port, msp::DATAFLASH_SUMMARY, &[], t)?;
+    let sd = msp::ask(port, msp::SDCARD_SUMMARY, &[], t)?;
+    Ok(msp::Storage {
+        flash: msp::dataflash_summary(&flash),
+        sd: msp::sdcard_summary(&sd),
+    })
+}
+
+/// Reads the first `used` bytes of the flash. `progress` gets the number of bytes read.
+pub fn download_flash(port: &mut RawPort, used: u32, mut progress: impl FnMut(u32)) -> Result<Vec<u8>, String> {
+    let mut data = Vec::with_capacity(used as usize);
+    let mut tries = 0;
+    while (data.len() as u32) < used {
+        let address = data.len() as u32;
+        let request = msp::dataflash_request(address, (used - address).min(4096) as u16);
+        let reply = msp::ask_v2(port, msp::DATAFLASH_READ, &request, Duration::from_secs(1));
+        match reply.as_deref().ok().and_then(msp::dataflash_data) {
+            Some((at, chunk)) if at == address && !chunk.is_empty() => {
+                data.extend_from_slice(chunk);
+                progress(data.len() as u32);
+                tries = 0;
+            }
+            _ if tries < 3 => tries += 1,
+            _ => return Err(format!("The board sent no flash data at byte {address}.")),
+        }
+    }
+    Ok(data)
+}
+
+/// Erases the flash, and waits until the flash is ready again (a large flash takes more than a minute).
+pub fn erase_flash(port: &mut RawPort) -> Result<(), String> {
+    msp::ask(port, msp::DATAFLASH_ERASE, &[], Duration::from_secs(1))?;
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(180) {
+        std::thread::sleep(Duration::from_millis(500));
+        let ready = msp::ask(port, msp::DATAFLASH_SUMMARY, &[], Duration::from_millis(500))
+            .ok()
+            .and_then(|d| msp::dataflash_summary(&d));
+        if let Some((true, _, 0)) = ready {
+            return Ok(());
+        }
+    }
+    Err("The flash did not become ready after the erase.".into())
+}
+
+/// The VTX table of the board (CLI `vtxtable`): the bands with name, letter and the frequency of each channel
+/// (MHz, 0 for a channel that is not in use), and the power levels with the label.
+#[derive(Debug, Default, PartialEq)]
+pub struct VtxTable {
+    pub bands: Vec<(String, String, Vec<u16>)>,
+    pub powers: Vec<String>,
+}
+
+pub fn parse_vtxtable(text: &str) -> VtxTable {
+    let mut table = VtxTable::default();
+    for line in text.lines() {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        match words.as_slice() {
+            ["vtxtable", "band", _, name, letter, _, freqs @ ..] => table.bands.push((
+                (*name).into(),
+                (*letter).into(),
+                freqs.iter().map(|f| f.parse().unwrap_or(0)).collect(),
+            )),
+            ["vtxtable", "powerlabels", labels @ ..] => table.powers = labels.iter().map(|l| (*l).into()).collect(),
+            _ => {}
+        }
+    }
+    table
 }
 
 /// The outcome of a write: the errors of the board, and all settings as the board has them before the save.
@@ -192,8 +292,19 @@ pub fn write_settings(port: &mut RawPort, commands: &[String]) -> Result<Written
     }
     let settings = read_all(port).ok();
     write(port, b"save\r\n")?;
-    port.read(Duration::from_secs(5), |b| find(b, b"saving").map(|i| ((), i)))
-        .ok_or("The board did not save the settings.")?;
+    // The board restarts at once after it wrote the flash, and its last text often does not come over USB (4.5.2,
+    // OMNIBUSF4SD): a link that is closed after the save is a restart.
+    let saved = port.read(Duration::from_secs(5), |b| {
+        find(b, b"saving")
+            .map(|_| Ok(()))
+            .or_else(|| find(b, b"###ERROR").map(|i| Err(String::from_utf8_lossy(&b[i..]).trim().to_string())))
+            .map(|r| (r, b.len()))
+    });
+    match saved {
+        Some(Err(e)) => return Err(format!("The board did not save the settings: {e}")),
+        None if port.write(b"").is_ok() => return Err("The board did not save the settings.".into()),
+        _ => {}
+    }
     Ok((errors, settings))
 }
 
@@ -210,7 +321,7 @@ pub fn parse_settings(text: &str) -> (BTreeMap<String, Param>, MetaMap) {
             group: name.split('_').next().unwrap_or(name).to_uppercase(),
             ..Default::default()
         };
-        let mut number = None;
+        let (mut number, mut array, mut text) = (None, false, false);
         for line in lines {
             if let Some(range) = line.strip_prefix("Allowed range: ") {
                 // The minimum can be negative: "-1000 - 1000".
@@ -226,6 +337,11 @@ pub fn parse_settings(text: &str) -> (BTreeMap<String, Param>, MetaMap) {
                     .map(|(i, v)| (i as f64, v.to_string()))
                     .collect();
                 number = meta.values.iter().find(|(_, v)| v == value).map(|(i, _)| *i);
+            } else if line.starts_with("Array length") {
+                array = true;
+            } else if line.starts_with("String length") {
+                text = true;
+                meta.description = line.to_string();
             } else if let Some(default) = line.strip_prefix("Default value: ") {
                 meta.description = format!("Default: {default}");
             } else if let Some(n) = line.strip_prefix("profile ") {
@@ -234,13 +350,127 @@ pub fn parse_settings(text: &str) -> (BTreeMap<String, Param>, MetaMap) {
                 meta.group = format!("Rate profile {n}");
             }
         }
+        let ptype = MavParamType::MAV_PARAM_TYPE_INT32;
         if let Some(value) = number {
-            let ptype = MavParamType::MAV_PARAM_TYPE_INT32;
             params.insert(name.to_string(), Param { value, ptype });
             docs.insert(name.to_string(), meta);
+        } else if array {
+            // An array of numbers: one parameter for each element, `name[i]`.
+            let values: Option<Vec<f64>> = value.split(',').map(|v| v.trim().parse().ok()).collect();
+            for (i, value) in values.into_iter().flatten().enumerate() {
+                params.insert(format!("{name}[{i}]"), Param { value, ptype });
+                docs.insert(format!("{name}[{i}]"), meta.clone());
+            }
+        } else if text {
+            // `-` is the empty text.
+            let value = if value == "-" { "" } else { value };
+            docs.insert(
+                name.to_string(),
+                Meta {
+                    text: Some(value.into()),
+                    ..meta
+                },
+            );
         }
     }
     (params, docs)
+}
+
+/// The CLI commands of a `diff all` backup that are not settings, in the order of the file: the mode and adjustment
+/// ranges, the channel map, the LED strip, the VTX table, the receiver ranges, the beeper and the custom mixer.
+const RESTORE: &[&str] = &[
+    "aux",
+    "adjrange",
+    "map",
+    "led",
+    "color",
+    "mode_color",
+    "vtxtable",
+    "vtx",
+    "rxrange",
+    "rxfail",
+    "beeper",
+    "beacon",
+    "mmix",
+    "smix",
+    "servo",
+];
+
+/// The lines of a CLI file that restore more than the settings (`aux 0 0 0 1700 2100 0 0`).
+pub fn other_lines(text: &str) -> Vec<String> {
+    text.lines()
+        .map(str::trim)
+        .filter(|l| l.split_whitespace().next().is_some_and(|c| RESTORE.contains(&c)))
+        .map(str::to_string)
+        .collect()
+}
+
+/// The frame of the mixer (CLI `mixer`) as a selection list, from the output of `mixer list`.
+fn mixer_setting(list: &str) -> Option<Meta> {
+    let names = list.lines().find_map(|l| l.trim().strip_prefix("Available: "))?;
+    Some(Meta {
+        group: "MIXER".into(),
+        description: "The frame (CLI `mixer`).".into(),
+        values: names
+            .split_whitespace()
+            .enumerate()
+            .map(|(i, n)| (i as f64, n.to_string()))
+            .collect(),
+        ..Default::default()
+    })
+}
+
+/// The settings of the PID and rate profiles that are not in use, from the output of CLI `dump all`: `name@N` for
+/// profile N. Also the profile selection, `pid_profile` and `rate_profile`, from the groups of the settings in use.
+pub fn profile_settings(dump: &str, docs: &MetaMap) -> (BTreeMap<String, Param>, MetaMap) {
+    let (mut params, mut more) = (BTreeMap::new(), MetaMap::new());
+    let ptype = MavParamType::MAV_PARAM_TYPE_INT32;
+    let (mut pids, mut rates) = (0, 0);
+    for (name, value) in read_set_lines(dump, docs) {
+        if let Some((base, n)) = name.split_once('@') {
+            let Some(meta) = docs.get(base) else { continue };
+            let (kind, count) = if meta.group.starts_with("PID") {
+                ("PID", &mut pids)
+            } else {
+                ("Rate", &mut rates)
+            };
+            *count = (*count).max(n.parse::<u32>().unwrap_or(0) + 1);
+            let group = format!("{kind} profile {n}");
+            more.insert(name.clone(), Meta { group, ..meta.clone() });
+            params.insert(name, Param { value, ptype });
+        }
+    }
+    for (setting, kind, count) in [("pid_profile", "PID", pids), ("rate_profile", "Rate", rates)] {
+        let prefix = format!("{kind} profile ");
+        let active = docs
+            .values()
+            .find_map(|m| m.group.strip_prefix(&prefix)?.parse::<u32>().ok());
+        if let Some(active) = active {
+            let count = count.max(active + 1);
+            params.insert(
+                setting.into(),
+                Param {
+                    value: f64::from(active),
+                    ptype,
+                },
+            );
+            more.insert(
+                setting.into(),
+                Meta {
+                    group: "PROFILE".into(),
+                    description: format!(
+                        "The {kind} profile in use (CLI `{}`).",
+                        if kind == "PID" { "profile" } else { "rateprofile" }
+                    ),
+                    values: (0..count)
+                        .map(|i| (f64::from(i), format!("{kind} profile {i}")))
+                        .collect(),
+                    ..Default::default()
+                },
+            );
+        }
+    }
+    (params, more)
 }
 
 /// The functions of a serial port (io/serial.h): bit and name.
@@ -385,8 +615,36 @@ fn command_settings(serial: &str, available: &str, enabled: &str) -> (BTreeMap<S
 pub fn commands(changes: &[(String, f64)], current: impl Fn(&str) -> Option<f64>, docs: &MetaMap) -> Vec<String> {
     let mut out = Vec::new();
     let mut ports = Vec::new();
+    let mut arrays = Vec::new();
+    // The settings of profiles that are not in use: the CLI command of the profile, then the `set` lines.
+    let mut profiles: BTreeMap<(&str, &str), Vec<String>> = BTreeMap::new();
+    let selected = |setting: &str| {
+        changes
+            .iter()
+            .find(|(n, _)| n == setting)
+            .map(|(_, v)| *v)
+            .or_else(|| current(setting))
+    };
     for (name, value) in changes {
-        if let Some(feature) = name.strip_prefix("feature_") {
+        if name == "pid_profile" || name == "rate_profile" {
+            continue;
+        } else if name == "mixer" {
+            // First: a new frame can change the motor count.
+            out.insert(0, format!("mixer {}", setting_text(docs.get(name), *value)));
+        } else if let Some((base, n)) = name.split_once('@') {
+            let kind = match docs.get(name).or_else(|| docs.get(base)) {
+                Some(m) if m.group.starts_with("PID") => "profile",
+                _ => "rateprofile",
+            };
+            profiles
+                .entry((kind, n))
+                .or_default()
+                .push(format!("set {base} = {}", setting_text(docs.get(name), *value)));
+        } else if let Some((base, _)) = name.strip_suffix(']').and_then(|n| n.rsplit_once('[')) {
+            if !arrays.contains(&base) {
+                arrays.push(base);
+            }
+        } else if let Some(feature) = name.strip_prefix("feature_") {
             out.push(format!("feature {}{feature}", if *value == 0.0 { "-" } else { "" }));
         } else if let Some(rest) = name.strip_prefix("serial_") {
             let port = PORT_FIELDS.iter().find_map(|f| rest.strip_suffix(&format!("_{f}")));
@@ -410,6 +668,33 @@ pub fn commands(changes: &[(String, f64)], current: impl Fn(&str) -> Option<f64>
         let fields: Option<Vec<String>> = PORT_FIELDS.iter().map(|f| field(f)).collect();
         if let (Some(id), Some(fields)) = (port_id(port), fields) {
             out.push(format!("serial {id} {}", fields.join(" ")));
+        }
+    }
+    for base in arrays {
+        let value = |i: usize| {
+            let name = format!("{base}[{i}]");
+            changes
+                .iter()
+                .find(|(n, _)| *n == name)
+                .map(|(_, v)| *v)
+                .or_else(|| current(&name))
+        };
+        let values: Vec<String> = (0..)
+            .map_while(value)
+            .map(|v| format!("{}", v.round() as i64))
+            .collect();
+        out.push(format!("set {base} = {}", values.join(",")));
+    }
+    let touched: Vec<&str> = profiles.keys().map(|(k, _)| *k).collect();
+    for ((kind, n), lines) in &profiles {
+        out.push(format!("{kind} {n}"));
+        out.extend(lines.iter().cloned());
+    }
+    // Back to the profile in use, or to a new selection.
+    for (kind, setting) in [("profile", "pid_profile"), ("rateprofile", "rate_profile")] {
+        let changed = changes.iter().any(|(n, _)| n == setting);
+        if let Some(n) = selected(setting).filter(|_| changed || touched.contains(&kind)) {
+            out.push(format!("{kind} {}", n as u32));
         }
     }
     out
@@ -475,31 +760,78 @@ pub fn setting_text(meta: Option<&Meta>, value: f64) -> String {
 /// (`profile N`, `rateprofile N`).
 pub fn read_set_lines(text: &str, docs: &MetaMap) -> Vec<(String, f64)> {
     let (mut pid, mut rate) = (None, None);
+    // After "# restore original profile selection", `profile N` is the selection.
+    let mut restore = false;
     let commands = command_values(text).into_iter().filter(|(n, _)| docs.contains_key(n));
-    text.lines()
-        .filter_map(|line| {
-            let line = line.trim();
-            if let Some(n) = line.strip_prefix("profile ") {
-                pid = Some(format!("PID profile {}", n.trim()));
-            } else if let Some(n) = line.strip_prefix("rateprofile ") {
-                rate = Some(format!("Rate profile {}", n.trim()));
+    let mut out = Vec::new();
+    for line in text.lines().map(str::trim) {
+        if line.starts_with("# restore original") {
+            restore = true;
+        }
+        let selection = |n: &str, setting: &str, out: &mut Vec<(String, f64)>| {
+            if let (true, Ok(n)) = (restore, n.trim().parse::<f64>()) {
+                out.push((setting.to_string(), n));
             }
-            let (name, value) = line.strip_prefix("set ")?.split_once('=')?;
-            let (name, value) = (name.trim(), value.trim());
-            let meta = docs.get(name)?;
-            let section = if meta.group.starts_with("PID") { &pid } else { &rate };
-            if meta.group.contains("profile") && section.as_ref().is_some_and(|s| *s != meta.group) {
-                return None;
-            }
-            let number = if meta.values.is_empty() {
-                value.parse().ok()?
+        };
+        if let Some(n) = line.strip_prefix("profile ") {
+            selection(n, "pid_profile", &mut out);
+            pid = Some(n.trim().to_string());
+        } else if let Some(n) = line.strip_prefix("rateprofile ") {
+            selection(n, "rate_profile", &mut out);
+            rate = Some(n.trim().to_string());
+        } else if !line.starts_with('#') {
+            restore = false;
+        }
+        if let Some(frame) = line.strip_prefix("mixer ") {
+            let value = docs
+                .get("mixer")
+                .and_then(|m| m.values.iter().find(|(_, n)| n.eq_ignore_ascii_case(frame.trim())));
+            out.extend(value.map(|(v, _)| ("mixer".to_string(), *v)));
+            continue;
+        }
+        let Some((name, value)) = line.strip_prefix("set ").and_then(|l| l.split_once('=')) else {
+            continue;
+        };
+        let (name, value) = (name.trim(), value.trim());
+        // A profile that is not in use gives `name@N`.
+        let section = docs.get(name).and_then(|meta| {
+            let n = if meta.group.starts_with("PID") {
+                pid.as_ref()
             } else {
-                meta.values.iter().find(|(_, v)| v.eq_ignore_ascii_case(value))?.0
-            };
-            Some((name.to_string(), number))
-        })
-        .chain(commands)
-        .collect()
+                rate.as_ref()
+            }?;
+            (meta.group.contains("profile") && !meta.group.ends_with(&format!(" {n}"))).then(|| format!("{name}@{n}"))
+        });
+        let name = section.unwrap_or_else(|| name.to_string());
+        // An array gives its elements `name[i]`.
+        if docs.contains_key(&format!("{name}[0]")) {
+            for (i, v) in value.split(',').enumerate() {
+                if let Ok(v) = v.trim().parse() {
+                    out.push((format!("{name}[{i}]"), v));
+                }
+            }
+            continue;
+        }
+        let Some(meta) = docs
+            .get(&name)
+            .or_else(|| docs.get(name.split('@').next().unwrap_or_default()))
+        else {
+            continue;
+        };
+        let number = if meta.values.is_empty() {
+            value.parse().ok()
+        } else {
+            meta.values
+                .iter()
+                .find(|(_, v)| v.eq_ignore_ascii_case(value))
+                .map(|v| v.0)
+        };
+        if let Some(number) = number {
+            out.push((name, number));
+        }
+    }
+    out.extend(commands);
+    out
 }
 
 /// The settings as CLI `set` lines, for a file that the CLI can read back.
@@ -548,6 +880,8 @@ pub struct Modes {
     pub ranges: Vec<msp::ModeRange>,
     /// MSP_RX_MAP: the receiver channel (from 0) of roll, pitch, yaw, throttle and the AUX channels.
     pub rx_map: Vec<u8>,
+    /// All adjustment range slots of the board, used or not.
+    pub adjustments: Vec<msp::Adjustment>,
 }
 
 /// Reads the modes, their ranges and the channel map with MSP.
@@ -568,22 +902,32 @@ pub fn read_modes(port: &mut RawPort) -> Result<Modes, String> {
     if ids.len() != names.len() {
         return Err(format!("{} mode names, but {} mode IDs", names.len(), ids.len()));
     }
+    let mut ranges = msp::mode_ranges(&ask(msp::MODE_RANGES, &[])?);
+    // Betaflight 4.2 and later: the logic and the linked modes.
+    if let Ok(extra) = ask(msp::MODE_RANGES_EXTRA, &[]) {
+        msp::mode_ranges_extra(&extra, &mut ranges);
+    }
     Ok(Modes {
         boxes: ids.into_iter().zip(names).collect(),
-        ranges: msp::mode_ranges(&ask(msp::MODE_RANGES, &[])?),
+        ranges,
         rx_map: ask(msp::RX_MAP, &[])?,
+        adjustments: msp::adjustment_ranges(&ask(msp::ADJUSTMENT_RANGES, &[])?),
     })
 }
 
-/// Writes changed range slots and a new channel map, saves them (MSP_EEPROM_WRITE) and reads all back. No
-/// restart.
+/// Writes changed mode and adjustment range slots and a new channel map, saves them (MSP_EEPROM_WRITE) and reads
+/// all back. No restart.
 pub fn write_modes(
     port: &mut RawPort,
     ranges: &[(u8, msp::ModeRange)],
+    adjustments: &[(u8, msp::Adjustment)],
     rx_map: Option<&[u8]>,
 ) -> Result<Modes, String> {
     for (index, range) in ranges {
         msp::ask(port, msp::SET_MODE_RANGE, &range.set(*index), REPLY_TIMEOUT)?;
+    }
+    for (index, adjustment) in adjustments {
+        msp::ask(port, msp::SET_ADJUSTMENT_RANGE, &adjustment.set(*index), REPLY_TIMEOUT)?;
     }
     if let Some(map) = rx_map {
         msp::ask(port, msp::SET_RX_MAP, map, REPLY_TIMEOUT)?;
@@ -649,6 +993,50 @@ const SENSOR_BITS: [(u16, u32); 6] = [
     (msp::SENSOR_RANGEFINDER, 1 << 8),
 ];
 
+/// The arming flags (`armingDisableFlags_e` of fc/runtime_config.h) to bit 24, the same in 4.5 and 2025.12.
+const ARMING_FLAGS: [&str; 25] = [
+    "No gyro",
+    "Failsafe",
+    "No receiver signal",
+    "Arm switch on since the last disarm",
+    "Failsafe switch on",
+    "Runaway takeoff protection",
+    "Crash detected",
+    "Throttle not low",
+    "Not level",
+    "Just started",
+    "Prearm switch off",
+    "Processor load too high",
+    "Sensors calibrating",
+    "CLI open",
+    "OSD menu open",
+    "BST",
+    "Disabled over MSP",
+    "Paralyze mode",
+    "GPS Rescue: no GPS fix",
+    "GPS Rescue switch on",
+    "No DShot telemetry",
+    "Restart required",
+    "DShot bitbang error",
+    "Accelerometer not calibrated",
+    "Motor protocol not set",
+];
+
+/// The reasons of the arming flags. The last flag is always the arm switch; 2025.12 has three flags before it.
+pub fn arming_problems(count: u8, flags: u32) -> Vec<String> {
+    const LATER: [&str; 3] = ["Crash flip mode on", "Altitude hold mode on", "Position hold mode on"];
+    (0..u32::from(count).min(32))
+        .filter(|bit| flags & (1 << bit) != 0)
+        .map(|bit| match bit as usize {
+            b if b + 1 == usize::from(count) => "Arm switch on: switch it off first".to_string(),
+            b if b < ARMING_FLAGS.len() => ARMING_FLAGS[b].to_string(),
+            b => LATER
+                .get(b - ARMING_FLAGS.len())
+                .map_or(format!("Flag {b}"), |n| n.to_string()),
+        })
+        .collect()
+}
+
 impl Sample {
     pub fn apply(&self, v: &mut Vehicle, now: Instant) {
         use mavlink::dialects::ardupilotmega::GpsFixType;
@@ -660,6 +1048,7 @@ impl Sample {
         if let Some(s) = &self.status {
             v.armed = s.armed;
             v.betaflight_modes_on = s.modes;
+            v.betaflight_arming = s.arming.map(|(count, flags)| arming_problems(count, flags));
             v.cpu_load = s.cpu_load.map(f32::from);
             // Betaflight sends the sensors that it found and uses: present, enabled and healthy are the same.
             let bits = SENSOR_BITS
@@ -738,6 +1127,83 @@ pub fn poll(port: &mut RawPort, round: u32) -> Result<Sample, String> {
 pub mod tests {
     use super::*;
 
+    #[cfg(unix)]
+    #[test]
+    fn blackbox_flash_on_fake_board() {
+        with_fake_board(false, |mut port| {
+            let storage = read_storage(&mut port).unwrap();
+            assert_eq!(storage.flash, Some((true, 65_536, 10_000)));
+            assert_eq!(storage.sd, Some((0, 0, 0)));
+            let mut steps = Vec::new();
+            let data = download_flash(&mut port, 10_000, |n| steps.push(n)).unwrap();
+            assert_eq!(steps, [4096, 8192, 10_000]);
+            assert!(data.iter().enumerate().all(|(i, b)| *b == (i % 251) as u8));
+            erase_flash(&mut port).unwrap();
+            assert_eq!(read_storage(&mut port).unwrap().flash, Some((true, 65_536, 0)));
+        });
+    }
+
+    #[test]
+    fn arming_flags() {
+        // 4.5: 26 flags; no receiver signal and the arm switch.
+        assert_eq!(
+            arming_problems(26, (1 << 2) | (1 << 25)),
+            ["No receiver signal", "Arm switch on: switch it off first"]
+        );
+        // 2025.12: 29 flags; bit 26 is the altitude hold mode.
+        assert_eq!(arming_problems(29, 1 << 26), ["Altitude hold mode on"]);
+        assert!(arming_problems(29, 0).is_empty());
+    }
+
+    #[test]
+    fn other_lines_of_a_backup() {
+        let diff = "# diff all\nset p_pitch = 50\naux 0 0 0 1700 2100 0 0\nfeature GPS\nmap AETR1234\n\
+            led 0 0,0::C:0\nvtxtable bands 5\nsave\n";
+        assert_eq!(
+            other_lines(diff),
+            [
+                "aux 0 0 0 1700 2100 0 0",
+                "map AETR1234",
+                "led 0 0,0::C:0",
+                "vtxtable bands 5"
+            ]
+        );
+    }
+
+    #[test]
+    fn mixer_frame() {
+        let mut docs = MetaMap::new();
+        docs.insert(
+            "mixer".into(),
+            mixer_setting("mixer list\r\nAvailable: TRI QUADP QUADX\r\n").unwrap(),
+        );
+        assert_eq!(read_set_lines("mixer quadp\n", &docs), [("mixer".to_string(), 1.0)]);
+        let changes = [("gyro_lpf1_type".to_string(), 1.0), ("mixer".to_string(), 2.0)];
+        assert_eq!(
+            commands(&changes, |_| None, &docs),
+            ["mixer QUADX", "set gyro_lpf1_type = 1"]
+        );
+    }
+
+    #[test]
+    fn vtx_table() {
+        let text = "vtxtable bands 2\r\nvtxtable channels 8\r\n\
+            vtxtable band 1 BOSCAM_A A FACTORY 5865 5845 5825 5805 5785 5765 5745 5725\r\n\
+            vtxtable band 2 RACEBAND R CUSTOM 5658 5695 5732 5769 5806 5843 0 0\r\n\
+            vtxtable powerlevels 3\r\nvtxtable powervalues 14 20 26\r\nvtxtable powerlabels 25 100 400\r\n";
+        let table = parse_vtxtable(text);
+        assert_eq!(table.bands.len(), 2);
+        assert_eq!(table.bands[1].0, "RACEBAND");
+        assert_eq!(table.bands[1].1, "R");
+        assert_eq!(table.bands[1].2[6], 0);
+        assert_eq!(table.bands[0].2[0], 5865);
+        assert_eq!(table.powers, ["25", "100", "400"]);
+        assert_eq!(
+            parse_vtxtable("vtxtable bands 0\r\nvtxtable powerlabels\r\n"),
+            VtxTable::default()
+        );
+    }
+
     /// The CLI output of `get` (Betaflight 4.5.2, OMNIBUSF4SD), shortened.
     const GET: &str = "get\r\ngyro_lpf1_type = PT1\r\nAllowed values: PT1, BIQUAD, PT2, PT3\r\n\r\n\
         gyro_lpf1_static_hz = 250\r\nAllowed range: 0 - 1000\r\n\r\n\
@@ -785,6 +1251,8 @@ pub mod tests {
                 let mut buf = Vec::new();
                 let mut lpf_pt2 = false;
                 let mut motor_out = [1000u16, 1000, 1000, 1000, 0, 0, 0, 0];
+                // A 64 kB flash with 10000 bytes of log; byte i is i % 251.
+                let mut flash_used = 10_000u32;
                 while !stop.load(std::sync::atomic::Ordering::Relaxed) {
                     let mut chunk = [0u8; 256];
                     if let Ok(n) = fc.read(&mut chunk) {
@@ -807,6 +1275,16 @@ pub mod tests {
                         (b"serial\r\n", b"serial\r\nserial 20 1 115200 57600 0 115200\r\nserial 1 64 115200 57600 0 115200\r\n# "),
                         (b"feature list\r\n", b"feature list\r\nAvailable: RX_PPM GPS TELEMETRY OSD\r\n# "),
                         (b"feature\r\n", b"feature\r\nEnabled: TELEMETRY OSD \r\n# "),
+                        (
+                            b"dump all\r\n",
+                            b"dump all\r\n\r\n# profile 0\r\nprofile 0\r\nset p_pitch = 47\r\n\r\nprofile 1\r\n\r\n\
+                              # profile 1\r\nset p_pitch = 52\r\n\r\n# restore original profile selection\r\nprofile 0\r\n\r\n\
+                              rateprofile 0\r\nset roll_rc_rate = 7\r\n\r\nrateprofile 1\r\nset roll_rc_rate = 9\r\n\r\n\
+                              # restore original rateprofile selection\r\nrateprofile 0\r\n\r\n# ",
+                        ),
+                        (b"mixer\r\n", b"mixer\r\nMixer: QUADX\r\n\r\n# "),
+                        (b"mixer list\r\n", b"mixer list\r\nAvailable: TRI QUADP QUADX\r\n\r\n# "),
+                        (b"vtxtable\r\n", b"vtxtable\r\nvtxtable bands 0\r\nvtxtable powerlabels\r\n# "),
                         (b"feature GPS\r\n", b"feature GPS\r\nEnabled GPS\r\n# "),
                         (b"serial 1 66 115200 57600 0 115200\r\n", b"serial 1 66 115200 57600 0 115200\r\n# "),
                         (b"set gyro_lpf1_type = PT2\r\n", b"set gyro_lpf1_type = PT2\r\ngyro_lpf1_type set to PT2\r\n# "),
@@ -874,6 +1352,7 @@ pub mod tests {
                             | msp::MAG_CALIBRATION
                             | msp::SET_MODE_RANGE
                             | msp::SET_RX_MAP
+                            | msp::SET_ADJUSTMENT_RANGE
                             | msp::EEPROM_WRITE => Some(Vec::new()),
                             msp::SET_MOTOR => {
                                 for (m, v) in motor_out.iter_mut().zip(msp::motors(&payload)).take(4) {
@@ -881,11 +1360,36 @@ pub mod tests {
                                 }
                                 Some(Vec::new())
                             }
+                            msp::DATAFLASH_SUMMARY => {
+                                let mut d = vec![3];
+                                for v in [16u32, 65_536, flash_used] {
+                                    d.extend(v.to_le_bytes());
+                                }
+                                Some(d)
+                            }
+                            msp::DATAFLASH_READ => {
+                                let address = u32::from_le_bytes([payload[0], payload[1], payload[2], payload[3]]);
+                                let len = u16::from_le_bytes([payload[4], payload[5]]).min(4096);
+                                let len = u32::from(len).min(65_536 - address) as u16;
+                                let mut d = address.to_le_bytes().to_vec();
+                                d.extend(len.to_le_bytes());
+                                d.push(0);
+                                d.extend((address..address + u32::from(len)).map(|i| (i % 251) as u8));
+                                Some(d)
+                            }
+                            msp::DATAFLASH_ERASE => {
+                                flash_used = 0;
+                                Some(Vec::new())
+                            }
+                            msp::SDCARD_SUMMARY => Some(vec![1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
                             msp::MOTOR => Some(motor_out.iter().flat_map(|v| v.to_le_bytes()).collect()),
                             msp::BOXNAMES => Some(b"ARM;ANGLE;HORIZON;".to_vec()),
                             msp::BOXIDS => Some(vec![0, 1, 2]),
                             // ARM on AUX 1 high, ANGLE on AUX 2 low, one empty slot.
                             msp::MODE_RANGES => Some(vec![0, 0, 36, 48, 1, 1, 0, 12, 0, 0, 0, 0]),
+                            // ANGLE with AND; two empty adjustment slots.
+                            msp::MODE_RANGES_EXTRA => Some(vec![3, 0, 0, 0, 1, 1, 0, 0, 0, 0]),
+                            msp::ADJUSTMENT_RANGES => Some(vec![0; 12]),
                             msp::RX_MAP => Some(vec![0, 1, 3, 2, 4, 5, 6, 7]),
                             msp::RC => Some(
                                 [1500u16, 1500, 1500, 885]
@@ -1010,14 +1514,19 @@ pub mod tests {
         assert_eq!(
             values,
             [
+                ("acc_calibration[0]", -7.0),
+                ("acc_calibration[1]", 62.0),
+                ("acc_calibration[2]", 414.0),
+                ("acc_calibration[3]", 1.0),
                 ("gyro_lpf1_static_hz", 250.0),
                 ("gyro_lpf1_type", 0.0),
                 ("gyro_offset_yaw", -20.0),
                 ("p_pitch", 47.0),
                 ("roll_rc_rate", 7.0)
             ],
-            "no text or array settings"
+            "an array gives one parameter for each element; a text is no parameter"
         );
+        assert_eq!(docs["rateprofile_name"].text.as_deref(), Some(""));
         assert_eq!(docs["gyro_offset_yaw"].range, Some((-1000.0, 1000.0)));
         assert_eq!(docs["gyro_offset_yaw"].description, "Default: 0");
         assert_eq!(docs["gyro_offset_yaw"].group, "GYRO");
@@ -1038,7 +1547,54 @@ pub mod tests {
         let diff = "# diff all\nset gyro_lpf1_type = pt3\nset name_of_nothing = 1\nprofile 1\nset p_pitch = 60\n\
             profile 0\nset p_pitch = 50\nrateprofile 2\nset roll_rc_rate = 9\n";
         let read = read_set_lines(diff, &docs);
-        assert_eq!(read, [("gyro_lpf1_type".into(), 3.0), ("p_pitch".into(), 50.0)]);
+        let expected = [
+            ("gyro_lpf1_type", 3.0),
+            ("p_pitch@1", 60.0),
+            ("p_pitch", 50.0),
+            ("roll_rc_rate@2", 9.0),
+        ];
+        assert_eq!(read, expected.map(|(n, v)| (n.to_string(), v)));
+
+        // The profiles that are not in use, the selection and the arrays.
+        let dump = "profile 0\nset p_pitch = 47\nprofile 1\nset p_pitch = 52\n# restore original profile selection\n\
+            profile 0\n\nrateprofile 0\nset roll_rc_rate = 7\nrateprofile 1\nset roll_rc_rate = 9\n";
+        let (more, more_docs) = profile_settings(dump, &docs);
+        let values: Vec<_> = more.iter().map(|(n, p)| (n.as_str(), p.value)).collect();
+        assert_eq!(
+            values,
+            [
+                ("p_pitch@1", 52.0),
+                ("pid_profile", 0.0),
+                ("rate_profile", 0.0),
+                ("roll_rc_rate@1", 9.0)
+            ]
+        );
+        assert_eq!(more_docs["p_pitch@1"].group, "PID profile 1");
+        assert_eq!(more_docs["pid_profile"].values.len(), 2);
+        let mut all_docs = docs.clone();
+        all_docs.extend(more_docs);
+        let current = |n: &str| params.get(n).or_else(|| more.get(n)).map(|p| p.value);
+        let changes = [
+            ("p_pitch@1".to_string(), 55.0),
+            ("acc_calibration[2]".to_string(), 400.0),
+            ("p_pitch".to_string(), 48.0),
+            ("pid_profile".to_string(), 1.0),
+        ];
+        assert_eq!(
+            commands(&changes, current, &all_docs),
+            [
+                "set p_pitch = 48",
+                "set acc_calibration = -7,62,400,1",
+                "profile 1",
+                "set p_pitch = 55",
+                "profile 1"
+            ]
+        );
+        let changes = [("roll_rc_rate@1".to_string(), 10.0)];
+        assert_eq!(
+            commands(&changes, current, &all_docs),
+            ["rateprofile 1", "set roll_rc_rate = 10", "rateprofile 0"]
+        );
 
         // The ports and features of a diff.
         let (ports, port_docs) = command_settings(
@@ -1078,7 +1634,9 @@ pub mod tests {
     fn reads_and_writes_the_settings() {
         with_fake_board(false, |mut port| {
             let (params, docs) = read_settings(&mut port).unwrap();
-            assert_eq!(params.len(), 5 + 2 * 5 + 4, "settings, two ports, four features");
+            // The settings with the four array elements, two ports, four features, two settings of profile 1 and
+            // the two profile selections, and the frame.
+            assert_eq!(params.len(), 9 + 2 * 5 + 4 + 2 + 2 + 1);
             assert_eq!(params["serial_UART2_functions"].value, 64.0);
             assert_eq!((params["feature_GPS"].value, params["feature_OSD"].value), (0.0, 1.0));
             let changes = [
@@ -1117,7 +1675,7 @@ pub mod tests {
             assert_eq!(modes.ranges.iter().filter(|r| r.used()).count(), 2);
             assert_eq!(modes.rx_map, [0, 1, 3, 2, 4, 5, 6, 7]);
             let off = msp::ModeRange::default();
-            assert_eq!(write_modes(&mut port, &[(1, off)], Some(&modes.rx_map)), Ok(modes));
+            assert_eq!(write_modes(&mut port, &[(1, off)], &[], Some(&modes.rx_map)), Ok(modes));
         });
     }
 
@@ -1282,11 +1840,12 @@ mod hardware {
             aux: 3,
             start: 40,
             end: 48,
+            ..Default::default()
         };
-        let after = write_modes(&mut port, &[(slot, range)], None).unwrap();
+        let after = write_modes(&mut port, &[(slot, range)], &[], None).unwrap();
         eprintln!("slot {slot}: {:?}", after.ranges[usize::from(slot)]);
         assert_eq!(after.ranges[usize::from(slot)], range);
-        let restored = write_modes(&mut port, &[(slot, modes.ranges[usize::from(slot)])], None).unwrap();
+        let restored = write_modes(&mut port, &[(slot, modes.ranges[usize::from(slot)])], &[], None).unwrap();
         assert_eq!(restored, modes, "the modes as before");
         // After a restart, from the EEPROM.
         let _ = msp::ask(&mut port, 68, &[], REPLY_TIMEOUT);
@@ -1458,6 +2017,8 @@ mod hardware {
             target: board.board.board.clone(),
             channel: crate::releases::Channel::Stable,
             keys: board.options.clone(),
+            release: None,
+            options: None,
         };
         let reboot: crate::firmware::Reboot = Box::new(move || diff_and_bootloader(&mut port));
         let t = Instant::now();

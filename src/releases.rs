@@ -365,6 +365,59 @@ pub fn betaflight_pick(releases: &[BetaflightRelease], channel: Channel) -> Opti
     }
 }
 
+/// The releases that the server builds and that are not withdrawn, newest first.
+pub fn betaflight_listed(releases: &[BetaflightRelease]) -> Vec<&BetaflightRelease> {
+    let mut list: Vec<_> = releases.iter().filter(|r| r.cloud_build && !r.withdrawn).collect();
+    list.sort_by_key(|r| std::cmp::Reverse(version_key(&r.release)));
+    list
+}
+
+/// A build option of a release, with the group that the Firmware tab shows it in.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BuildOption {
+    pub value: String,
+    pub group: String,
+}
+
+fn betaflight_option_list(release: &str) -> Result<BetaflightOptions, String> {
+    serde_json::from_slice(&get(&format!(
+        "{BETAFLIGHT}/api/options/{}",
+        betaflight_name(release)?
+    ))?)
+    .map_err(|e| format!("Corrupt Betaflight option list: {e}"))
+}
+
+/// All build options of a release, and the options to preselect: those of the firmware on the board (`keys`),
+/// else the defaults.
+pub fn betaflight_options(release: &str, keys: &[u16]) -> Result<(Vec<BuildOption>, Vec<String>), String> {
+    let o = betaflight_option_list(release)?;
+    let mut all = Vec::new();
+    for (group, list) in [
+        ("Radio protocol", &o.radio_protocols),
+        ("Telemetry", &o.telemetry_protocols),
+        ("Motor protocol", &o.motor_protocols),
+        ("Other", &o.general_options),
+    ] {
+        for x in list.iter().filter(|x| !x.value.is_empty()) {
+            let group = x
+                .group
+                .clone()
+                .filter(|_| group == "Other")
+                .unwrap_or_else(|| group.to_string());
+            all.push(BuildOption {
+                value: x.value.clone(),
+                group,
+            });
+        }
+    }
+    let chosen = betaflight_choose(&o, keys)
+        .0
+        .into_iter()
+        .filter(|v| v != "CLOUD_BUILD")
+        .collect();
+    Ok((all, chosen))
+}
+
 #[derive(Deserialize, Clone, Debug)]
 struct BetaflightOption {
     value: String,
@@ -444,19 +497,27 @@ struct BetaflightStatus {
     status: String,
 }
 
-/// Builds the release for the target on the build server and downloads the HEX file. `keys` are the options of
-/// the firmware on the board (see [`betaflight_choose`]). `wait` sees the state of the build. Returns the file
-/// text and the keys of options that the release does not have.
+/// Builds the release for the target on the build server and downloads the HEX file. The options are `chosen`, else
+/// those of the firmware on the board, `keys` (see [`betaflight_choose`]). `wait` sees the state of the build.
+/// Returns the file text and the keys of options that the release does not have.
 pub fn betaflight_build(
     target: &str,
     release: &str,
     keys: &[u16],
+    chosen: Option<&[String]>,
     wait: &dyn Fn(&str),
 ) -> Result<(String, Vec<u16>), String> {
     let (target, release) = (betaflight_name(target)?, betaflight_name(release)?);
-    let options: BetaflightOptions = serde_json::from_slice(&get(&format!("{BETAFLIGHT}/api/options/{release}"))?)
-        .map_err(|e| format!("Corrupt Betaflight option list: {e}"))?;
-    let (options, missing) = betaflight_choose(&options, keys);
+    let (options, missing) = match chosen {
+        Some(chosen) => {
+            let known = betaflight_options(release, &[])?.0;
+            let mut options = vec!["CLOUD_BUILD".to_string()];
+            // Only names of the option list go to the server.
+            options.extend(chosen.iter().filter(|c| known.iter().any(|k| k.value == **c)).cloned());
+            (options, Vec::new())
+        }
+        None => betaflight_choose(&betaflight_option_list(release)?, keys),
+    };
     let request = serde_json::json!({ "target": target, "release": release, "options": options });
     let response = client()
         .and_then(|c| {
@@ -604,6 +665,9 @@ mod tests {
         assert_eq!(betaflight_pick(&list, Channel::Stable).unwrap().release, "2026.6.2");
         assert_eq!(betaflight_pick(&list, Channel::Beta).unwrap().release, "2026.12.1");
         assert!(betaflight_pick(&list[..2], Channel::Beta).is_none());
+        // All that the server builds and that are not withdrawn, newest first: also the old 4.5.5.
+        let listed: Vec<&str> = betaflight_listed(&list).iter().map(|r| r.release.as_str()).collect();
+        assert_eq!(listed, ["2027.6.0", "2026.12.1", "2026.6.2", "4.5.5"]);
         assert!(betaflight_name("DAKEFPVF722").is_ok());
         assert!(betaflight_name("../x").is_err() && betaflight_name("a/b").is_err());
 

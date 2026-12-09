@@ -40,7 +40,7 @@ started:
 | `testing/debug.sh start`, `stop` | Pushes Start or Stop of the video panel (OpenIPC with a kernel driver: polkit password) |
 | `testing/debug.sh maximize`, `restore`, `detach`, `attach` | Changes the video panel as the buttons do; `detach messages` and `attach messages` change the messages panel |
 | `testing/debug.sh log` | Opens or closes the diagnostic log window |
-| `testing/debug.sh view NAME` | Shows the view `fly`, `plan`, `setup`, `parameters` or `settings`; `hardware` shows Setup, Optional hardware, `osd` shows Setup, OSD, `radio`, `modes`, `tuning`, `ports` and `configuration` the Setup tab of that name |
+| `testing/debug.sh view NAME` | Shows the view `fly`, `plan`, `setup`, `parameters` or `settings`; `hardware` shows Setup, Optional hardware, `osd` shows Setup, OSD, `radio`, `modes`, `tuning`, `ports`, `configuration`, `power`, `safety`, `motors`, `vtx`, `logs` and `firmware` the Setup tab of that name |
 | `testing/debug.sh refresh` | Reads all parameters of the active vehicle again, as Refresh does. A Betaflight board before 4.5.4 restarts after it |
 | `testing/debug.sh review PATH` | Makes the flight review of the log at PATH and opens it, as a dropped file does. Set `BROWSER=true` before `cargo run` to not open a browser |
 | `testing/debug.sh screenshot [PATH]` | Saves the window as PNG (default: `$XDG_RUNTIME_DIR/oxide-gcs-screenshot.png`) |

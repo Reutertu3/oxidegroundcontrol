@@ -147,6 +147,11 @@ pub fn armed(log: &FlightLog) -> Vec<(f64, f64)> {
             .series("vehicle_status", "arming_state")
             .map(|s| intervals(&s, log.duration, |v| v == 2.0))
             .unwrap_or_default(),
+        // Bit 0 of the active modes is ARM. Without slow frames: Betaflight logs only while armed by default.
+        Format::Blackbox => log
+            .series("slow", "flightModeFlags")
+            .map(|s| intervals(&s, log.duration, |v| v as u32 & 1 != 0))
+            .unwrap_or_else(|| vec![(0.0, log.duration)]),
     }
 }
 
@@ -166,6 +171,18 @@ pub fn modes(log: &FlightLog) -> Vec<(f64, String)> {
             )
         }
         Format::ULog => (log.series("vehicle_status", "nav_state"), Box::new(px4_nav_state)),
+        // The active modes of Betaflight: bit 1 ANGLE, bit 2 HORIZON; else the rate mode.
+        Format::Blackbox => (
+            log.series("slow", "flightModeFlags"),
+            Box::new(|n| {
+                match () {
+                    () if n & 2 != 0 => "Angle",
+                    () if n & 4 != 0 => "Horizon",
+                    () => "Acro",
+                }
+                .into()
+            }),
+        ),
     };
     let mut out: Vec<(f64, String)> = Vec::new();
     let Some(s) = s else { return out };
@@ -207,9 +224,36 @@ pub fn plots(log: &FlightLog) -> Vec<Plot> {
     let mut p = match log.format {
         Format::DataFlash => ardupilot_plots(log),
         Format::ULog => px4_plots(log),
+        Format::Blackbox => betaflight_plots(log),
     };
     p.retain(|p| !p.lines.is_empty());
     p
+}
+
+fn betaflight_plots(log: &FlightLog) -> Vec<Plot> {
+    let s = |f: &str| log.series("main", f);
+    let mut out = Vec::new();
+    for (i, axis) in ["Roll", "Pitch", "Yaw"].iter().enumerate() {
+        out.push(
+            Plot::new(&format!("{axis} rate"), "°/s")
+                .add(&format!("{axis} rate"), s(&format!("gyroADC[{i}]")))
+                .setpoint(&format!("{axis} rate setpoint"), s(&format!("setpoint[{i}]"))),
+        );
+    }
+    out.push(Plot::new("Battery voltage", "V").add("Voltage", s("vbatLatest")));
+    out.push(Plot::new("Battery current", "A").add("Current", s("amperageLatest")));
+    out.push(Plot::new("GPS satellites", "").add("Satellites", log.series("gps", "GPS_numSat")));
+    let mut rc = Plot::new("RC command", "");
+    for (i, name) in ["Roll", "Pitch", "Yaw", "Throttle"].iter().enumerate() {
+        rc = rc.add(name, s(&format!("rcCommand[{i}]")));
+    }
+    out.push(rc);
+    let mut motors = Plot::new("Outputs", "");
+    for i in 0..8 {
+        motors = motors.add(&format!("Motor {}", i + 1), s(&format!("motor[{i}]")));
+    }
+    out.push(motors);
+    out
 }
 
 fn ardupilot_plots(log: &FlightLog) -> Vec<Plot> {
@@ -358,6 +402,12 @@ pub fn track(log: &FlightLog, armed: &[(f64, f64)]) -> Option<Track> {
             };
             (lat, lon, log.series(topic, "fix_type")?)
         }
+        // No fix type in the log: 3 for a 3D fix from 4 satellites.
+        Format::Blackbox => (
+            log.series("gps", "GPS_coord[0]")?,
+            log.series("gps", "GPS_coord[1]")?,
+            map(log.series("gps", "GPS_numSat"), |n| if n >= 4.0 { 3.0 } else { 0.0 })?,
+        ),
     };
     let in_flight = |t: f64| armed.is_empty() || armed.iter().any(|(a, b)| t >= *a && t <= *b);
     let points: Vec<(f64, f64)> = (0..lat.v.len().min(lon.v.len()).min(fix.v.len()))
@@ -497,6 +547,24 @@ fn gyro_blocks(log: &FlightLog, armed: &[(f64, f64)]) -> Option<(String, Vec<Blo
                 if let [Some(x), Some(y), Some(z)] = axes {
                     let keep: Vec<usize> = (0..x.t.len()).filter(|&i| in_any(x.t[i], armed)).collect();
                     let pick = |s: &Series| keep.iter().map(|&i| s.v[i].to_degrees()).collect::<Vec<_>>();
+                    let t: Vec<f64> = keep.iter().map(|&i| x.t[i]).collect();
+                    blocks_of(&t, [&pick(&x), &pick(&y), &pick(&z)], &mut blocks);
+                    if blocks.iter().any(|b| b.rate > MIN_RATE) {
+                        return Some((source.into(), blocks));
+                    }
+                    blocks.clear();
+                }
+            }
+            None
+        }
+        Format::Blackbox => {
+            for (field, source) in [
+                ("gyroUnfilt", "gyroUnfilt at the log rate, before the filters"),
+                ("gyroADC", "gyroADC at the log rate, after the filters"),
+            ] {
+                if let [Some(x), Some(y), Some(z)] = [0, 1, 2].map(|i| log.series("main", &format!("{field}[{i}]"))) {
+                    let keep: Vec<usize> = (0..x.t.len()).filter(|&i| in_any(x.t[i], armed)).collect();
+                    let pick = |s: &Series| keep.iter().map(|&i| s.v[i]).collect::<Vec<_>>();
                     let t: Vec<f64> = keep.iter().map(|&i| x.t[i]).collect();
                     blocks_of(&t, [&pick(&x), &pick(&y), &pick(&z)], &mut blocks);
                     if blocks.iter().any(|b| b.rate > MIN_RATE) {
@@ -716,6 +784,15 @@ pub fn filter_params(log: &FlightLog) -> Vec<(&'static str, f64, &'static str)> 
             ("IMU_GYRO_DNF_MIN", "Dynamic notch lowest frequency (Hz)"),
             ("IMU_GYRO_FFT_EN", "Onboard gyro FFT on"),
         ],
+        Format::Blackbox => &[
+            ("gyro_lowpass_hz", "Gyro low-pass 1 cutoff (Hz, 0 off)"),
+            ("gyro_lowpass2_hz", "Gyro low-pass 2 cutoff (Hz, 0 off)"),
+            ("dterm_lowpass_hz", "D-term low-pass 1 cutoff (Hz)"),
+            ("dyn_notch_min_hz", "Dynamic notch lowest frequency (Hz)"),
+            ("dyn_notch_max_hz", "Dynamic notch highest frequency (Hz)"),
+            ("dshot_bidir", "Bidirectional DShot (RPM telemetry) on"),
+            ("gyro_rpm_notch_harmonics", "RPM filter harmonics (0 off)"),
+        ],
     };
     names
         .iter()
@@ -743,6 +820,10 @@ pub fn filter_marks(log: &FlightLog) -> Vec<(f64, String)> {
             add("IMU_GYRO_NF0_FRQ", "Notch 1");
             add("IMU_GYRO_NF1_FRQ", "Notch 2");
         }
+        Format::Blackbox => {
+            add("gyro_lowpass_hz", "Low-pass 1");
+            add("gyro_lowpass2_hz", "Low-pass 2");
+        }
     }
     out
 }
@@ -767,6 +848,7 @@ pub fn filter_findings(log: &FlightLog, s: &Spectrum) -> Vec<String> {
     let esc_rpm = match log.format {
         Format::DataFlash => log.series("ESC", "RPM").and_then(|s| s.max()).is_some_and(|m| m > 0.0),
         Format::ULog => log.has("esc_status"),
+        Format::Blackbox => log.param("dshot_bidir") == Some(1.0),
     };
     match log.format {
         Format::DataFlash => {
@@ -823,6 +905,25 @@ pub fn filter_findings(log: &FlightLog, s: &Spectrum) -> Vec<String> {
                     "Suggestion: a static notch, IMU_GYRO_NF0_FRQ = {f}, IMU_GYRO_NF0_BW = {}. Or IMU_GYRO_DNF_EN = 2 \
                      (the onboard FFT) if the frequency changes with the throttle.",
                     (f / 4.0).round().max(10.0)
+                ));
+            }
+        }
+        Format::Blackbox => {
+            if let Some(lpf) = log.param("gyro_lowpass_hz").filter(|c| *c > f) {
+                out.push(format!(
+                    "The gyro low-pass cutoff ({lpf} Hz) is above the peak: it does not remove this noise."
+                ));
+            }
+            if !esc_rpm {
+                out.push(
+                    "Suggestion: the RPM filter follows the motor noise. It needs ESCs with bidirectional DShot: \
+                     set dshot_bidir = ON and rpm_filter_harmonics = 3."
+                        .into(),
+                );
+            } else if log.param("dyn_notch_max_hz").is_some_and(|m| m < f) {
+                out.push(format!(
+                    "The peak is above the dynamic notch range. Suggestion: dyn_notch_max_hz = {}.",
+                    (f * 1.2).round()
                 ));
             }
         }
@@ -1086,6 +1187,7 @@ pub fn summary(log: &FlightLog, armed: &[(f64, f64)], plots: &[Plot], track: Opt
     let used = match log.format {
         Format::DataFlash => log.series("BAT", "CurrTot"),
         Format::ULog => log.series("battery_status", "discharged_mah"),
+        Format::Blackbox => None,
     };
     if let Some(used) = used.and_then(|s| s.max()).filter(|v| *v > 0.0) {
         row("Battery used", format!("{used:.0} mAh"));

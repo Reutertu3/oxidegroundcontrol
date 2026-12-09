@@ -259,11 +259,14 @@ pub enum Source {
 pub type Reboot = Box<dyn FnOnce() -> Result<String, String> + Send>;
 
 pub enum Betaflight {
-    /// A build of the newest release of `channel` for the target, with the options of these keys (MSP_BUILD_INFO).
+    /// A build for the target: `release`, else the newest release of `channel`; with the `options`, else the options
+    /// of these keys (MSP_BUILD_INFO).
     Build {
         target: String,
         channel: Channel,
         keys: Vec<u16>,
+        release: Option<String>,
+        options: Option<Vec<String>>,
     },
     /// A local HEX file. `target` is the board that is connected, if any.
     Hex {
@@ -388,16 +391,28 @@ pub(crate) fn run_betaflight(
 ) -> Result<String, String> {
     let mut notes = Vec::new();
     let (image, target) = match firmware {
-        Betaflight::Build { target, channel, keys } => {
+        Betaflight::Build {
+            target,
+            channel,
+            keys,
+            release,
+            options,
+        } => {
             set(Stage::Downloading("the Betaflight release list".into()));
             let releases = releases::betaflight_releases(&target)?;
-            let release = releases::betaflight_pick(&releases, channel)
-                .ok_or_else(|| format!("The build server has no {channel:?} release for {target}."))?
-                .release
-                .clone();
+            let release = match release {
+                Some(r) => releases::betaflight_listed(&releases)
+                    .into_iter()
+                    .find(|x| x.release == r)
+                    .ok_or_else(|| format!("The build server does not build Betaflight {r} for {target}."))?,
+                None => releases::betaflight_pick(&releases, channel)
+                    .ok_or_else(|| format!("The build server has no {channel:?} release for {target}."))?,
+            }
+            .release
+            .clone();
             let what = format!("Betaflight {release} for {target}");
             set(Stage::Downloading(format!("{what} (the build server builds it)")));
-            let (hex, missing) = releases::betaflight_build(&target, &release, &keys, &|status| {
+            let (hex, missing) = releases::betaflight_build(&target, &release, &keys, options.as_deref(), &|status| {
                 set(Stage::Downloading(format!("{what} (build {status})")));
             })?;
             if !missing.is_empty() {

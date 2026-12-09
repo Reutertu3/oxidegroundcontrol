@@ -22,7 +22,15 @@ pub struct Available {
     px4: Option<Pending<(String, Option<String>)>>,
     /// The Betaflight releases for this target.
     betaflight: Option<(String, Pending<Vec<releases::BetaflightRelease>>)>,
+    /// The Betaflight release to build; None for the newest of the channel.
+    bf_release: Option<String>,
+    /// The build options of a release: all, and the preselected ones.
+    bf_options: Option<(String, BuildOptions)>,
+    /// The chosen build options, for this release.
+    bf_chosen: Option<(String, std::collections::BTreeSet<String>)>,
 }
+
+type BuildOptions = Pending<(Vec<releases::BuildOption>, Vec<String>)>;
 
 fn fetch<T: Send + 'static>(
     ctx: &egui::Context,
@@ -61,9 +69,11 @@ pub enum Tab {
     Ports,
     /// Betaflight only.
     Configuration,
+    /// Betaflight only.
+    Vtx,
 }
 
-const TABS: [(Tab, &str); 19] = [
+const TABS: [(Tab, &str); 20] = [
     (Tab::Summary, "Summary"),
     (Tab::Ports, "Ports"),
     (Tab::Configuration, "Configuration"),
@@ -77,6 +87,7 @@ const TABS: [(Tab, &str); 19] = [
     (Tab::Esc, "ESC"),
     (Tab::EscFirmware, "ESC firmware"),
     (Tab::Osd, "OSD"),
+    (Tab::Vtx, "VTX"),
     (Tab::Safety, "Safety"),
     (Tab::Hardware, "Optional hardware"),
     (Tab::Tuning, "Tuning"),
@@ -97,6 +108,14 @@ fn betaflight_summary(ui: &mut egui::Ui, v: &crate::vehicle::Vehicle) {
         short.push(("Betaflight target".to_string(), board.clone().into()));
     }
     short.push(("State".to_string(), if v.armed { "Armed" } else { "Disarmed" }.into()));
+    if let (false, Some(problems)) = (v.armed, &v.betaflight_arming) {
+        let text = if problems.is_empty() {
+            "Ready".into()
+        } else {
+            problems.join(", ")
+        };
+        short.push(("Arming".to_string(), text.into()));
+    }
     if let Some(volts) = v.battery_v {
         short.push(("Battery".to_string(), theme::data(format!("{volts:.2} V"))));
     }
@@ -124,6 +143,9 @@ const BETAFLIGHT_TABS: &[Tab] = &[
     Tab::FlightModes,
     Tab::Tuning,
     Tab::Motors,
+    Tab::Osd,
+    Tab::Vtx,
+    Tab::Logs,
     Tab::Esc,
     Tab::EscFirmware,
     Tab::Firmware,
@@ -208,6 +230,46 @@ const BF_PORT_BAUDS: [(&str, &str); 4] = [
     ("gps_baud", "GPS"),
     ("telemetry_baud", "Telemetry"),
     ("blackbox_baud", "Blackbox"),
+];
+
+/// The adjustment functions (`adjustmentFunction_e` of fc/rc_adjustments.h); the last is from Betaflight 2025.12.
+const BF_ADJUSTMENTS: &[&str] = &[
+    "None",
+    "RC rate",
+    "RC expo",
+    "Throttle expo",
+    "Pitch and roll rate",
+    "Yaw rate",
+    "Pitch and roll P",
+    "Pitch and roll I",
+    "Pitch and roll D",
+    "Yaw P",
+    "Yaw I",
+    "Yaw D",
+    "Rate profile",
+    "Pitch rate",
+    "Roll rate",
+    "Pitch P",
+    "Pitch I",
+    "Pitch D",
+    "Roll P",
+    "Roll I",
+    "Roll D",
+    "Yaw RC rate",
+    "Pitch and roll feedforward",
+    "Feedforward transition",
+    "Horizon strength",
+    "Roll RC rate",
+    "Pitch RC rate",
+    "Roll RC expo",
+    "Pitch RC expo",
+    "PID audio",
+    "Pitch feedforward",
+    "Roll feedforward",
+    "Yaw feedforward",
+    "OSD profile",
+    "LED profile",
+    "LED dimmer",
 ];
 
 const BF_POWER: ParamRows = &[
@@ -1010,7 +1072,7 @@ impl App {
                         if betaflight {
                             BETAFLIGHT_TABS.contains(t)
                         } else {
-                            !matches!(t, Tab::Ports | Tab::Configuration)
+                            !matches!(t, Tab::Ports | Tab::Configuration | Tab::Vtx)
                         }
                     };
                     if !shown(&self.setup_tab) {
@@ -1051,6 +1113,7 @@ impl App {
                             Tab::Tuning if s.vehicle.firmware == Firmware::Betaflight => self.betaflight_tuning(ui, s),
                             Tab::Power if s.vehicle.firmware == Firmware::Betaflight => self.betaflight_power(ui, s),
                             Tab::Motors if s.vehicle.firmware == Firmware::Betaflight => self.betaflight_motors(ui, s),
+                            Tab::Osd if s.vehicle.firmware == Firmware::Betaflight => self.betaflight_osd(ui, s),
                             Tab::Safety if s.vehicle.firmware == Firmware::Betaflight => {
                                 if self.betaflight_settings_read(ui, s) {
                                     ui.label(theme::caption(
@@ -1082,10 +1145,12 @@ impl App {
                             Tab::EscFirmware => self.esc_firmware_tab(ui, sh),
                             Tab::Osd => self.osd_tab(ui, s),
                             Tab::Joystick => self.joystick_tab(ui, sh, s),
+                            Tab::Logs if s.vehicle.firmware == Firmware::Betaflight => self.betaflight_blackbox(ui, s),
                             Tab::Logs => self.logs_tab(ui, s),
                             Tab::Firmware => self.firmware_tab(ui, sh, s),
                             Tab::Ports => self.betaflight_ports(ui, s),
                             Tab::Configuration => self.betaflight_configuration(ui, s),
+                            Tab::Vtx => self.betaflight_vtx(ui, s),
                         }
                     });
                 });
@@ -1835,7 +1900,7 @@ impl App {
     }
 
     /// The staged value of a parameter, else the value of the vehicle.
-    fn shown_value(&self, s: &VehicleCtx, name: &str) -> Option<f64> {
+    pub(super) fn shown_value(&self, s: &VehicleCtx, name: &str) -> Option<f64> {
         let current = s.params.params.get(name).map(|p| p.value);
         self.param_changes.get(name).copied().or(current)
     }
@@ -1946,14 +2011,14 @@ impl App {
     }
 
     /// The name of a selection-list value, as the documentation of the vehicle gives it.
-    fn shown_name(&self, s: &VehicleCtx, name: &str) -> Option<String> {
+    pub(super) fn shown_name(&self, s: &VehicleCtx, name: &str) -> Option<String> {
         let value = self.shown_value(s, name)?;
         let meta = self.setup_docs.as_ref()?.get(name)?;
         meta.values.iter().find(|(v, _)| *v == value).map(|(_, n)| n.clone())
     }
 
     /// "Read settings" while the settings of a Betaflight board are not read. True when they are there.
-    fn betaflight_settings_read(&mut self, ui: &mut egui::Ui, s: &VehicleCtx) -> bool {
+    pub(super) fn betaflight_settings_read(&mut self, ui: &mut egui::Ui, s: &VehicleCtx) -> bool {
         if !s.params.params.is_empty() {
             return true;
         }
@@ -2030,10 +2095,32 @@ impl App {
                     });
                 });
                 for (field, _) in BF_PORT_BAUDS {
-                    ui.scope(|ui| {
-                        ui.set_max_width(110.0);
-                        self.param_value(ui, s, &format!("serial_{port}_{field}"), "", None);
-                    });
+                    let name = format!("serial_{port}_{field}");
+                    let (Some(current), Some(values)) = (
+                        s.params.params.get(&name).map(|p| p.value),
+                        self.setup_docs
+                            .as_ref()
+                            .and_then(|d| d.get(&name))
+                            .map(|m| m.values.clone()),
+                    ) else {
+                        ui.label("");
+                        continue;
+                    };
+                    let shown = self.shown_value(s, &name).unwrap_or(current);
+                    let text = values
+                        .iter()
+                        .find(|(v, _)| *v == shown)
+                        .map_or(shown.to_string(), |(_, t)| t.clone());
+                    egui::ComboBox::from_id_salt(("bf_baud", &name))
+                        .selected_text(text)
+                        .width(100.0)
+                        .show_ui(ui, |ui| {
+                            for (v, t) in &values {
+                                if ui.selectable_label(*v == shown, t).clicked() {
+                                    self.stage(&name, *v, current);
+                                }
+                            }
+                        });
                 }
                 ui.end_row();
             }
@@ -2043,6 +2130,8 @@ impl App {
     /// The motor test of a Betaflight board: a motor turns only while its button is held.
     fn betaflight_motors(&mut self, ui: &mut egui::Ui, s: &VehicleCtx) {
         let v = &s.vehicle;
+        self.betaflight_mixer(ui, s);
+        theme::section(ui, "Motor test");
         ui.label(
             RichText::new(
                 "⚠ Remove all propellers. A motor turns while you hold its button, and stops 0.3 s after you \
@@ -2113,6 +2202,43 @@ impl App {
         }
     }
 
+    /// The frame, the mixer type and the motor order (CLI `mixer`, `mixer_type`, `motor_output_reordering`).
+    fn betaflight_mixer(&mut self, ui: &mut egui::Ui, s: &VehicleCtx) {
+        if !s.params.params.contains_key("mixer") {
+            return;
+        }
+        theme::section(ui, "Mixer");
+        let count = s.vehicle.betaflight_motors.iter().filter(|m| **m != 0).count();
+        egui::Grid::new("bf_mixer").num_columns(2).spacing(GRID).show(ui, |ui| {
+            self.param_row(ui, s, "mixer", "Frame", "", None);
+            self.param_row(ui, s, "mixer_type", "Mixer type", "", None);
+            // The motor order: motor N of the mixer goes to output K of the board.
+            for i in 0..count {
+                let name = format!("motor_output_reordering[{i}]");
+                let Some(current) = s.params.params.get(&name).map(|p| p.value) else {
+                    continue;
+                };
+                let output = self.shown_value(s, &name).unwrap_or(current) as usize;
+                ui.label(format!("Motor {} on", i + 1)).on_hover_text(&name);
+                egui::ComboBox::from_id_salt(("bf_order", i))
+                    .selected_text(format!("Output {}", output + 1))
+                    .width(120.0)
+                    .show_ui(ui, |ui| {
+                        for k in 0..8 {
+                            if ui.selectable_label(k == output, format!("Output {}", k + 1)).clicked() {
+                                self.stage(&name, k as f64, current);
+                            }
+                        }
+                    });
+                ui.end_row();
+            }
+        });
+        ui.label(theme::caption(
+            "To find the order: hold each motor below, see which motor turns, and give its output to the motor \
+             number of the frame diagram.",
+        ));
+    }
+
     /// The battery of a Betaflight board: the live values and the meter settings.
     fn betaflight_power(&mut self, ui: &mut egui::Ui, s: &VehicleCtx) {
         if !self.betaflight_settings_read(ui, s) {
@@ -2140,27 +2266,83 @@ impl App {
         ui.label(theme::caption(
             "A save restarts the board. Remove the propellers before you change the motors.",
         ));
+        self.betaflight_texts(ui, s);
         theme::section(ui, "Features");
-        let features: Vec<String> = s
+        let features: Vec<(String, f64)> = s
             .params
             .params
-            .keys()
-            .filter(|n| n.starts_with("feature_"))
-            .cloned()
+            .iter()
+            .filter(|(n, _)| n.starts_with("feature_"))
+            .map(|(n, p)| (n.clone(), p.value))
             .collect();
         egui::Grid::new("bf_features")
-            .num_columns(2)
+            .num_columns(3)
             .spacing(GRID)
             .show(ui, |ui| {
-                for name in &features {
+                for (i, (name, current)) in features.iter().enumerate() {
+                    let mut on = self.shown_value(s, name).unwrap_or(*current) != 0.0;
                     let label = name.trim_start_matches("feature_").replace('_', " ");
-                    self.param_row(ui, s, name, &label, "", None);
+                    let label = if self.param_changes.contains_key(name) {
+                        RichText::new(label).color(theme::caution())
+                    } else {
+                        RichText::new(label)
+                    };
+                    if ui.checkbox(&mut on, label).changed() {
+                        self.stage(name, if on { 1.0 } else { 0.0 }, *current);
+                    }
+                    if i % 3 == 2 {
+                        ui.end_row();
+                    }
                 }
             });
         theme::section(ui, "Motors");
         self.param_table(ui, s, "bf_motors", BF_MOTORS);
         theme::section(ui, "Board");
         self.param_table(ui, s, "bf_board", BF_BOARD);
+    }
+
+    /// The text settings (craft name, profile names): each with its own write, because a text is not a parameter.
+    fn betaflight_texts(&mut self, ui: &mut egui::Ui, s: &VehicleCtx) {
+        let mut texts: Vec<(String, String, String)> = self
+            .setup_docs
+            .iter()
+            .flat_map(|d| d.iter())
+            .filter_map(|(n, m)| Some((n.clone(), m.text.clone()?, m.description.clone())))
+            .collect();
+        texts.sort_by_key(|(n, ..)| (!matches!(n.as_str(), "craft_name" | "pilot_name"), n.clone()));
+        let Some(system) = self.active.filter(|_| !texts.is_empty()) else {
+            return;
+        };
+        theme::section(ui, "Text settings");
+        egui::Grid::new("bf_texts").num_columns(3).spacing(GRID).show(ui, |ui| {
+            for (name, value, limits) in texts {
+                let id = egui::Id::unique(("bf_text", system, &name));
+                let mut edit = ui
+                    .ctx()
+                    .data_mut(|d| d.get_temp_mut_or_insert_with(id, || value.clone()).clone());
+                ui.label(name.replace('_', " "))
+                    .on_hover_text(format!("{name}. {limits}"));
+                let field = egui::TextEdit::singleline(&mut edit);
+                if ui
+                    .add_sized([theme::TEXT_FIELD, ui.spacing().interact_size.y], field)
+                    .changed()
+                {
+                    ui.ctx().data_mut(|d| d.insert_temp(id, edit.clone()));
+                }
+                let changed = edit.trim() != value;
+                if ui
+                    .add_enabled(changed && s.vehicle.connected(), egui::Button::new("Write"))
+                    .clicked()
+                {
+                    // `-` is the empty text.
+                    let text = if edit.trim().is_empty() { "-" } else { edit.trim() };
+                    self.manager
+                        .send(Command::BetaflightCli(system, vec![format!("set {name} = {text}")]));
+                    ui.ctx().data_mut(|d| d.remove::<String>(id));
+                }
+                ui.end_row();
+            }
+        });
     }
 
     /// PIDs, rates and filters of a Betaflight board: its CLI settings, with a preview of the rate curves.
@@ -2180,6 +2362,14 @@ impl App {
             group("roll_rc_rate").unwrap_or_default().to_lowercase(),
         )));
         let axes = ["roll", "pitch", "yaw"];
+        // The profile in use. The Parameters view has the profiles that are not in use (`name@N`).
+        egui::Grid::new("bf_profiles")
+            .num_columns(2)
+            .spacing(GRID)
+            .show(ui, |ui| {
+                self.param_row(ui, s, "pid_profile", "PID profile in use", "", None);
+                self.param_row(ui, s, "rate_profile", "Rate profile in use", "", None);
+            });
 
         theme::section(ui, "PIDs");
         let simplified = self.shown_name(s, "simplified_pids_mode").is_some_and(|m| m != "OFF");
@@ -2317,7 +2507,7 @@ impl App {
                                 && let (Some(map), Some(system)) = (map_from_text(order), self.active)
                             {
                                 self.manager
-                                    .send(Command::BetaflightModes(system, Vec::new(), Some(map)));
+                                    .send(Command::BetaflightModes(system, Vec::new(), Vec::new(), Some(map)));
                             }
                         }
                     });
@@ -2330,7 +2520,7 @@ impl App {
     /// The modes of a Betaflight board: each mode with its ranges on the AUX channels, the live channel value and
     /// whether the mode is on.
     fn betaflight_modes_tab(&mut self, ui: &mut egui::Ui, s: &VehicleCtx) {
-        use crate::msp::ModeRange;
+        use crate::msp::{Adjustment, ModeRange};
         let v = &s.vehicle;
         let Some(modes) = &s.betaflight_modes else {
             ui.label(theme::caption("The board did not send its modes."));
@@ -2339,31 +2529,38 @@ impl App {
         let (Some(system), key) = (self.active, (self.active.unwrap_or(0), s.generation)) else {
             return;
         };
-        if self.mode_edits.as_ref().is_some_and(|(k, _)| *k != key) {
+        if self.mode_edits.as_ref().is_some_and(|(k, ..)| *k != key) {
             self.mode_edits = None;
         }
-        let mut ranges = self
-            .mode_edits
-            .as_ref()
-            .map_or_else(|| modes.ranges.clone(), |(_, r)| r.clone());
-        let changed: Vec<(u8, ModeRange)> = ranges
-            .iter()
-            .zip(&modes.ranges)
-            .enumerate()
-            .filter(|(_, (a, b))| a != b)
-            .map(|(i, (a, _))| (i as u8, *a))
-            .collect();
-        if !changed.is_empty() {
+        let (mut ranges, mut adjustments) = self.mode_edits.as_ref().map_or_else(
+            || (modes.ranges.clone(), modes.adjustments.clone()),
+            |(_, r, a)| (r.clone(), a.clone()),
+        );
+        fn changes<T: Copy + PartialEq>(now: &[T], board: &[T]) -> Vec<(u8, T)> {
+            now.iter()
+                .zip(board)
+                .enumerate()
+                .filter(|(_, (a, b))| a != b)
+                .map(|(i, (a, _))| (i as u8, *a))
+                .collect()
+        }
+        let changed = changes(&ranges, &modes.ranges);
+        let changed_adjustments = changes(&adjustments, &modes.adjustments);
+        if !changed.is_empty() || !changed_adjustments.is_empty() {
             ui.horizontal(|ui| {
-                let n = changed.len();
+                let n = changed.len() + changed_adjustments.len();
                 let label = format!("Save {n} {}", if n == 1 { "change" } else { "changes" });
                 if ui
                     .add_enabled(!v.armed && v.connected(), theme::primary(&label))
                     .on_disabled_hover_text("Disarm the vehicle")
                     .clicked()
                 {
-                    self.manager
-                        .send(Command::BetaflightModes(system, changed.clone(), None));
+                    self.manager.send(Command::BetaflightModes(
+                        system,
+                        changed.clone(),
+                        changed_adjustments.clone(),
+                        None,
+                    ));
                     self.mode_edits = None;
                 }
                 if ui.button("Discard").clicked() {
@@ -2378,9 +2575,16 @@ impl App {
             ));
         }
         let aux_count = v.rc.len().saturating_sub(4).max(4);
+        let box_name = |id: u8| {
+            modes
+                .boxes
+                .iter()
+                .find(|(b, _)| *b == id)
+                .map_or(format!("Mode {id}"), |(_, n)| n.clone())
+        };
         let mut edited = false;
         egui::Grid::new("bf_modes")
-            .num_columns(5)
+            .num_columns(6)
             .spacing([theme::SPACE_3, theme::SPACE_2])
             .show(ui, |ui| {
                 for (bit, (id, name)) in modes.boxes.iter().enumerate() {
@@ -2391,6 +2595,8 @@ impl App {
                         continue;
                     }
                     let on = bit < 128 && v.betaflight_modes_on & (1 << bit) != 0;
+                    // All ranges of one mode have the logic of the first.
+                    let mut logic = ranges[slots[0]].logic;
                     for (row, &i) in slots.iter().enumerate() {
                         let label = if row == 0 { name.as_str() } else { "" };
                         ui.label(if on {
@@ -2398,39 +2604,79 @@ impl App {
                         } else {
                             RichText::new(label)
                         });
+                        if row == 0 && slots.len() > 1 {
+                            egui::ComboBox::from_id_salt(("bf_logic", i))
+                                .selected_text(if logic == 1 { "AND" } else { "OR" })
+                                .width(60.0)
+                                .show_ui(ui, |ui| {
+                                    edited |= ui.selectable_value(&mut logic, 0, "OR").changed();
+                                    edited |= ui.selectable_value(&mut logic, 1, "AND").changed();
+                                })
+                                .response
+                                .on_hover_text("OR: one range is enough. AND: all ranges must be active.");
+                        } else {
+                            ui.label("");
+                        }
                         let r = &mut ranges[i];
+                        let source = if r.linked != 0 {
+                            format!("Linked: {}", box_name(r.linked))
+                        } else {
+                            betaflight_channel(usize::from(r.aux) + 4)
+                        };
                         egui::ComboBox::from_id_salt(("bf_aux", i))
-                            .selected_text(betaflight_channel(usize::from(r.aux) + 4))
-                            .width(90.0)
+                            .selected_text(source)
+                            .width(110.0)
                             .show_ui(ui, |ui| {
                                 for aux in 0..aux_count as u8 {
                                     let text = betaflight_channel(usize::from(aux) + 4);
-                                    edited |= ui.selectable_value(&mut r.aux, aux, text).changed();
+                                    if ui.selectable_label(r.linked == 0 && r.aux == aux, text).clicked() {
+                                        (r.aux, r.linked) = (aux, 0);
+                                        if r.start >= r.end {
+                                            (r.start, r.end) = (ModeRange::step(1700), ModeRange::step(2100));
+                                        }
+                                        edited = true;
+                                    }
+                                }
+                                // A mode can follow another mode; ARM (ID 0) is not a link target.
+                                for (other, other_name) in modes.boxes.iter().filter(|(b, _)| *b != 0 && b != id) {
+                                    let text = format!("Linked: {other_name}");
+                                    if ui.selectable_label(r.linked == *other, text).clicked() {
+                                        r.linked = *other;
+                                        edited = true;
+                                    }
                                 }
                             });
-                        let mut us = [ModeRange::us(r.start), ModeRange::us(r.end)];
-                        let mut moved = false;
-                        ui.horizontal(|ui| {
-                            for u in &mut us {
-                                moved |= ui
-                                    .add(egui::DragValue::new(u).range(900..=2100).speed(5.0).suffix(" µs"))
-                                    .changed();
+                        if r.linked == 0 {
+                            let mut us = [ModeRange::us(r.start), ModeRange::us(r.end)];
+                            let mut moved = false;
+                            ui.horizontal(|ui| {
+                                for u in &mut us {
+                                    moved |= ui
+                                        .add(egui::DragValue::new(u).range(900..=2100).speed(5.0).suffix(" µs"))
+                                        .changed();
+                                }
+                            });
+                            if moved {
+                                (r.start, r.end) = (
+                                    ModeRange::step(us[0]),
+                                    ModeRange::step(us[1]).max(ModeRange::step(us[0]) + 1),
+                                );
+                                edited = true;
                             }
-                        });
-                        if moved {
-                            (r.start, r.end) = (
-                                ModeRange::step(us[0]),
-                                ModeRange::step(us[1]).max(ModeRange::step(us[0]) + 1),
-                            );
-                            edited = true;
+                            let value = v.rc.get(usize::from(r.aux) + 4).copied();
+                            range_bar(ui, *r, value, on);
+                        } else {
+                            ui.label(theme::caption("Follows the link"));
+                            ui.label("");
                         }
-                        let value = v.rc.get(usize::from(r.aux) + 4).copied();
-                        range_bar(ui, *r, value, on);
                         if ui.button("Remove").clicked() {
                             *r = ModeRange::default();
                             edited = true;
                         }
                         ui.end_row();
+                    }
+                    for &i in &slots {
+                        ranges[i].logic = logic;
                     }
                 }
             });
@@ -2445,9 +2691,9 @@ impl App {
                         if ui.selectable_label(false, name).clicked() {
                             ranges[free] = ModeRange {
                                 id: *id,
-                                aux: 0,
                                 start: ModeRange::step(1700),
                                 end: ModeRange::step(2100),
+                                ..Default::default()
                             };
                             edited = true;
                         }
@@ -2456,8 +2702,93 @@ impl App {
         } else {
             ui.label(theme::caption(format!("All {} range slots are used.", ranges.len())));
         }
+
+        theme::section(ui, "Adjustments");
+        ui.label(theme::caption(
+            "While a channel is in the range, a second channel changes a setting in flight, for example the rate \
+             profile from a switch.",
+        ));
+        let functions = if v.version.is_some_and(|(major, ..)| major >= 25) {
+            BF_ADJUSTMENTS
+        } else {
+            &BF_ADJUSTMENTS[..BF_ADJUSTMENTS.len() - 1]
+        };
+        let function_name = |f: u8| {
+            functions
+                .get(usize::from(f))
+                .map_or(format!("Function {f}"), |n| n.to_string())
+        };
+        egui::Grid::new("bf_adjustments")
+            .num_columns(5)
+            .spacing([theme::SPACE_3, theme::SPACE_2])
+            .show(ui, |ui| {
+                for (i, a) in adjustments.iter_mut().enumerate().filter(|(_, a)| a.used()) {
+                    egui::ComboBox::from_id_salt(("bf_adj_aux", i))
+                        .selected_text(betaflight_channel(usize::from(a.aux) + 4))
+                        .width(90.0)
+                        .show_ui(ui, |ui| {
+                            for aux in 0..aux_count as u8 {
+                                let text = betaflight_channel(usize::from(aux) + 4);
+                                edited |= ui.selectable_value(&mut a.aux, aux, text).changed();
+                            }
+                        });
+                    let mut us = [ModeRange::us(a.start), ModeRange::us(a.end)];
+                    let mut moved = false;
+                    ui.horizontal(|ui| {
+                        for u in &mut us {
+                            moved |= ui
+                                .add(egui::DragValue::new(u).range(900..=2100).speed(5.0).suffix(" µs"))
+                                .changed();
+                        }
+                    });
+                    if moved {
+                        (a.start, a.end) = (
+                            ModeRange::step(us[0]),
+                            ModeRange::step(us[1]).max(ModeRange::step(us[0]) + 1),
+                        );
+                        edited = true;
+                    }
+                    egui::ComboBox::from_id_salt(("bf_adj_fn", i))
+                        .selected_text(function_name(a.function))
+                        .width(170.0)
+                        .show_ui(ui, |ui| {
+                            for (f, name) in functions.iter().enumerate() {
+                                edited |= ui.selectable_value(&mut a.function, f as u8, *name).changed();
+                            }
+                        });
+                    egui::ComboBox::from_id_salt(("bf_adj_switch", i))
+                        .selected_text(format!("from {}", betaflight_channel(usize::from(a.switch_aux) + 4)))
+                        .width(110.0)
+                        .show_ui(ui, |ui| {
+                            for aux in 0..aux_count as u8 {
+                                let text = betaflight_channel(usize::from(aux) + 4);
+                                edited |= ui.selectable_value(&mut a.switch_aux, aux, text).changed();
+                            }
+                        });
+                    if ui.button("Remove").clicked() {
+                        *a = Adjustment::default();
+                        edited = true;
+                    }
+                    ui.end_row();
+                }
+            });
+        if let Some(free) = adjustments.iter().position(|a| !a.used()) {
+            if ui.button("Add an adjustment").clicked() {
+                adjustments[free] = Adjustment {
+                    start: ModeRange::step(1700),
+                    end: ModeRange::step(2100),
+                    ..Default::default()
+                };
+                edited = true;
+            }
+        } else if !adjustments.is_empty() {
+            ui.label(theme::caption(format!(
+                "All {} adjustment slots are used.",
+                adjustments.len()
+            )));
+        }
         if edited {
-            self.mode_edits = Some((key, ranges));
+            self.mode_edits = Some((key, ranges, adjustments));
         }
     }
 
@@ -2774,11 +3105,23 @@ impl App {
                     .map(|(name, _)| name.clone())
                     .filter(|_| bf_vehicle);
                 let firmware = match (self.firmware_stack, target.clone()) {
-                    (Some(Stack::Betaflight), Some(target)) => firmware::Betaflight::Build {
-                        target,
-                        channel: self.firmware_channel,
-                        keys: s.vehicle.build_options.clone(),
-                    },
+                    (Some(Stack::Betaflight), Some(target)) => {
+                        let fv = &self.firmware_versions;
+                        let release = fv.bf_release.clone();
+                        // Options chosen in the tab, for the release that is built.
+                        let options = fv
+                            .bf_chosen
+                            .as_ref()
+                            .filter(|(r, _)| release.as_ref() == Some(r))
+                            .map(|(_, c)| c.iter().cloned().collect());
+                        firmware::Betaflight::Build {
+                            target,
+                            channel: self.firmware_channel,
+                            keys: s.vehicle.build_options.clone(),
+                            release,
+                            options,
+                        }
+                    }
                     (None, target) => match self.firmware_hex.take() {
                         Some((_, data)) => firmware::Betaflight::Hex { data, target },
                         None => return,
@@ -3075,6 +3418,87 @@ impl App {
                 }
             });
         }
+        if self.firmware_stack == Some(Stack::Betaflight) {
+            self.betaflight_build_choice(ui, s);
+        }
+    }
+
+    /// The release and the build options of a Betaflight build. Without a choice, the build is the newest release of
+    /// the channel with the options of the firmware on the board.
+    fn betaflight_build_choice(&mut self, ui: &mut egui::Ui, s: &VehicleCtx) {
+        let fv = &mut self.firmware_versions;
+        let Some(Some(Ok(list))) = fv.betaflight.as_ref().map(|(_, p)| p.lock().unwrap().clone()) else {
+            return;
+        };
+        let listed: Vec<String> = releases::betaflight_listed(&list)
+            .iter()
+            .map(|r| r.release.clone())
+            .collect();
+        ui.add_space(theme::SPACE_2);
+        egui::Grid::new("bf_build").num_columns(2).spacing(GRID).show(ui, |ui| {
+            ui.label("Version to build");
+            let text = fv.bf_release.clone().unwrap_or_else(|| "Newest of the channel".into());
+            egui::ComboBox::from_id_salt("bf_release")
+                .selected_text(text)
+                .width(200.0)
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut fv.bf_release, None, "Newest of the channel");
+                    for r in &listed {
+                        ui.selectable_value(&mut fv.bf_release, Some(r.clone()), r);
+                    }
+                });
+            ui.end_row();
+        });
+        let Some(release) = fv.bf_release.clone() else {
+            ui.label(theme::caption("Choose a version to change the build options."));
+            return;
+        };
+        if fv.bf_options.as_ref().is_none_or(|(r, _)| *r != release) {
+            let (r, keys) = (release.clone(), s.vehicle.build_options.clone());
+            fv.bf_options = Some((
+                release.clone(),
+                fetch(ui.ctx(), move || releases::betaflight_options(&r, &keys)),
+            ));
+        }
+        let Some((_, pending)) = &fv.bf_options else { return };
+        let (all, preselected) = match pending.lock().unwrap().clone() {
+            None => {
+                ui.label(theme::caption("Downloading the build options…"));
+                return;
+            }
+            Some(Err(e)) => {
+                ui.label(RichText::new(format!("⚠ {e}")).color(theme::warning()));
+                return;
+            }
+            Some(Ok(o)) => o,
+        };
+        if fv.bf_chosen.as_ref().is_none_or(|(r, _)| *r != release) {
+            fv.bf_chosen = Some((release.clone(), preselected.into_iter().collect()));
+        }
+        let Some((_, chosen)) = &mut fv.bf_chosen else { return };
+        egui::CollapsingHeader::new(format!("Build options ({} chosen)", chosen.len())).show(ui, |ui| {
+            ui.label(theme::caption(
+                "Preselected: the options of the firmware on the board. The server refuses a build without a radio \
+                 protocol or with options that do not fit in the flash.",
+            ));
+            let mut groups: Vec<&str> = all.iter().map(|o| o.group.as_str()).collect();
+            groups.dedup();
+            for group in groups {
+                ui.label(RichText::new(group).strong());
+                ui.horizontal_wrapped(|ui| {
+                    for o in all.iter().filter(|o| o.group == group) {
+                        let mut on = chosen.contains(&o.value);
+                        if ui.checkbox(&mut on, &o.value).changed() {
+                            if on {
+                                chosen.insert(o.value.clone());
+                            } else {
+                                chosen.remove(&o.value);
+                            }
+                        }
+                    }
+                });
+            }
+        });
     }
 }
 

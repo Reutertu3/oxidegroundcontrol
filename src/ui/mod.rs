@@ -1,4 +1,6 @@
 mod battery;
+mod bf_blackbox;
+mod bf_osd;
 #[cfg(all(debug_assertions, unix))]
 mod debug;
 mod esc;
@@ -169,6 +171,9 @@ impl Settings {
     }
 }
 
+/// The mode and adjustment ranges edited in Setup, Flight modes of Betaflight, for this vehicle and generation.
+type ModeEdits = ((u8, u64), Vec<crate::msp::ModeRange>, Vec<crate::msp::Adjustment>);
+
 pub struct App {
     manager: Manager,
     active: Option<u8>,
@@ -227,6 +232,9 @@ pub struct App {
     param_changes_of: Option<(u8, u64)>,
     /// A parameter file beside the vehicle, before its values become changes.
     param_compare: Option<params::Comparison>,
+    /// The file name and the lines of a Betaflight backup that are not settings (`aux`, `led`), to write after the
+    /// comparison.
+    bf_restore: Option<(String, Vec<String>)>,
     /// The parameters of the last "Write", for its outcome.
     param_batch: Vec<String>,
     /// Parameter documentation by vehicle type and firmware version.
@@ -262,9 +270,11 @@ pub struct App {
     fast_rates: bool,
     rc_cal: Option<setup::RcCal>,
     /// Betaflight mode ranges that are changed and not saved, for the vehicle (system ID, generation).
-    mode_edits: Option<((u8, u64), Vec<crate::msp::ModeRange>)>,
+    mode_edits: Option<ModeEdits>,
     /// Betaflight motor test: the propellers are off (the user says), the throttle in percent, the last send.
     motor_test: (bool, f32, Option<Instant>),
+    /// Betaflight OSD: the selected element setting.
+    osd_selected: Option<String>,
     shown_rc: setup::ShownRc,
     firmware_file: Option<(String, Image)>,
     /// A local Betaflight HEX file, by address.
@@ -414,6 +424,7 @@ impl App {
             setup_docs: None,
             param_changes_of: None,
             param_compare: None,
+            bf_restore: None,
             param_batch: Vec::new(),
             param_docs: Default::default(),
             show_links: false,
@@ -440,6 +451,7 @@ impl App {
             rc_cal: None,
             mode_edits: None,
             motor_test: (false, 5.0, None),
+            osd_selected: None,
             shown_rc: setup::ShownRc::default(),
             firmware_file: None,
             firmware_hex: None,

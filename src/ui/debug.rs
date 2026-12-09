@@ -91,8 +91,32 @@ impl App {
                             self.setup_tab = super::setup::Tab::Ports;
                             Some(super::View::Setup)
                         }
+                        "firmware" => {
+                            self.setup_tab = super::setup::Tab::Firmware;
+                            Some(super::View::Setup)
+                        }
+                        "logs" => {
+                            self.setup_tab = super::setup::Tab::Logs;
+                            Some(super::View::Setup)
+                        }
+                        "vtx" => {
+                            self.setup_tab = super::setup::Tab::Vtx;
+                            Some(super::View::Setup)
+                        }
                         "configuration" => {
                             self.setup_tab = super::setup::Tab::Configuration;
+                            Some(super::View::Setup)
+                        }
+                        "power" => {
+                            self.setup_tab = super::setup::Tab::Power;
+                            Some(super::View::Setup)
+                        }
+                        "safety" => {
+                            self.setup_tab = super::setup::Tab::Safety;
+                            Some(super::View::Setup)
+                        }
+                        "motors" => {
+                            self.setup_tab = super::setup::Tab::Motors;
                             Some(super::View::Setup)
                         }
                         _ => None,
@@ -102,7 +126,7 @@ impl App {
                             self.view = v;
                             "view changed".into()
                         }
-                        None => "view fly|plan|setup|parameters|settings|hardware|osd|radio|modes|tuning|ports|configuration".into(),
+                        None => "view fly|plan|setup|parameters|settings|hardware|osd|radio|modes|tuning|ports|configuration|power|safety|motors".into(),
                     }
                 }
                 "refresh" => {

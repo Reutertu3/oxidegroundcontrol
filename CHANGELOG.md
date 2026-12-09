@@ -38,6 +38,39 @@ All important changes to OxideGroundControl are in this file. The format follows
   reads all settings again: each change shows as written only when the board has the new value. The ports and
   features are parameters too (`serial_<port>_<field>`, `feature_<name>`), so files and `diff all` backups load
   them.
+
+- **Betaflight OSD:** The OSD tab of a Betaflight board shows the elements (`osd_*_pos`) on a preview of the screen
+  (HD 53 × 20, PAL 30 × 16 or NTSC 30 × 13 cells). Drag an element to move it; a check box shows or hides it in
+  the active OSD profile. The tab also has the OSD profile, the video system, the DisplayPort device, the units
+  and the warnings (`osd_warn_bitmask`, with the bit order of the firmware version).
+
+- **Betaflight VTX:** The VTX tab sets the band, the channel and the power of the video transmitter, with the
+  names, frequencies and power labels of the VTX table of the board (CLI `vtxtable`), the frequency without a band,
+  the pit mode frequency and the low power while disarmed.
+
+- **Betaflight profiles, arrays and texts:** The Parameters view has the PID and rate profiles that are not in use
+  (`name@N`, from CLI `dump all`) and the selection of the profiles in use (`pid_profile`, `rate_profile`, also in
+  Setup, Tuning). An array setting gives one parameter for each element (`acc_calibration[0]` to `[3]`). Setup,
+  Configuration writes the text settings, such as the craft name and the pilot name. Files and `diff all` backups
+  load all of these.
+- **Betaflight mode logic and adjustments:** Setup, Flight modes sets the logic of a mode with more than one range
+  (OR or AND), links a mode to another mode, and edits the adjustment ranges: while a channel is in a range, a
+  second channel changes a setting in flight, such as the rate profile.
+- **Betaflight mixer and arming:** Setup, Motors sets the frame (CLI `mixer`), the mixer type and the motor order
+  (`motor_output_reordering`). Setup, Summary and the Fly view show why a disarmed Betaflight board does not arm
+  (the arming flags of MSP_STATUS), or that it is ready to arm.
+- **Betaflight firmware versions and options:** The Firmware tab can build each version that the build server has
+  for the board, also older ones, and shows the build options of that version, preselected from the firmware on
+  the board.
+- **Betaflight backup restore:** Load from file of a `diff all` backup also offers the lines that are not settings
+  (`aux`, `adjrange`, `map`, `led`, `color`, `vtxtable`, `rxrange`, `beeper`, `mmix` and others): Oxide writes
+  them and saves.
+- **Betaflight Blackbox:** The Logs tab of a Betaflight board shows the flash and the SD card. It downloads the logs
+  in the flash into a `.bbl` file (MSP_DATAFLASH_READ), erases the flash, and restarts the board as a USB drive for
+  the logs on an SD card. It also has the Blackbox settings (device, sample rate, logging, debug values).
+- **Flight review of Blackbox logs:** The flight review reads Betaflight Blackbox logs (`.bbl`, `.bfl`, data
+  version 2): the gyro rates with their setpoints, battery, RC commands, motors, GPS track, the armed time and the
+  modes, events, and the filter review of the gyro with the filter settings of the log header.
 - **Betaflight motor test:** Setup, Motors turns one motor or all while its button is held, up to 20 % throttle,
   after the check box "The propellers are off". The board thread stops the motors 0.3 s after the last request.
 

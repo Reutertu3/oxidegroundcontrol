@@ -263,6 +263,8 @@ pub struct App {
     rc_cal: Option<setup::RcCal>,
     shown_rc: setup::ShownRc,
     firmware_file: Option<(String, Image)>,
+    /// A local Betaflight HEX file, by address.
+    firmware_hex: Option<(String, std::collections::BTreeMap<u32, u8>)>,
     /// `None`: flash `firmware_file`.
     firmware_stack: Option<Stack>,
     firmware_channel: Channel,
@@ -434,6 +436,7 @@ impl App {
             rc_cal: None,
             shown_rc: setup::ShownRc::default(),
             firmware_file: None,
+            firmware_hex: None,
             firmware_stack: Some(Stack::Px4),
             firmware_channel: Channel::Stable,
             firmware_versions: setup::Available::default(),

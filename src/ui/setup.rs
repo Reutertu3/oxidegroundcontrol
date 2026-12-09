@@ -20,6 +20,8 @@ type Pending<T> = std::sync::Arc<std::sync::Mutex<Option<Result<T, String>>>>;
 pub struct Available {
     ardupilot: Option<Pending<releases::Versions>>,
     px4: Option<Pending<(String, Option<String>)>>,
+    /// The Betaflight releases for this target.
+    betaflight: Option<(String, Pending<Vec<releases::BetaflightRelease>>)>,
 }
 
 fn fetch<T: Send + 'static>(
@@ -100,7 +102,7 @@ fn betaflight_summary(ui: &mut egui::Ui, v: &crate::vehicle::Vehicle) {
 }
 
 /// The tabs that operate on a Betaflight board. The others need MAVLink.
-const BETAFLIGHT_TABS: &[Tab] = &[Tab::Summary, Tab::Esc, Tab::EscFirmware];
+const BETAFLIGHT_TABS: &[Tab] = &[Tab::Summary, Tab::Esc, Tab::EscFirmware, Tab::Firmware];
 
 const NAV_WIDTH: f32 = 160.0;
 /// Settings grids: labels on one keyline, controls on the next.
@@ -1737,7 +1739,12 @@ impl App {
         if stage.as_ref().is_some_and(|st| st.finished()) && sh.serial_paused {
             self.manager.send(Command::PauseSerial(false));
         }
-        ui.label("Flash PX4 or ArduPilot firmware over USB.");
+        // A Betaflight board has the ROM DFU bootloader, not the PX4 bootloader of PX4 and ArduPilot.
+        let bf_vehicle = s.vehicle.firmware == Firmware::Betaflight && s.vehicle.connected();
+        if bf_vehicle && matches!(self.firmware_stack, Some(Stack::Px4 | Stack::ArduPilot(_))) {
+            self.firmware_stack = Some(Stack::Betaflight);
+        }
+        ui.label("Flash PX4, ArduPilot or Betaflight firmware over USB.");
         ui.add_space(theme::SPACE_2);
         ui.add_enabled_ui(!busy, |ui| {
             egui::Grid::new("firmware_source")
@@ -1748,10 +1755,22 @@ impl App {
                     ui.horizontal(|ui| {
                         let ardupilot = Stack::ArduPilot(Vehicle::Copter);
                         let is_ardupilot = matches!(self.firmware_stack, Some(Stack::ArduPilot(_)));
-                        ui.selectable_value(&mut self.firmware_stack, Some(Stack::Px4), "PX4");
-                        if ui.selectable_label(is_ardupilot, "ArduPilot").clicked() && !is_ardupilot {
-                            self.firmware_stack = Some(ardupilot);
-                        }
+                        let no_px4_bootloader =
+                            "A Betaflight board has no PX4 bootloader. For ArduPilot, flash its .hex file with the \
+                             bootloader (with_bl.hex) as a local file.";
+                        ui.add_enabled_ui(!bf_vehicle, |ui| {
+                            ui.selectable_value(&mut self.firmware_stack, Some(Stack::Px4), "PX4")
+                                .on_disabled_hover_text(no_px4_bootloader);
+                            if ui
+                                .selectable_label(is_ardupilot, "ArduPilot")
+                                .on_disabled_hover_text(no_px4_bootloader)
+                                .clicked()
+                                && !is_ardupilot
+                            {
+                                self.firmware_stack = Some(ardupilot);
+                            }
+                        });
+                        ui.selectable_value(&mut self.firmware_stack, Some(Stack::Betaflight), "Betaflight");
                         ui.selectable_value(&mut self.firmware_stack, None, "Local file");
                     });
                     ui.end_row();
@@ -1778,12 +1797,20 @@ impl App {
                         ui.horizontal(|ui| {
                             if ui.button("Choose file…").clicked()
                                 && let Some(path) = rfd::FileDialog::new()
-                                    .add_filter("Firmware", &["px4", "apj"])
+                                    .add_filter("Firmware", &["px4", "apj", "hex"])
                                     .set_title("Choose firmware")
                                     .pick_file()
                             {
-                                match Image::load(&path) {
-                                    Ok(img) => self.firmware_file = Some((path.display().to_string(), img)),
+                                let hex = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("hex"));
+                                let name = path.display().to_string();
+                                let loaded = if hex {
+                                    read_hex(&path).map(|data| self.firmware_hex = Some((name, data)))
+                                } else {
+                                    Image::load(&path).map(|img| self.firmware_file = Some((name, img)))
+                                };
+                                match loaded {
+                                    Ok(()) if hex => self.firmware_file = None,
+                                    Ok(()) => self.firmware_hex = None,
                                     Err(e) => self.notify(format!("Could not read firmware: {e}")),
                                 }
                             }
@@ -1796,38 +1823,102 @@ impl App {
                                     img.description
                                 )));
                             }
+                            if let Some((path, data)) = &self.firmware_hex {
+                                ui.label(RichText::new(path).monospace());
+                                ui.label(theme::caption(format!(
+                                    "{} kB for the STM32 DFU bootloader",
+                                    data.len() / 1024
+                                )));
+                            }
                         });
                         ui.end_row();
                     }
                 });
         });
-        if self.firmware_stack.is_some() {
-            ui.label(theme::caption(
+        match self.firmware_stack {
+            Some(Stack::Betaflight) => ui.label(theme::caption(
+                "Oxide reads the target and the build options of the connected board. The Betaflight build server \
+                 builds the release with these options. Before the flash, Oxide saves the settings (CLI diff all). \
+                 The flash keeps the settings, but a new version can reset them to the defaults.",
+            )),
+            Some(_) => ui.label(theme::caption(
                 "The software finds the board, then downloads the firmware for it from the release server.",
-            ));
-        }
+            )),
+            None => ui.label(theme::caption(
+                "A .hex file goes to the STM32 DFU bootloader (Betaflight, or ArduPilot with_bl.hex). Oxide flashes \
+                 it only if it has the name of the connected Betaflight board.",
+            )),
+        };
         ui.add_space(theme::SPACE_4);
         self.firmware_versions(ui, s);
         ui.add_space(theme::SPACE_2);
-        let ready = (self.firmware_stack.is_some() || self.firmware_file.is_some()) && !busy;
+        let betaflight_source = self.firmware_stack == Some(Stack::Betaflight)
+            || (self.firmware_stack.is_none() && self.firmware_hex.is_some());
+        let ready = match self.firmware_stack {
+            Some(Stack::Betaflight) => bf_vehicle,
+            Some(_) => true,
+            None => self.firmware_file.is_some() || self.firmware_hex.is_some(),
+        } && !busy;
         ui.horizontal(|ui| {
             let flash = theme::primary("Flash");
+            let build = self.firmware_stack == Some(Stack::Betaflight);
             let plug = ui
-                .add_enabled(ready, flash)
-                .on_hover_text("Unplug the board first, press Flash, then plug it in");
+                .add_enabled(ready && !build, flash)
+                .on_hover_text(if betaflight_source {
+                    "Unplug the board first, press Flash, then hold its boot button while you plug it in"
+                } else {
+                    "Unplug the board first, press Flash, then plug it in"
+                })
+                .on_disabled_hover_text(if build {
+                    "The build needs the target and the options of the connected board: use Reboot vehicle and flash"
+                } else {
+                    "Choose the firmware"
+                });
             let usb = sh.on_usb(s.link);
             let reboot = ui
                 .add_enabled(
-                    ready && usb && s.vehicle.connected() && !s.vehicle.armed,
+                    ready && usb && s.vehicle.connected() && !s.vehicle.armed && betaflight_source == bf_vehicle,
                     egui::Button::new("Reboot vehicle and flash"),
                 )
                 .on_hover_text("Restarts the vehicle into its bootloader and flashes it")
-                .on_disabled_hover_text(if usb {
-                    "Connect the vehicle, disarmed"
-                } else {
+                .on_disabled_hover_text(if !usb {
                     "Only for a flight controller on USB: on another link, the bootloader cannot be reached"
+                } else if s.vehicle.connected() && betaflight_source != bf_vehicle {
+                    "This firmware needs another bootloader than the connected vehicle has"
+                } else {
+                    "Connect the vehicle, disarmed"
                 });
             if !(plug.clicked() || reboot.clicked()) {
+                return;
+            }
+            if betaflight_source {
+                let target = s
+                    .vehicle
+                    .board
+                    .as_ref()
+                    .map(|(name, _)| name.clone())
+                    .filter(|_| bf_vehicle);
+                let firmware = match (self.firmware_stack, target.clone()) {
+                    (Some(Stack::Betaflight), Some(target)) => firmware::Betaflight::Build {
+                        target,
+                        channel: self.firmware_channel,
+                        keys: s.vehicle.build_options.clone(),
+                    },
+                    (None, target) => match self.firmware_hex.take() {
+                        Some((_, data)) => firmware::Betaflight::Hex { data, target },
+                        None => return,
+                    },
+                    _ => return,
+                };
+                let reboot = match (reboot.clicked(), self.active) {
+                    (true, Some(system)) => Some(betaflight_reboot(self.manager.sender(), system)),
+                    _ => {
+                        self.manager.send(Command::PauseSerial(true));
+                        None
+                    }
+                };
+                let source = firmware::Source::Betaflight { firmware, reboot };
+                self.flash = Some(firmware::start(source, ui.ctx().clone()));
                 return;
             }
             let source = match self.firmware_stack {
@@ -1859,11 +1950,18 @@ impl App {
                 theme::command(),
                 0.0,
             ),
+            Stage::Rebooting => (
+                "Saving the settings and restarting the board into its DFU bootloader…".into(),
+                theme::command(),
+                0.0,
+            ),
             Stage::Erasing => ("Erasing… do not unplug".into(), theme::caution(), 0.0),
             Stage::Programming(f) => ("Programming… do not unplug".into(), theme::caution(), *f),
             Stage::Verifying => ("Verifying".into(), theme::caution(), 1.0),
-            Stage::Done => (
-                "Firmware flashed. The board is restarting.".into(),
+            Stage::Done(note) => (
+                format!("Firmware flashed. The board is restarting. {note}")
+                    .trim_end()
+                    .to_string(),
                 theme::engaged(),
                 1.0,
             ),
@@ -1943,6 +2041,7 @@ impl App {
         let same_kind = match self.firmware_stack {
             Some(Stack::Px4) => v.firmware == Firmware::Px4,
             Some(Stack::ArduPilot(_)) => v.firmware == Firmware::ArduPilot,
+            Some(Stack::Betaflight) => v.firmware == Firmware::Betaflight,
             None => false,
         };
         let compare = |available: &str| -> Option<RichText> {
@@ -2014,6 +2113,54 @@ impl App {
                     }
                 }
             }
+            Some(Stack::Betaflight) => {
+                let target = v
+                    .board
+                    .as_ref()
+                    .map(|(name, _)| name.clone())
+                    .filter(|_| connected && v.firmware == Firmware::Betaflight);
+                match target {
+                    None => {
+                        note = Some(
+                            "Connect the Betaflight board: the build server has the releases for each board.".into(),
+                        )
+                    }
+                    Some(target) => {
+                        if self
+                            .firmware_versions
+                            .betaflight
+                            .as_ref()
+                            .is_none_or(|(t, _)| *t != target)
+                        {
+                            let t = target.clone();
+                            let pending = fetch(ui.ctx(), move || releases::betaflight_releases(&t));
+                            self.firmware_versions.betaflight = Some((target.clone(), pending));
+                        }
+                        let pending = self.firmware_versions.betaflight.as_ref().map(|(_, p)| p.clone());
+                        match pending.as_ref().map(|p| p.lock().unwrap().clone()) {
+                            Some(None) | None => rows.push((
+                                "Available",
+                                theme::caption("Downloading the Betaflight release list…"),
+                                None,
+                            )),
+                            Some(Some(Err(e))) => error = Some(e),
+                            Some(Some(Ok(list))) => {
+                                for (name, channel) in [("Stable", Channel::Stable), ("Beta", Channel::Beta)] {
+                                    match releases::betaflight_pick(&list, channel) {
+                                        Some(r) => rows.push((name, theme::data(&r.release), compare(&r.release))),
+                                        None => rows.push((name, theme::caption("None for this board"), None)),
+                                    }
+                                }
+                                note = Some(format!(
+                                    "Betaflight for {target}. Beta is the newest release candidate. The build gets the \
+                                     {} build options of the firmware on the board.",
+                                    v.build_options.len()
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
             None => {}
         }
 
@@ -2043,12 +2190,38 @@ impl App {
                 if ui.button("Retry").clicked() {
                     match self.firmware_stack {
                         Some(Stack::Px4) => self.firmware_versions.px4 = None,
+                        Some(Stack::Betaflight) => self.firmware_versions.betaflight = None,
                         _ => self.firmware_versions.ardupilot = None,
                     }
                 }
             });
         }
     }
+}
+
+/// Reads a HEX file of at most 16 MB.
+fn read_hex(path: &std::path::Path) -> Result<std::collections::BTreeMap<u32, u8>, String> {
+    let size = std::fs::metadata(path).map_err(|e| e.to_string())?.len();
+    if size > 16 << 20 {
+        return Err("The file is larger than 16 MB.".into());
+    }
+    crate::ihex::parse(&std::fs::read_to_string(path).map_err(|e| e.to_string())?)
+}
+
+/// Saves the settings of the Betaflight vehicle and restarts it into DFU, then keeps the serial ports closed for the
+/// flash.
+fn betaflight_reboot(sender: crate::manager::CommandSender, system: u8) -> firmware::Reboot {
+    Box::new(move || {
+        let (tx, rx) = std::sync::mpsc::channel();
+        sender.send(Command::BetaflightBootloader(system, tx));
+        let result = rx
+            .recv_timeout(std::time::Duration::from_secs(20))
+            .map_err(|_| "The Betaflight board did not answer.".to_string())?;
+        if result.is_ok() {
+            sender.send(Command::PauseSerial(true));
+        }
+        result
+    })
 }
 
 fn ardupilot_modes(s: &VehicleCtx) -> Vec<(f64, &'static str)> {

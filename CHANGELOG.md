@@ -16,6 +16,13 @@ All important changes to OxideGroundControl are in this file. The format follows
   keeps the bootloader reachable after an interrupted flash, except in two short windows. The settings go back to
   the defaults of the firmware.
 
+- **Betaflight firmware (experimental):** The Firmware tab flashes Betaflight over the STM32 DFU bootloader. For a
+  connected board, Oxide reads the target and the build options of its firmware, shows the Stable and Beta releases
+  of the Betaflight build server for that target, and has the server build the release with the same options.
+  Before the flash, Oxide saves the settings (CLI `diff all`) in `betaflight-backups`, then restarts the board into
+  DFU. The flash erases only the pages of the firmware, so the settings stay, and reads all data back. A local .hex
+  file is also possible; Oxide refuses a file without the name of the connected board.
+
 ### Changed
 - **ESC settings:** Oxide changes no ESC settings until all ESCs are read and have the same firmware, version and
   settings layout. A setting can have the same position and name in two firmwares, but another meaning. The ESC tab

@@ -51,7 +51,7 @@ https://github.com/user-attachments/assets/96f17246-87e3-48d8-95e2-150498486848
 | **GPS, battery and radio** | Windows with values and graphs, from a click on the top-bar readouts. |
 | **Plan** | Missions, geofences, rally points, survey areas and formation flight <sup>experimental</sup>. QGC `.plan` and Mission Planner `.waypoints` files. |
 | **Setup** | Calibration, flight modes, frame, power, safety, rangefinder, airspeed and optical flow, motor test, outputs, tuning, gamepad and logs. |
-| **Firmware** | Flash PX4 and ArduPilot Stable or Beta over USB. |
+| **Firmware** | Flash PX4 and ArduPilot Stable or Beta over USB. Betaflight (experimental): a build of the Betaflight build server with the options of the board, over DFU. |
 | **OSD** | ArduPilot OSD editor for analogue, SD and HD screens. |
 | **ESC** <sup>experimental</sup> | AM32, BLHeli_S and Bluejay settings and startup tunes, by USB. A backup before each write. |
 | **ESC firmware** <sup>highly experimental</sup> | Flash BLHeli_S and Bluejay into SiLabs ESCs, after a backup of the whole flash. A wrong or interrupted flash can make an ESC unserviceable. |
@@ -227,8 +227,8 @@ Test a function with motors only with the propellers removed.
 Planned features. [TODO.md](TODO.md) has the details. Tell us what you need in the
 [issues](https://github.com/Reutertu3/oxidegroundcontrol/issues).
 
-- [ ] **Betaflight** over MSP: setup, OSD, Blackbox logs in the flight review, firmware. Started: board detection,
-  attitude, battery and the ESC settings
+- [ ] **Betaflight** over MSP: setup, OSD, Blackbox logs in the flight review. Started: board detection,
+  attitude, battery, the ESC settings and the firmware flash
 - [ ] **ArduPilot and PX4**: ArduPilot mission items (DO_JUMP, conditions), MAVLink signing, a log browser
 - [ ] **Tools**: flight logbook, preflight checklists, Remote ID, ArduPilot Lua scripts
 - [ ] **Links**: ExpressLRS as a MAVLink link, SiK radio firmware

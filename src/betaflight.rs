@@ -28,6 +28,8 @@ pub struct Board {
     pub board: msp::BoardInfo,
     /// The craft name of the pilot.
     pub name: String,
+    /// The keys of the build options (MSP_BUILD_INFO, from API 1.46).
+    pub options: Vec<u16>,
 }
 
 impl Board {
@@ -51,13 +53,50 @@ pub fn identify(port: &mut RawPort) -> Result<Board, String> {
     let name = ask(msp::NAME)
         .map(|d| String::from_utf8_lossy(&d).trim().to_string())
         .unwrap_or_default();
+    let options = if api >= (1, 46) {
+        ask(msp::BUILD_INFO).map(|d| msp::build_options(&d)).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
     Ok(Board {
         variant,
         version,
         api,
         board,
         name,
+        options,
     })
+}
+
+/// Saves the settings as the text of the CLI command `diff all`, then restarts the board into its ROM DFU bootloader
+/// (CLI `bl`). The board must be disarmed. The text can go back into the CLI of the same firmware version.
+pub fn diff_and_bootloader(port: &mut RawPort) -> Result<String, String> {
+    let find = |b: &[u8], what: &[u8]| b.windows(what.len()).position(|w| w == what);
+    let write = |port: &mut RawPort, data: &[u8]| port.write(data).map_err(|e| format!("USB: {e}"));
+    port.clear();
+    write(port, b"#")?;
+    port.read(Duration::from_secs(2), |b| find(b, b"\r\n# ").map(|i| ((), i + 4)))
+        .ok_or("The board did not start its CLI.")?;
+    write(port, b"diff all\r\n")?;
+    const END: &[u8] = b"\r\nsave\r\n# ";
+    let diff = port.read(Duration::from_secs(10), |b| {
+        find(b, END).map(|i| {
+            (
+                String::from_utf8_lossy(&b[..i + END.len() - 2]).into_owned(),
+                i + END.len(),
+            )
+        })
+    });
+    let Some(diff) = diff else {
+        // Leaves the CLI without a save: the board restarts its firmware.
+        let _ = write(port, b"exit\r\n");
+        return Err("The board did not send its settings (CLI diff all). It restarts.".into());
+    };
+    write(port, b"bl\r\n")?;
+    // Without the echo of the command.
+    Ok(diff
+        .split_once("\r\n")
+        .map_or(diff.clone(), |(_, rest)| rest.to_string()))
 }
 
 /// The vehicle as it shows before the first poll.
@@ -66,6 +105,7 @@ pub fn vehicle(board: &Board, now: Instant) -> Vehicle {
         firmware: Firmware::Betaflight,
         version: Some(board.version),
         last_heartbeat: Some(now),
+        build_options: board.options.clone(),
         ..Default::default()
     };
     let label = [&board.board.board, &board.board.target, &board.board.id]
@@ -179,6 +219,17 @@ pub mod tests {
                     if let Ok(n) = fc.read(&mut chunk) {
                         buf.extend_from_slice(&chunk[..n]);
                     }
+                    // The CLI, as far as the firmware flash uses it.
+                    for (cmd, answer) in [
+                        (&b"#"[..], &b"\r\nEntering CLI Mode, type 'exit' to return, or 'help'\r\n\r\n# "[..]),
+                        (b"diff all\r\n", b"diff all\r\n\r\n# version\r\n# Betaflight / STM32F7X2\r\n\r\nset gyro_lpf1_static_hz = 0\r\n\r\n# save configuration\r\nsave\r\n# "),
+                        (b"bl\r\n", b"bl\r\n\r\nRebooting to bootloader"),
+                    ] {
+                        if buf.starts_with(cmd) {
+                            buf.drain(..cmd.len());
+                            let _ = fc.write_all(answer);
+                        }
+                    }
                     while let Some(start) = buf.windows(3).position(|w| w == b"$M<") {
                         let Some(&len) = buf.get(start + 3) else { break };
                         let end = start + 6 + usize::from(len);
@@ -200,6 +251,7 @@ pub mod tests {
                             _ if ardupilot => None,
                             msp::BOARD_INFO => Some(board),
                             msp::NAME => Some(b"Whoop".to_vec()),
+                            msp::BUILD_INFO => Some(b"Aug 15 202500:39:14024f8e1\x01\x10\x27\x20".to_vec()),
                             msp::ATTITUDE => Some([-125i16, 300, 270].iter().flat_map(|v| v.to_le_bytes()).collect()),
                             msp::STATUS => Some(vec![0x7d, 0, 0, 0, 0x23, 0, 1, 0, 0, 0, 0]),
                             msp::ANALOG => Some(vec![168, 0xdc, 0x05, 0, 2, 0xd2, 0x04, 0x93, 0x06]),
@@ -261,6 +313,7 @@ pub mod tests {
             ((4, 5, 1), (1, 46), "Whoop")
         );
         assert_eq!(board.board.board, "SPEEDYBEEF7V3");
+        assert_eq!(board.options, [0x1001, 0x2027]);
 
         let [first, second] = samples;
         assert_eq!(first.attitude, (-12.5, 30.0, 270.0));
@@ -279,6 +332,17 @@ pub mod tests {
         first.apply(&mut v, now);
         assert!(v.armed && v.connected());
         assert_eq!((v.roll_deg, v.battery_v), (-12.5, Some(16.83)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn saves_the_settings_then_starts_the_bootloader() {
+        let diff = with_fake_board(false, |mut port| diff_and_bootloader(&mut port)).unwrap();
+        assert!(diff.starts_with("\r\n# version"), "{diff:?}");
+        assert!(
+            diff.ends_with("set gyro_lpf1_static_hz = 0\r\n\r\n# save configuration\r\nsave\r\n"),
+            "{diff:?}"
+        );
     }
 
     /// ArduPilot answers the identification for its BLHeli pass-through. It is not a Betaflight board.
@@ -417,6 +481,86 @@ mod hardware {
         eprintln!(
             "MSP again after {:.2} s, {fails} failed polls",
             t.elapsed().as_secs_f32()
+        );
+    }
+
+    /// Saves the settings (CLI diff all), restarts the board into DFU, reads the start of the flash and the settings
+    /// sector, then starts the firmware again. Erases and writes nothing. OXIDE_DFU=read cargo test
+    /// betaflight::hardware::dfu_read_only -- --ignored --nocapture
+    #[test]
+    #[ignore]
+    fn dfu_read_only() {
+        assert_eq!(std::env::var("OXIDE_DFU").as_deref(), Ok("read"), "set OXIDE_DFU=read");
+        let link = open_link();
+        let mut port = link.raw().unwrap();
+        let board = identify(&mut port).unwrap();
+        println!(
+            "{} {:?}, options {:x?}",
+            board.board.board, board.version, board.options
+        );
+        let diff = diff_and_bootloader(&mut port).unwrap();
+        println!(
+            "diff all: {} lines, ends {:?}",
+            diff.lines().count(),
+            &diff[diff.len().saturating_sub(30)..]
+        );
+        drop(port);
+        drop(link);
+        let t = Instant::now();
+        let mut dev = loop {
+            if let Some(d) = crate::dfu::Device::find() {
+                break d.unwrap();
+            }
+            assert!(t.elapsed() < Duration::from_secs(20), "no DFU bootloader");
+            std::thread::sleep(Duration::from_millis(200));
+        };
+        let transfer = dev.transfer;
+        println!(
+            "DFU after {:.1} s, transfer {transfer}, pages:",
+            t.elapsed().as_secs_f32()
+        );
+        for p in &dev.pages {
+            println!("  {:#010x} {:6} writable {}", p.start, p.size, p.writable);
+        }
+        let start = crate::dfu::read(&mut dev, transfer, 0x0800_0000, 2048).unwrap();
+        let sp = u32::from_le_bytes(start[..4].try_into().unwrap());
+        let reset = u32::from_le_bytes(start[4..8].try_into().unwrap());
+        println!("stack {sp:#010x}, reset {reset:#010x}");
+        assert_eq!(sp >> 24, 0x20, "the stack is in RAM");
+        assert_eq!(reset >> 24, 0x08, "the reset vector is in the flash");
+        let settings = crate::dfu::read(&mut dev, transfer, 0x0800_4000, 0x4000).unwrap();
+        println!(
+            "settings sector: {} bytes not 0xff",
+            settings.iter().filter(|b| **b != 0xff).count()
+        );
+        crate::dfu::leave(&mut dev, 0x0800_0000).unwrap();
+        drop(dev);
+        let t = Instant::now();
+        while !crate::comms::scan_ports().iter().any(|p| p.flight_controller) {
+            assert!(
+                t.elapsed() < Duration::from_secs(20),
+                "the board did not come back on USB"
+            );
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        let link = open_link();
+        let t = Instant::now();
+        let board = loop {
+            std::thread::sleep(Duration::from_millis(500));
+            if let Some(mut port) = link.raw()
+                && let Ok(b) = identify(&mut port)
+            {
+                break b;
+            }
+            assert!(
+                t.elapsed() < Duration::from_secs(20),
+                "the firmware did not start again"
+            );
+        };
+        println!(
+            "firmware again after {:.1} s: {:?}",
+            t.elapsed().as_secs_f32(),
+            board.version
         );
     }
 }

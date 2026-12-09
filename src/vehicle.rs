@@ -116,6 +116,8 @@ pub struct Vehicle {
     pub board: Option<(String, String)>,
     /// The output protocols of the ArduPilot banner, as "DS300:1-4 PWM:5-13".
     pub outputs: Option<String>,
+    /// The keys of the build options of a Betaflight firmware (MSP_BUILD_INFO), for a new build with the same options.
+    pub build_options: Vec<u16>,
 }
 
 /// The rates of a CRSF link (ExpressLRS, TBS Crossfire or Tracer), from the ArduPilot message

@@ -83,6 +83,9 @@ pub enum Command {
     /// Experimental: open the ESC pass-through on the serial link of this vehicle and read the AM32 settings.
     /// MAVLink on that link pauses until [`Command::EscDisconnect`].
     EscConnect(u8),
+    /// Saves the settings of this Betaflight vehicle (CLI `diff all`) and restarts it into its DFU bootloader. The
+    /// answer is the settings text.
+    BetaflightBootloader(u8, Sender<Result<String, String>>),
     /// Read the settings of the connected ESCs again.
     ReadEscs,
     /// Write AM32 ESC settings to the connected ESCs, then show them as read back.
@@ -350,6 +353,8 @@ struct Worker {
 enum BoardCmd {
     /// Run an ESC session with these steps.
     Esc(Receiver<EscStep>),
+    /// Save the settings and restart into the DFU bootloader. The board thread ends after it.
+    Bootloader(Sender<Result<String, String>>),
 }
 
 struct BoardThread {
@@ -649,6 +654,25 @@ impl Worker {
                         esc_session(&mut port, Firmware::Betaflight, system, &steps, &notify);
                         answered = Instant::now();
                     }
+                    Ok(BoardCmd::Bootloader(reply)) => {
+                        let armed = notify
+                            .shared
+                            .lock()
+                            .unwrap()
+                            .vehicles
+                            .get(&system)
+                            .is_some_and(|v| v.vehicle.armed);
+                        let result = if armed {
+                            Err("Disarm the vehicle.".into())
+                        } else {
+                            betaflight::diff_and_bootloader(&mut port)
+                        };
+                        let restarted = result.is_ok();
+                        let _ = reply.send(result);
+                        if restarted {
+                            break;
+                        }
+                    }
                     Err(RecvTimeoutError::Timeout) => {}
                     Err(RecvTimeoutError::Disconnected) => break,
                 }
@@ -871,6 +895,20 @@ impl Worker {
                 self.add_link(kind, false);
             }
             Command::EscConnect(system) => self.esc_connect(system),
+            Command::BetaflightBootloader(system, reply) => {
+                let link = self.shared.lock().unwrap().vehicles.get(&system).map(|v| v.link);
+                let board = link.and_then(|l| self.boards.get(&l));
+                let refused = if self.esc.is_some() {
+                    Some("Disconnect the ESCs first.")
+                } else if board.is_none_or(|b| b.tx.send(BoardCmd::Bootloader(reply.clone())).is_err()) {
+                    Some("The Betaflight board is not connected.")
+                } else {
+                    None
+                };
+                if let Some(e) = refused {
+                    let _ = reply.send(Err(e.into()));
+                }
+            }
             Command::ReadEscs => self.esc_step(EscStep::Read),
             Command::WriteEscs(jobs) => {
                 let jobs: Vec<_> = jobs.into_iter().filter(|j| j.changes()).collect();

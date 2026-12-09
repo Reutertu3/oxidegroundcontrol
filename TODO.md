@@ -343,6 +343,12 @@ identification, attitude, armed state, battery, the pass-through, and MSP after 
    shows no Betaflight vehicle and connects with MAVLink.
 6. PX4 with `SYS_USB_AUTO` = 1: make sure that the vehicle connects after the probe (about 4 s).
 7. INAV: the probe gets the variant INAV. Oxide shows nothing. Decide if INAV is in scope.
+8. Firmware tab, Betaflight, Stable, "Reboot vehicle and flash" on the DAKEFPVF722. Make sure that the build has the
+   options of the old firmware, that the settings backup is in `betaflight-backups`, that the read-back passes and
+   that the board comes back with the new version. Then flash 4.5 again from a local .hex file with the procedure
+   "unplug, push Flash, hold the boot button, connect". Done read-only on 2026-12-09
+   (`betaflight::hardware::dfu_read_only`): the CLI backup, `bl`, the DFU layout of the F722 (4 × 16 KB, 64 KB,
+   3 × 128 KB, transfer size 2048), a read of the flash, and the start of the firmware again after 0.6 s.
 
 ## 2. Work that is not done
 
@@ -441,10 +447,9 @@ The README roadmap gives these features. They have no design yet.
   and the ESC pass-through (`src/msp.rs`, `src/betaflight.rs`). Still to do: the hardware tests in 1.11, the setup
   pages (ports, receiver, modes, rates and PIDs: MSP and the CLI `diff`), the OSD, Blackbox logs in the flight
   review. Betaflight sends no position: the map shows no vehicle.
-- Betaflight firmware flash. Save the CLI `diff all` first. Send MSP_SET_REBOOT with the DFU bootloader type, then
-  flash over STM32 USB DFU (DfuSe, 0483:df11; a udev rule on Linux, a WinUSB driver on Windows). Since 4.4 the
-  firmware comes from the Betaflight cloud build for each target and set of options, not from one release file:
-  examine the build API, and also take a local .hex file. Make sure that the target in the file agrees with the
-  board (MSP_BOARD_INFO), as the configurator does. Mark it experimental, as the ESC firmware tab.
+- Betaflight firmware flash: done in the Firmware tab (2026-12-09), not yet flashed on hardware (refer to 1.11, step
+  8). Still to do: restore the saved `diff all` through the CLI after a flash (now the user does it in the Betaflight
+  CLI), a selection of the build options and of older releases, read protection (now the erase fails with a
+  message), and the WinUSB driver on Windows.
 - A flight logbook, preflight checklists, Remote ID and ArduPilot Lua scripts (upload with MAVLink FTP).
 - A macOS package.

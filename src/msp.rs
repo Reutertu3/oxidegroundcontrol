@@ -12,6 +12,7 @@ pub const API_VERSION: u16 = 1;
 pub const FC_VARIANT: u16 = 2;
 pub const FC_VERSION: u16 = 3;
 pub const BOARD_INFO: u16 = 4;
+pub const BUILD_INFO: u16 = 5;
 pub const NAME: u16 = 10;
 pub const STATUS: u16 = 101;
 pub const ATTITUDE: u16 = 108;
@@ -150,6 +151,19 @@ pub fn fc_version(d: &[u8]) -> Option<(u8, u8, u8)> {
     Some((*d.first()?, *d.get(1)?, *d.get(2)?))
 }
 
+/// MSP_BUILD_INFO from API 1.46: date[11], time[8], git revision[7], then the keys of the build options as u16
+/// until 0. The keys are the "key" values of the build server options.
+pub fn build_options(d: &[u8]) -> Vec<u16> {
+    d.get(26..)
+        .unwrap_or_default()
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|c| u16::from_le_bytes(*c))
+        .take_while(|k| *k != 0)
+        .collect()
+}
+
 #[derive(Debug, Default, PartialEq)]
 pub struct BoardInfo {
     /// Four letters, for example `S7X2`.
@@ -222,6 +236,17 @@ pub fn analog(d: &[u8]) -> Option<Analog> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_the_build_options() {
+        // MSP_BUILD_INFO of a DAKEFPVF722 with Betaflight 4.5.2.
+        let d = b"Aug 15 202500:39:14024f8e1\x01\x10\x14\x40\x17\x40\x1c\x40\x1d\x40\x20\x40\x21\x40\x22\x40\x25\x40\x27\x20\x2b\x20";
+        let keys = build_options(d);
+        assert_eq!(keys.len(), 11);
+        assert_eq!((keys[0], keys[9], keys[10]), (0x1001, 0x2027, 0x202b));
+        assert!(build_options(&d[..20]).is_empty());
+        assert_eq!(build_options(&[d.as_slice(), &[0, 0, 5, 5]].concat()).len(), 11);
+    }
 
     #[test]
     fn version_1_frames() {

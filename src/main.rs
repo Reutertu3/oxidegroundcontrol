@@ -12,6 +12,7 @@ mod comms;
 mod debug;
 #[cfg(target_os = "linux")]
 mod desktop;
+mod dfu;
 mod diag;
 mod esc;
 mod firmware;

@@ -1,4 +1,5 @@
-//! Firmware from the PX4 and ArduPilot release servers, found by the board ID that the bootloader reports.
+//! Firmware from the PX4 and ArduPilot release servers, found by the board ID that the bootloader reports, and
+//! Betaflight builds from the Betaflight build server, for the target that the board reports over MSP.
 
 use std::io::Read;
 
@@ -8,6 +9,7 @@ const PX4_URL: &str = "https://px4-travis.s3.amazonaws.com/Firmware";
 const ARDUPILOT_MANIFEST: &str = "https://firmware.ardupilot.org/manifest.json.gz";
 /// The PX4 releases, newest first. The "stable" and "beta" folders of `PX4_URL` do not tell their version.
 const PX4_RELEASES: &str = "https://api.github.com/repos/PX4/PX4-Autopilot/releases?per_page=30";
+const BETAFLIGHT: &str = "https://build.betaflight.com";
 const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// PX4 build name of each board ID, from QGroundControl (PX4 Bootloader `board_types.txt`).
@@ -124,6 +126,8 @@ impl Vehicle {
 pub enum Stack {
     Px4,
     ArduPilot(Vehicle),
+    /// A build of the Betaflight build server, through the DFU bootloader (see `firmware::Source::Betaflight`).
+    Betaflight,
 }
 
 /// One firmware that fits the board.
@@ -305,12 +309,200 @@ fn px4_pick(releases: impl Iterator<Item = (String, bool)>) -> Result<(String, O
     Err("The PX4 release list has no release.".into())
 }
 
-pub fn get(url: &str) -> Result<Vec<u8>, String> {
-    let response = reqwest::blocking::Client::builder()
+/// One Betaflight release for a target, from `/api/targets/<target>`.
+#[derive(Deserialize, Clone, Debug, PartialEq)]
+pub struct BetaflightRelease {
+    pub release: String,
+    /// Stable, ReleaseCandidate or Unstable.
+    #[serde(rename = "type", default)]
+    pub kind: String,
+    #[serde(default)]
+    withdrawn: bool,
+    #[serde(rename = "cloudBuild", default)]
+    cloud_build: bool,
+}
+
+#[derive(Deserialize)]
+struct BetaflightTarget {
+    releases: Vec<BetaflightRelease>,
+}
+
+/// A target or release name from the board or the server, before it goes into a URL.
+fn betaflight_name(name: &str) -> Result<&str, String> {
+    let ok = !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b));
+    ok.then_some(name)
+        .ok_or_else(|| format!("{name:?} is not a Betaflight target or release name"))
+}
+
+/// The releases that the build server has for the target.
+pub fn betaflight_releases(target: &str) -> Result<Vec<BetaflightRelease>, String> {
+    let url = format!("{BETAFLIGHT}/api/targets/{}", betaflight_name(target)?);
+    let t: BetaflightTarget = serde_json::from_slice(&get(&url).map_err(|e| {
+        if e.contains("404") {
+            format!("The Betaflight build server has no target {target}.")
+        } else {
+            e
+        }
+    })?)
+    .map_err(|e| format!("Corrupt Betaflight release list: {e}"))?;
+    Ok(t.releases)
+}
+
+/// The newest Stable release, or for Beta the newest release candidate that is newer than it. Only releases that
+/// the server builds with options.
+pub fn betaflight_pick(releases: &[BetaflightRelease], channel: Channel) -> Option<&BetaflightRelease> {
+    let newest = |kind: &str| {
+        releases
+            .iter()
+            .filter(|r| r.kind == kind && r.cloud_build && !r.withdrawn)
+            .max_by_key(|r| version_key(&r.release))
+    };
+    let stable = newest("Stable");
+    match channel {
+        Channel::Stable => stable,
+        Channel::Beta => newest("ReleaseCandidate")
+            .filter(|rc| stable.is_none_or(|s| version_key(&rc.release) > version_key(&s.release))),
+    }
+}
+
+#[derive(Deserialize, Clone, Debug)]
+struct BetaflightOption {
+    value: String,
+    #[serde(default)]
+    key: Option<u16>,
+    #[serde(default)]
+    default: bool,
+    #[serde(default)]
+    group: Option<String>,
+}
+
+#[derive(Deserialize, Debug)]
+#[serde(rename_all = "camelCase")]
+struct BetaflightOptions {
+    radio_protocols: Vec<BetaflightOption>,
+    telemetry_protocols: Vec<BetaflightOption>,
+    motor_protocols: Vec<BetaflightOption>,
+    general_options: Vec<BetaflightOption>,
+}
+
+/// The build options for a release: the options of the firmware on the board (MSP_BUILD_INFO gives their keys),
+/// else the defaults of the release as the Betaflight configurator selects them. The second list holds the keys
+/// that the release does not know.
+fn betaflight_choose(o: &BetaflightOptions, keys: &[u16]) -> (Vec<String>, Vec<u16>) {
+    let all = || {
+        [
+            &o.radio_protocols,
+            &o.telemetry_protocols,
+            &o.motor_protocols,
+            &o.general_options,
+        ]
+        .into_iter()
+        .flatten()
+    };
+    let mut names = vec!["CLOUD_BUILD".to_string()];
+    if keys.is_empty() {
+        // One protocol of each kind and one OSD, then the general options.
+        let first = |list: &[BetaflightOption]| list.iter().find(|x| x.default && !x.value.is_empty()).cloned();
+        let osd: Vec<BetaflightOption> = o
+            .general_options
+            .iter()
+            .filter(|x| x.group.as_deref() == Some("OSD"))
+            .cloned()
+            .collect();
+        names.extend(
+            [&o.radio_protocols[..], &o.telemetry_protocols, &osd, &o.motor_protocols]
+                .into_iter()
+                .filter_map(first)
+                .map(|x| x.value),
+        );
+        names.extend(
+            o.general_options
+                .iter()
+                .filter(|x| x.default && x.group.is_none())
+                .map(|x| x.value.clone()),
+        );
+        return (names, Vec::new());
+    }
+    let mut missing = Vec::new();
+    for k in keys {
+        match all().find(|x| x.key == Some(*k)) {
+            Some(x) => names.push(x.value.clone()),
+            None => missing.push(*k),
+        }
+    }
+    (names, missing)
+}
+
+#[derive(Deserialize)]
+struct BetaflightBuild {
+    key: String,
+    url: String,
+}
+
+#[derive(Deserialize)]
+struct BetaflightStatus {
+    status: String,
+}
+
+/// Builds the release for the target on the build server and downloads the HEX file. `keys` are the options of
+/// the firmware on the board (see [`betaflight_choose`]). `wait` sees the state of the build. Returns the file
+/// text and the keys of options that the release does not have.
+pub fn betaflight_build(
+    target: &str,
+    release: &str,
+    keys: &[u16],
+    wait: &dyn Fn(&str),
+) -> Result<(String, Vec<u16>), String> {
+    let (target, release) = (betaflight_name(target)?, betaflight_name(release)?);
+    let options: BetaflightOptions = serde_json::from_slice(&get(&format!("{BETAFLIGHT}/api/options/{release}"))?)
+        .map_err(|e| format!("Corrupt Betaflight option list: {e}"))?;
+    let (options, missing) = betaflight_choose(&options, keys);
+    let request = serde_json::json!({ "target": target, "release": release, "options": options });
+    let response = client()
+        .and_then(|c| {
+            c.post(format!("{BETAFLIGHT}/api/builds"))
+                .header(reqwest::header::CONTENT_TYPE, "application/json")
+                .body(request.to_string())
+                .send()
+        })
+        .and_then(|r| r.error_for_status())
+        .and_then(|r| r.bytes())
+        .map_err(|e| format!("The build request failed: {e}"))?;
+    let build: BetaflightBuild =
+        serde_json::from_slice(&response).map_err(|e| format!("Corrupt answer of the build server: {e}"))?;
+    let key = betaflight_name(&build.key)?;
+    // The Betaflight configurator asks every 5 s and gives a build about 2 minutes.
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(300);
+    loop {
+        let status: BetaflightStatus = serde_json::from_slice(&get(&format!("{BETAFLIGHT}/api/builds/{key}/status"))?)
+            .map_err(|e| format!("Corrupt build status: {e}"))?;
+        match status.status.as_str() {
+            "success" => break,
+            "queued" | "pending" | "processing" if std::time::Instant::now() < until => {
+                wait(&status.status);
+                std::thread::sleep(std::time::Duration::from_secs(5));
+            }
+            s => return Err(format!("The Betaflight build of {target} {release} stopped: {s}.")),
+        }
+    }
+    if !build.url.starts_with("/api/builds/") {
+        return Err("The build server gave no file.".into());
+    }
+    let hex = String::from_utf8(get(&format!("{BETAFLIGHT}{}", build.url))?)
+        .map_err(|_| "The download is not a HEX file.".to_string())?;
+    Ok((hex, missing))
+}
+
+fn client() -> reqwest::Result<reqwest::blocking::Client> {
+    reqwest::blocking::Client::builder()
         .timeout(TIMEOUT)
         // GitHub refuses requests without a user agent.
         .user_agent(concat!("OxideGroundControl/", env!("CARGO_PKG_VERSION")))
         .build()
+}
+
+pub fn get(url: &str) -> Result<Vec<u8>, String> {
+    let response = client()
         .and_then(|c| c.get(url).send())
         .and_then(|r| r.error_for_status())
         .map_err(|e| format!("Download failed: {e}"))?;
@@ -391,6 +583,61 @@ mod tests {
             Ok(("1.18.0".into(), Some("1.19.0-beta1".into())))
         );
         assert!(list(&[("v1.19.0-beta1", true)]).is_err());
+    }
+
+    #[test]
+    fn betaflight_release_and_options() {
+        let rel = |release: &str, kind: &str, cloud: bool, withdrawn: bool| BetaflightRelease {
+            release: release.into(),
+            kind: kind.into(),
+            withdrawn,
+            cloud_build: cloud,
+        };
+        let list = [
+            rel("4.5.5", "Stable", true, false),
+            rel("2026.6.2", "Stable", true, false),
+            rel("2026.6.3", "Stable", true, true),
+            rel("2026.12.1", "ReleaseCandidate", true, false),
+            rel("2027.6.0", "Unstable", true, false),
+            rel("4.3.2", "Stable", false, false),
+        ];
+        assert_eq!(betaflight_pick(&list, Channel::Stable).unwrap().release, "2026.6.2");
+        assert_eq!(betaflight_pick(&list, Channel::Beta).unwrap().release, "2026.12.1");
+        assert!(betaflight_pick(&list[..2], Channel::Beta).is_none());
+        assert!(betaflight_name("DAKEFPVF722").is_ok());
+        assert!(betaflight_name("../x").is_err() && betaflight_name("a/b").is_err());
+
+        // Parts of /api/options/2026.6.2.
+        let o: BetaflightOptions = serde_json::from_str(
+            r#"{"radioProtocols": [{"name": "CRSF", "value": "USE_SERIALRX_CRSF", "default": true, "key": 4097},
+                {"name": "FPORT", "value": "USE_SERIALRX_FPORT", "default": false, "key": 4098}],
+            "telemetryProtocols": [{"name": "[None]", "value": "", "default": false}],
+            "motorProtocols": [{"name": "DSHOT", "value": "USE_DSHOT", "default": true, "key": 8231}],
+            "generalOptions": [{"name": "GPS", "value": "USE_GPS", "default": true, "key": 16407},
+                {"name": "OSD (Analog)", "value": "USE_OSD_SD", "default": true, "key": 16416, "group": "OSD"},
+                {"name": "OSD (Digital)", "value": "USE_OSD_HD", "default": true, "key": 16417, "group": "OSD"},
+                {"name": "LED", "value": "USE_LED_STRIP", "default": false, "key": 16412}]}"#,
+        )
+        .unwrap();
+        let (names, missing) = betaflight_choose(&o, &[0x1002, 0x4020, 0x4021, 0x2027, 0x401c, 0x7777]);
+        assert_eq!(
+            names,
+            [
+                "CLOUD_BUILD",
+                "USE_SERIALRX_FPORT",
+                "USE_OSD_SD",
+                "USE_OSD_HD",
+                "USE_DSHOT",
+                "USE_LED_STRIP"
+            ]
+        );
+        assert_eq!(missing, [0x7777]);
+        let (names, missing) = betaflight_choose(&o, &[]);
+        assert_eq!(
+            names,
+            ["CLOUD_BUILD", "USE_SERIALRX_CRSF", "USE_OSD_SD", "USE_DSHOT", "USE_GPS"]
+        );
+        assert!(missing.is_empty());
     }
 
     #[test]

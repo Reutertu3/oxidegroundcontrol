@@ -30,6 +30,8 @@ All important changes to OxideGroundControl are in this file. The format follows
 
 ### Changed
 - **Betaflight:** Oxide sends no MAVLink to the port of a Betaflight board.
+- **Betaflight:** The board name shows as "Betaflight target". It is the board configuration in the firmware: a copy
+  of a board often uses the target of the original (for example an F4 V3S Plus with OMNIBUSF4SD).
 - **Betaflight:** The version of Betaflight 2025.12 and later shows as the release name (2026.6.2). Over MSP the
   firmware sends 26.6.2.
 - **ESC settings:** Oxide changes no ESC settings until all ESCs are read and have the same firmware, version and
@@ -37,6 +39,7 @@ All important changes to OxideGroundControl are in this file. The format follows
   tells which ESC has which firmware, and the ESC firmware tab tells which ESCs still need the file.
 
 ### Fixed
+- **Betaflight:** The pitch showed reversed. Betaflight sends positive pitch for nose down, MAVLink for nose up.
 - **ESC settings:** On a Betaflight board, a new ESC session just after the previous one sometimes failed at once
   with "Operation timed out". For up to 1 s after a session the board does not read USB. Oxide now tries again for
   up to 10 s, and when the board does not read USB, the message tells you to wait and try again.

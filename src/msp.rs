@@ -295,11 +295,12 @@ pub fn rc(d: &[u8]) -> Vec<u16> {
     d.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect()
 }
 
-/// MSP_ATTITUDE: roll and pitch in 0.1°, heading in degrees.
+/// MSP_ATTITUDE: roll and pitch in 0.1°, heading in degrees. Betaflight has positive pitch for nose down
+/// (`osd_elements.c`); the result has the MAVLink sign, positive for nose up.
 pub fn attitude(d: &[u8]) -> Option<(f32, f32, f32)> {
     Some((
         f32::from(i16_at(d, 0)?) / 10.0,
-        f32::from(i16_at(d, 2)?) / 10.0,
+        -f32::from(i16_at(d, 2)?) / 10.0,
         f32::from(i16_at(d, 4)?),
     ))
 }
@@ -470,7 +471,11 @@ mod tests {
         for v in [-125i16, 300, 270] {
             a.extend_from_slice(&v.to_le_bytes());
         }
-        assert_eq!(attitude(&a), Some((-12.5, 30.0, 270.0)));
+        assert_eq!(
+            attitude(&a),
+            Some((-12.5, -30.0, 270.0)),
+            "nose down in Betaflight is negative pitch"
+        );
 
         // 16.8 V in the old byte, 16.83 V in the new field, 1500 mAh, RSSI 512, 12.34 A.
         let mut an = vec![168];

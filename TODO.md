@@ -355,7 +355,7 @@ identification, attitude, armed state, battery, the pass-through, and MSP after 
 9. Setup, Sensors on a Betaflight board: done read-only on 2026-12-09 (OMNIBUSF4SD, 4.5.2): gyro, accelerometer
    and barometer found with live values, no compass, GPS or rangefinder. Accelerometer calibration
    (`betaflight::hardware::calibrate_level`), board level: the accelerometer went from -0.010, -0.007, 1.016 g to
-   0, 0, 1.000 g. The attitude showed -0.1° roll and -1.2° pitch after it, probably because of a gyro offset of
+   0, 0, 1.000 g. The attitude showed -0.1° roll and +1.2° pitch (Oxide sign) after it, probably because of a gyro offset of
    12 deg/s (the board started while it moved). Still to do: the attitude after a start at rest, a board with a
    compass (30 s calibration) and a board with GPS (position on the map, satellites).
 

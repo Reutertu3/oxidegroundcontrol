@@ -88,7 +88,7 @@ fn betaflight_summary(ui: &mut egui::Ui, v: &crate::vehicle::Vehicle) {
     let version = v.version_text().map_or(String::new(), |t| format!(" {t}"));
     short.push(("Firmware".to_string(), format!("Betaflight{version}").into()));
     if let Some((board, _)) = &v.board {
-        short.push(("Board".to_string(), board.clone().into()));
+        short.push(("Betaflight target".to_string(), board.clone().into()));
     }
     short.push(("State".to_string(), if v.armed { "Armed" } else { "Disarmed" }.into()));
     if let Some(volts) = v.battery_v {
@@ -97,7 +97,12 @@ fn betaflight_summary(ui: &mut egui::Ui, v: &crate::vehicle::Vehicle) {
     summary_grid(ui, "summary", short, Vec::new());
     ui.add_space(theme::SPACE_2);
     ui.label(theme::caption(
-        "Betaflight support is experimental. Oxide reads the attitude, the battery and the ESC settings.",
+        "The target is the board configuration in the firmware, not the board itself: a copy of a board often uses \
+         the target of the original.",
+    ));
+    ui.label(theme::caption(
+        "Betaflight support is experimental. Oxide reads the attitude, the battery and the sensors, calibrates the \
+         accelerometer and the compass, and sets the ESCs and the firmware.",
     ));
 }
 
@@ -2127,7 +2132,11 @@ impl App {
             .or_else(listed);
         if connected {
             rows.push((
-                "Flight controller",
+                if v.firmware == Firmware::Betaflight {
+                    "Betaflight target"
+                } else {
+                    "Flight controller"
+                },
                 match name {
                     Some(name) => theme::data(name),
                     None => theme::caption("Not known"),

@@ -407,7 +407,7 @@ pub mod tests {
         assert_eq!(board.options, [0x1001, 0x2027]);
 
         let [first, second] = samples;
-        assert_eq!(first.attitude, (-12.5, 30.0, 270.0));
+        assert_eq!(first.attitude, (-12.5, -30.0, 270.0));
         assert!(first.status.as_ref().unwrap().armed);
         assert_eq!(first.analog.as_ref().unwrap().volts, 16.83);
         assert_eq!(

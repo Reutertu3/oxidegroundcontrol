@@ -6,13 +6,12 @@ The text follows ASD-STE100 (Simplified Technical English).
 
 ## 0. Open first
 
-- **Betaflight pass-through right after a session.** On 2026-12-08, 3 of 7 read-only flash dumps
-  (`esc::hardware::dump_flash`, one ESC each, one after the other) failed before an ESC answered: twice
-  "Operation timed out" at the first USB write just after the previous session, and once "did not answer" for the
-  40 MSP SET_PASSTHROUGH tries (10 s), with a 5 s pause before it. The next try operated each time. The ESCs are
-  not the cause. In the app, a disconnect of the ESCs and a new connect at once can show this, and the error then
-  says "Disarm the vehicle", which is not correct. Find the cause (the board after the 4-way EXIT and the ESC
-  resets, the USB port after a close), then wait before the next request or give a correct message.
+- **Betaflight pass-through right after a session.** Partly done on 2026-12-09: after an ESC session the board
+  sometimes does not read USB for up to 1 s, and a write times out after 5 ms. `Session::open` now tries again in
+  that case, and the message tells the user to wait. `betaflight::hardware::msp_after_esc_sessions` opened all 10
+  sessions. Still open: the case of 2026-12-08 with no answer to the 40 MSP SET_PASSTHROUGH tries (10 s) and no
+  write error. It did not occur again. If it occurs, examine it and give a correct message (not "Disarm the
+  vehicle").
 
 ## 1. Tests on real hardware
 

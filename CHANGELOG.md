@@ -22,6 +22,9 @@ All important changes to OxideGroundControl are in this file. The format follows
   tells which ESC has which firmware, and the ESC firmware tab tells which ESCs still need the file.
 
 ### Fixed
+- **ESC settings:** On a Betaflight board, a new ESC session just after the previous one sometimes failed at once
+  with "Operation timed out". For up to 1 s after a session the board does not read USB. Oxide now tries again for
+  up to 10 s, and when the board does not read USB, the message tells you to wait and try again.
 - **ESC settings:** Before the end of a session, Oxide resets each ESC that it connected to, as the ESC configurators
   do. Before, the ESCs stayed in their bootloader and got the motor signal as bootloader input. On a Betaflight
   board this probably erased the layout tags of four BLHeli_S ESCs.

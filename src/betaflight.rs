@@ -298,6 +298,68 @@ mod hardware {
     use super::*;
     use crate::comms::{LinkHandle, LinkKind, LinkState};
 
+    fn open_link() -> LinkHandle {
+        let kind = LinkKind::Serial {
+            port: crate::esc::hardware::port(),
+            baud: 115200,
+        };
+        let mut link = LinkHandle::spawn(1, kind, true, Box::new(|_, _| true));
+        link.listen_first = true;
+        let until = Instant::now() + Duration::from_secs(10);
+        while link.info.lock().unwrap().state != LinkState::Open {
+            assert!(Instant::now() < until, "the port does not open; is Oxide running?");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        link
+    }
+
+    /// TODO.md 0: how long MSP needs after an ESC session, with the port kept open and with the port opened again
+    /// (as a new process does). Only reads. OXIDE_CYCLES sessions each (default 5).
+    #[test]
+    #[ignore = "needs a Betaflight board on USB with powered ESCs"]
+    fn msp_after_esc_sessions() {
+        let cycles = std::env::var("OXIDE_CYCLES")
+            .ok()
+            .and_then(|c| c.parse().ok())
+            .unwrap_or(5);
+        for reopen in [false, true] {
+            let mut link = open_link();
+            for c in 0..cycles {
+                if reopen && c > 0 {
+                    drop(link);
+                    link = open_link();
+                }
+                let mut port = link.raw().unwrap();
+                let t = Instant::now();
+                let mut errors: Vec<(String, usize)> = Vec::new();
+                while t.elapsed() < Duration::from_secs(30) {
+                    match msp::ask(&mut port, msp::API_VERSION, &[], Duration::from_millis(200)) {
+                        Ok(_) => break,
+                        Err(e) => match errors.iter_mut().find(|(k, _)| *k == e) {
+                            Some((_, n)) => *n += 1,
+                            None => errors.push((e, 1)),
+                        },
+                    }
+                }
+                eprintln!(
+                    "reopen {reopen}, session {c}: MSP after {:.2} s {errors:?}",
+                    t.elapsed().as_secs_f32()
+                );
+                let t = Instant::now();
+                match crate::esc::Session::open(&mut port, Firmware::Betaflight, &|_| {}) {
+                    Ok(mut s) => {
+                        let read = s.read_all(|_| {}).iter().filter(|e| e.is_ok()).count();
+                        eprintln!(
+                            "  pass-through after {:.2} s, {read} ESCs read",
+                            t.elapsed().as_secs_f32()
+                        );
+                    }
+                    Err(e) => eprintln!("  pass-through failed after {:.2} s: {e}", t.elapsed().as_secs_f32()),
+                }
+            }
+        }
+    }
+
     /// Identifies the board, polls it for 2 s, and reads the ESCs through the pass-through.
     #[test]
     #[ignore = "needs a Betaflight board on USB"]

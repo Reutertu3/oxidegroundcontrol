@@ -266,11 +266,14 @@ impl<'a> Session<'a> {
         session.port.clear();
         // ArduPilot gives the port to the ESC protocols only after 4 s without MAVLink from the ground station.
         let mut answer = None;
+        let mut write_failed = false;
         for _ in 0..PASSTHROUGH_TRIES {
-            session
-                .port
-                .write(&msp::request(msp::SET_PASSTHROUGH, &[]))
-                .map_err(|e| e.to_string())?;
+            // After an ESC session a Betaflight board does not read USB for a short time, and a write times out.
+            if session.port.write(&msp::request(msp::SET_PASSTHROUGH, &[])).is_err() {
+                write_failed = true;
+                std::thread::sleep(Duration::from_millis(250));
+                continue;
+            }
             // ArduPilot sends the answer when the next request arrives.
             // A late reply to an earlier MSP request of the Betaflight board thread does not count.
             answer = session
@@ -281,7 +284,10 @@ impl<'a> Session<'a> {
                 break;
             }
         }
-        let frame = answer.ok_or(if betaflight {
+        let frame = answer.ok_or(if write_failed {
+            "The flight controller does not read the USB port. Wait some seconds and try again, \
+             or disconnect and connect the USB cable."
+        } else if betaflight {
             "The flight controller did not answer. Disarm the vehicle."
         } else {
             "The flight controller did not answer. Set SERVO_BLH_AUTO to 1, reboot, and disarm the vehicle."
@@ -2220,12 +2226,18 @@ mod tests {
             let mut held: Option<Vec<u8>> = None;
             // The bootloader was connected, and the ESC was not reset since.
             let mut in_bootloader = false;
+            if betaflight {
+                // Like a Betaflight board after an ESC session: it does not read USB at first.
+                std::thread::sleep(Duration::from_millis(500));
+            }
             let until = std::time::Instant::now() + Duration::from_secs(30);
             while std::time::Instant::now() < until {
                 let mut chunk = [0u8; 256];
                 if let Ok(n) = fc.read(&mut chunk) {
                     buf.extend_from_slice(&chunk[..n]);
                 }
+                let noise = buf.iter().take_while(|b| **b == 0).count();
+                buf.drain(..noise);
                 // Like ArduPilot on USB: an answer goes out only when the next frame arrives.
                 if buf.starts_with(b"$M<") && buf.len() >= 6 {
                     buf.drain(..6);
@@ -2351,6 +2363,8 @@ mod tests {
         let job = Job::edit(&esc_info(settings.clone()), new.clone()).unwrap();
         let t = std::time::Instant::now();
         let ((escs, written), flash) = fake_fc(flash, false, false, true, |mut port| {
+            // Fill the USB buffer of the board, so that the first requests time out.
+            while port.write(&[0; 256]).is_ok() {}
             let mut s = Session::open(&mut port, Firmware::Betaflight, &|_| {}).unwrap();
             (s.read_all(|_| {}), s.write_all(&[job], |_| {}))
         });

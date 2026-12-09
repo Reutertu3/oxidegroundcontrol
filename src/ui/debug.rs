@@ -83,6 +83,18 @@ impl App {
                             self.setup_tab = super::setup::Tab::FlightModes;
                             Some(super::View::Setup)
                         }
+                        "tuning" => {
+                            self.setup_tab = super::setup::Tab::Tuning;
+                            Some(super::View::Setup)
+                        }
+                        "ports" => {
+                            self.setup_tab = super::setup::Tab::Ports;
+                            Some(super::View::Setup)
+                        }
+                        "configuration" => {
+                            self.setup_tab = super::setup::Tab::Configuration;
+                            Some(super::View::Setup)
+                        }
                         _ => None,
                     };
                     match view {
@@ -90,7 +102,7 @@ impl App {
                             self.view = v;
                             "view changed".into()
                         }
-                        None => "view fly|plan|setup|parameters|settings|hardware|osd|radio|modes".into(),
+                        None => "view fly|plan|setup|parameters|settings|hardware|osd|radio|modes|tuning|ports|configuration".into(),
                     }
                 }
                 "refresh" => {

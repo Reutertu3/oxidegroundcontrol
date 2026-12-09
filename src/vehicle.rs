@@ -95,6 +95,8 @@ pub struct Vehicle {
     pub rc: Vec<u16>,
     /// Betaflight: the modes that are on, one bit for each mode in the order of MSP_BOXNAMES.
     pub betaflight_modes_on: u128,
+    /// Betaflight: the output of each of 8 motors (1000 to 2000), 0 for a motor that the mixer does not use.
+    pub betaflight_motors: Vec<u16>,
     /// RC_CHANNELS.rssi in percent and when it came. None when the autopilot has no RSSI source (255).
     pub rc_rssi: Option<(f32, Instant)>,
     /// The RC signal in percent, one sample each second, for the last `comms::HISTORY` seconds.

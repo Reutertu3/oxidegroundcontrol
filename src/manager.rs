@@ -30,6 +30,8 @@ const PORT_SETTLE: Duration = Duration::from_millis(1500);
 const UDP_DEFAULT_PORT: u16 = 14550;
 /// A vehicle that lost its link while disarmed is removed after this time. One that was armed stays until the
 /// operator removes it.
+/// The motor test of a Betaflight board stops when the UI did not ask for it for this time.
+const MOTOR_TEST_HOLD: Duration = Duration::from_millis(300);
 const LOST_REMOVE_AFTER: Duration = Duration::from_secs(60);
 const ARDUPILOT_STREAM_HZ: u16 = 4;
 const GCS_SYSTEM_ID: u8 = 255;
@@ -84,6 +86,9 @@ pub enum Command {
     /// Experimental: open the ESC pass-through on the serial link of this vehicle and read the AM32 settings.
     /// MAVLink on that link pauses until [`Command::EscDisconnect`].
     EscConnect(u8),
+    /// Motor test of this Betaflight vehicle: the value of each motor (1000 to 2000). Send it again at least each
+    /// 300 ms; without it the board thread stops all motors.
+    BetaflightMotors(u8, Vec<u16>),
     /// Writes mode range slots (by index) and a new channel map to this Betaflight vehicle, then saves them.
     BetaflightModes(u8, Vec<(u8, crate::msp::ModeRange)>, Option<Vec<u8>>),
     /// Saves the settings of this Betaflight vehicle (CLI `diff all`) and restarts it into its DFU bootloader. The
@@ -368,6 +373,8 @@ enum BoardCmd {
     ReadSettings,
     /// Write one setting. The thread collects the settings that come together, then saves them with one restart.
     SetSetting(String, f64),
+    /// Spin the motors with these values (1000 to 2000) for the next 300 ms.
+    MotorTest(Vec<u16>),
     /// Write mode range slots (by index) and a channel map, then save them.
     WriteModes(Vec<(u8, crate::msp::ModeRange)>, Option<Vec<u8>>),
 }
@@ -678,6 +685,8 @@ impl Worker {
             let mut docs = Arc::new(MetaMap::new());
             // A command that came while the thread collected settings to write.
             let mut next = None;
+            // The motor test: the values and when the UI sent them.
+            let mut motor_test: Option<(Vec<u16>, Instant)> = None;
             let armed = || {
                 notify
                     .shared
@@ -723,6 +732,7 @@ impl Worker {
                             }
                         });
                     }
+                    Ok(BoardCmd::MotorTest(values)) => motor_test = Some((values, Instant::now())),
                     Ok(BoardCmd::WriteModes(ranges, map)) => {
                         let result = if armed() {
                             Err("Disarm the vehicle.".to_string())
@@ -756,12 +766,11 @@ impl Worker {
                                 Err(_) => break,
                             }
                         }
-                        let lines: Vec<_> = changes
-                            .iter()
-                            .map(|(n, v)| (n.clone(), betaflight::setting_text(docs.get(n), *v)))
-                            .collect();
+                        let mut lines = Vec::new();
                         notify.update(|s| {
                             if let Some(v) = s.vehicles.get_mut(&system) {
+                                let current = |n: &str| v.params.params.get(n).map(|p| p.value);
+                                lines = betaflight::commands(&changes, current, &docs);
                                 for (n, _) in &changes {
                                     v.params.set_result(n, WriteState::Pending, None);
                                 }
@@ -776,19 +785,35 @@ impl Worker {
                         answered = Instant::now() + betaflight::RESTART;
                         notify.update(|s| {
                             let Some(v) = s.vehicles.get_mut(&system) else { return };
-                            let outcomes = match &result {
-                                Ok(r) => r.iter().map(|r| r.as_ref().map_err(Clone::clone)).collect(),
-                                Err(e) => vec![Err(e.clone()); changes.len()],
+                            let (errors, fresh) = match result {
+                                Ok(written) => written,
+                                Err(e) => (vec![e], None),
                             };
-                            for ((name, value), outcome) in changes.iter().zip(outcomes) {
-                                match outcome {
-                                    Ok(_) => v.params.set_result(name, WriteState::Written, Some(*value)),
-                                    Err(e) => {
-                                        let old = v.params.params.get(name).map_or(*value, |p| p.value);
-                                        v.params.set_result(name, WriteState::Rejected(old), None);
-                                        v.vehicle.log(MavSeverity::MAV_SEVERITY_WARNING, format!("{name}: {e}"));
-                                    }
+                            for e in &errors {
+                                v.vehicle.log(MavSeverity::MAV_SEVERITY_WARNING, e.clone());
+                            }
+                            // The values that the board read back decide each outcome. The board can change more
+                            // than the written settings: the simplified tuning sets the PIDs and filters.
+                            let Some((params, meta)) = fresh else {
+                                for (name, _) in &changes {
+                                    let state = match v.params.params.get(name) {
+                                        Some(p) if !errors.is_empty() => WriteState::Rejected(p.value),
+                                        _ => WriteState::NoResponse,
+                                    };
+                                    v.params.set_result(name, state, None);
                                 }
+                                return;
+                            };
+                            docs = Arc::new(meta);
+                            v.params.replace(params);
+                            v.px4_docs = Px4Docs::Ready(docs.clone());
+                            for (name, value) in &changes {
+                                let state = match v.params.params.get(name).map(|p| p.value) {
+                                    Some(now) if now == *value => WriteState::Written,
+                                    Some(now) => WriteState::Rejected(now),
+                                    None => WriteState::NoResponse,
+                                };
+                                v.params.set_result(name, state, None);
                             }
                         });
                     }
@@ -827,6 +852,22 @@ impl Worker {
                     }
                     Err(RecvTimeoutError::Timeout) => {}
                     Err(RecvTimeoutError::Disconnected) => break,
+                }
+                // The motors turn only while the UI asks for it. An armed board gets no motor values.
+                if let Some((values, at)) = &motor_test {
+                    let stop = at.elapsed() > MOTOR_TEST_HOLD || armed();
+                    let values = if stop { &vec![1000; 8] } else { values };
+                    if let Err(e) = crate::msp::ask(
+                        &mut port,
+                        crate::msp::SET_MOTOR,
+                        &crate::msp::set_motors(values),
+                        betaflight::POLL,
+                    ) {
+                        log::warn!("Link {link}: motor test: {e}");
+                    }
+                    if stop {
+                        motor_test = None;
+                    }
                 }
                 match betaflight::poll(&mut port, round) {
                     Ok(sample) => {
@@ -1058,6 +1099,12 @@ impl Worker {
                 self.add_link(kind, false);
             }
             Command::EscConnect(system) => self.esc_connect(system),
+            Command::BetaflightMotors(system, values) => {
+                let link = self.shared.lock().unwrap().vehicles.get(&system).map(|v| v.link);
+                if let Some(board) = link.and_then(|l| self.boards.get(&l)) {
+                    let _ = board.tx.send(BoardCmd::MotorTest(values));
+                }
+            }
             Command::BetaflightModes(system, ranges, map) => {
                 let link = self.shared.lock().unwrap().vehicles.get(&system).map(|v| v.link);
                 if let Some(board) = link.and_then(|l| self.boards.get(&l)) {
@@ -1928,9 +1975,22 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(20));
             }
         };
+        // The motor test runs while the UI asks, then the board thread stops the motors.
+        w.on_command(Command::BetaflightMotors(system, vec![1100, 1000, 1000, 1000]));
+        wait("the motor does not turn", &|v| {
+            v.vehicle.betaflight_motors.first() == Some(&1100)
+        });
+        wait("the motor does not stop", &|v| {
+            v.vehicle.betaflight_motors.first() == Some(&1000)
+        });
+        assert_eq!(
+            shared.lock().unwrap().vehicles[&system].vehicle.betaflight_motors.len(),
+            8
+        );
+
         w.on_command(Command::Vehicle(system, VehicleCmd::RequestParams));
         assert!(w.restarts.contains_key(&2), "the link stays while the board restarts");
-        wait("no settings", &|v| v.params.params.len() == 5);
+        wait("no settings", &|v| v.params.params.len() == 19);
         w.on_command(Command::Vehicle(
             system,
             VehicleCmd::SetParam("gyro_lpf1_type".into(), 2.0),

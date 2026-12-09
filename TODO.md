@@ -6,6 +6,28 @@ The text follows ASD-STE100 (Simplified Technical English).
 
 ## 0. Open first
 
+- **Betaflight: the remaining work (branch `dev-betaflight`), in this order.**
+  1. Hardware checks of the work that is done (refer to 1.11, steps 10 to 12). Close Oxide first: a serial port
+     has one user. Run `OXIDE_WRITE=settings cargo test betaflight::hardware::write_setting_and_mode_and_back --
+     --ignored --nocapture` (a setting and a mode range, each changed and put back). Examine the tabs Tuning,
+     Ports, Configuration, Power, Safety, Radio and Flight modes with `testing/debug.sh view NAME`. With a
+     receiver: the live channels and a mode switch. With ESCs and motors, propellers off: the motor test.
+  2. OSD: the element positions (`osd_*_pos` settings: the position and the profile bits), the OSD profile and
+     the warnings, with the preview of the OSD tab of ArduPilot. The OSD type (analogue, HD, MSP DisplayPort).
+  3. VTX: band, channel and power (`vtx_band`, `vtx_channel`, `vtx_power`, `vtx_pit_mode`) and the VTX table (CLI
+     `vtxtable`). LED strip (CLI `led` and `color`): lower priority.
+  4. Blackbox: the settings (device, rate, debug mode), the download from the onboard flash (MSP_DATAFLASH_SUMMARY
+     and MSP_DATAFLASH_READ) and from an SD card (MSC mode), the erase, and the decoding of `.bbl` logs for the
+     flight review. The decoding is the largest item.
+  5. Settings that the editor does not show: text and array settings (`name`, `acc_calibration`), the PID and rate
+     profiles that are not in use, and the selection of the active profile.
+  6. Modes: the mode logic (AND, OR), linked modes and the adjustment ranges.
+  7. Motors: the motor order (CLI `resource` or `mmix`) and the mixer type.
+  8. Arming: show why the board does not arm (MSP_STATUS arming disable flags) in Summary and Fly.
+  9. The other open items: the firmware build options and older releases (next item), the pass-through case
+     (below), restoring the lines of a `diff all` that are not `set`, `feature` or `serial` (`aux`, `map`, `led`,
+     `vtxtable`) after a flash, read protection, and the WinUSB driver on Windows.
+
 - **Betaflight firmware: select the build options and older releases.** Now the Firmware tab builds only the newest
   Stable or Beta release, with the build options of the firmware on the board. Show the options of the release
   (`/api/options/<release>`: radio, telemetry, OSD, motor protocol and general options), preselected from the board,
@@ -367,6 +389,11 @@ identification, attitude, armed state, battery, the pass-through, and MSP after 
    the channel map AETR1234, 16 channels, the mode names and IDs (MSP version 2: the names of 32 modes are longer
    than 255 bytes) and 20 empty range slots. Still to do: with a receiver, the live bars and a mode that goes on with
    its switch; a save of a range and of the channel map on hardware.
+12. Setup, Tuning, Ports, Configuration, Power, Safety and Motors on a Betaflight board: tested only with the
+   fake board. Still to do: the look of each tab on hardware (`testing/debug.sh view tuning|ports|configuration`),
+   a write of the hardware test `betaflight::hardware::write_setting_and_mode_and_back`, a simplified tuning
+   slider on hardware, and the motor test with ESCs and motors without propellers. Known limit: Betaflight has no
+   timeout for MSP_SET_MOTOR, so a motor keeps its speed when Oxide stops during a test.
 
 ## 2. Work that is not done
 
@@ -467,8 +494,8 @@ The README roadmap gives these features. They have no design yet.
   channels with the channel map and the mode ranges. With a GPS
   fix, the vehicle shows on the map. Still to
   do: the hardware tests in 1.11, the text and array settings (`name`, `acc_calibration`), the settings of the PID
-  and rate profiles that are not in use, the mode logic (AND, OR) and linked modes, the adjustment ranges, the setup
-  pages (ports, rates and PIDs over MSP),
+  and rate profiles that are not in use, the mode logic (AND, OR) and linked modes, the adjustment ranges, the PID and rate
+  profile selection, the motor order and the mixer,
   the OSD, Blackbox logs in the flight review, the sensor chip names (CLI `sensor_hardware`, only outside the
   polls) and the accelerometer trim (MSP_ACC_TRIM).
 - Betaflight firmware flash: done in the Firmware tab (2026-12-09), flashed on hardware (refer to 1.11, step 8). Still to do: restore the whole saved `diff all` through the CLI after a flash (now Load from file in Parameters

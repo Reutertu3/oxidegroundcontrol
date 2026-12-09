@@ -263,6 +263,8 @@ pub struct App {
     rc_cal: Option<setup::RcCal>,
     /// Betaflight mode ranges that are changed and not saved, for the vehicle (system ID, generation).
     mode_edits: Option<((u8, u64), Vec<crate::msp::ModeRange>)>,
+    /// Betaflight motor test: the propellers are off (the user says), the throttle in percent, the last send.
+    motor_test: (bool, f32, Option<Instant>),
     shown_rc: setup::ShownRc,
     firmware_file: Option<(String, Image)>,
     /// A local Betaflight HEX file, by address.
@@ -437,6 +439,7 @@ impl App {
             mounts: None,
             rc_cal: None,
             mode_edits: None,
+            motor_test: (false, 5.0, None),
             shown_rc: setup::ShownRc::default(),
             firmware_file: None,
             firmware_hex: None,

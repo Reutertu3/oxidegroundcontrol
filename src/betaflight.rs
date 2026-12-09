@@ -104,8 +104,10 @@ fn write(port: &mut RawPort, data: &[u8]) -> Result<(), String> {
 fn cli_enter(port: &mut RawPort) -> Result<(), String> {
     port.clear();
     write(port, b"#")?;
+    // The text of an earlier `exit noreboot` can come late: its "# " is not the prompt.
     port.read(Duration::from_secs(2), |b| {
-        find(b, PROMPT).map(|i| ((), i + PROMPT.len()))
+        let start = find(b, b"Entering CLI Mode")?;
+        find(&b[start..], PROMPT).map(|i| ((), start + i + PROMPT.len()))
     })
     .ok_or_else(|| "The board did not start its CLI.".into())
 }
@@ -138,38 +140,61 @@ fn cli_exit(port: &mut RawPort) {
 /// ranges, values and defaults become the documentation. Text and array settings are not in the result.
 pub fn read_settings(port: &mut RawPort) -> Result<(BTreeMap<String, Param>, MetaMap), String> {
     cli_enter(port)?;
-    let out = cli_run(port, "get", Duration::from_secs(10));
+    let all = read_all(port);
     cli_exit(port);
-    Ok(parse_settings(&out?))
+    all
 }
 
-/// Writes settings with the CLI command `set`, then saves them with `save`. The board then restarts. The result
-/// has each line with the value that the board echoed, or with the error of the board.
-pub fn write_settings(port: &mut RawPort, lines: &[(String, String)]) -> Result<Vec<Result<String, String>>, String> {
+/// In the CLI: the settings (`get`), the serial ports and the features.
+fn read_all(port: &mut RawPort) -> Result<(BTreeMap<String, Param>, MetaMap), String> {
+    let got = cli_run(port, "get", Duration::from_secs(10))?;
+    let (mut params, mut docs) = parse_settings(&got);
+    let mut run = |line| cli_run(port, line, Duration::from_secs(2));
+    let (serial, available, enabled) = (run("serial")?, run("feature list")?, run("feature")?);
+    let (more, more_docs) = command_settings(&serial, &available, &enabled);
+    params.extend(more);
+    docs.extend(more_docs);
+    Ok((params, docs))
+}
+
+/// The outcome of a write: the errors of the board, and all settings as the board has them before the save.
+pub type Written = (Vec<String>, Option<(BTreeMap<String, Param>, MetaMap)>);
+
+/// Runs CLI commands (`set`, `feature`, `serial`), then saves with `save`. The board then restarts. A change of a
+/// simplified tuning slider also applies the sliders to the PIDs and filters (CLI `simplified_tuning apply`). All
+/// settings are read again before the save, so that the result shows what the board saves.
+pub fn write_settings(port: &mut RawPort, commands: &[String]) -> Result<Written, String> {
     cli_enter(port)?;
-    let mut results = Vec::new();
-    for (name, value) in lines {
-        let out = match cli_run(port, &format!("set {name} = {value}"), Duration::from_secs(2)) {
-            Ok(out) => out,
+    let mut errors = Vec::new();
+    for line in commands {
+        match cli_run(port, line, Duration::from_secs(2)) {
+            Ok(out) if out.contains("###ERROR") => {
+                let first = out.lines().next().unwrap_or_default().trim_matches('#');
+                errors.push(format!("{line}: {first}"));
+            }
+            Ok(_) => {}
             Err(e) => {
                 cli_exit(port);
                 return Err(e);
             }
-        };
-        let echo = format!("{name} set to ");
-        results.push(match out.find(&echo) {
-            Some(i) => Ok(out[i + echo.len()..].trim().to_string()),
-            None => Err(out.lines().next().unwrap_or_default().trim_matches('#').to_string()),
-        });
+        }
     }
-    if results.iter().all(Result::is_err) {
+    if errors.len() == commands.len() {
         cli_exit(port);
-        return Ok(results);
+        return Ok((errors, None));
     }
+    if commands.iter().any(|c| c.starts_with("set simplified_")) {
+        let out = cli_run(port, "simplified_tuning apply", Duration::from_secs(2));
+        if !out.as_ref().is_ok_and(|o| o.contains("Applied")) {
+            cli_exit(port);
+            return Err(format!("The board did not apply the simplified tuning: {out:?}"));
+        }
+    }
+    let settings = read_all(port).ok();
     write(port, b"save\r\n")?;
     port.read(Duration::from_secs(5), |b| find(b, b"saving").map(|i| ((), i)))
         .ok_or("The board did not save the settings.")?;
-    Ok(results)
+    Ok((errors, settings))
 }
 
 /// Parses the output of the CLI command `get`: for each setting, `name = value`, an optional `profile N` or
@@ -218,6 +243,227 @@ pub fn parse_settings(text: &str) -> (BTreeMap<String, Param>, MetaMap) {
     (params, docs)
 }
 
+/// The functions of a serial port (io/serial.h): bit and name.
+const PORT_FUNCTIONS: [(u32, &str); 17] = [
+    (0, "MSP"),
+    (1, "GPS"),
+    (2, "FRSKY_HUB"),
+    (3, "HOTT"),
+    (4, "LTM"),
+    (5, "SMARTPORT"),
+    (6, "RX_SERIAL"),
+    (7, "BLACKBOX"),
+    (9, "MAVLINK"),
+    (10, "ESC_SENSOR"),
+    (11, "VTX_SMARTAUDIO"),
+    (12, "IBUS"),
+    (13, "VTX_TRAMP"),
+    (14, "RCDEVICE"),
+    (15, "LIDAR_TF"),
+    (16, "FRSKY_OSD"),
+    (17, "VTX_MSP"),
+];
+
+const BAUDS: [u32; 16] = [
+    0, 9600, 19200, 38400, 57600, 115200, 230400, 250000, 400000, 460800, 500000, 921600, 1000000, 1500000, 2000000,
+    2470000,
+];
+
+/// The fields of the CLI command `serial` after the port: the parameter name of each.
+pub const PORT_FIELDS: [&str; 5] = ["functions", "msp_baud", "gps_baud", "telemetry_baud", "blackbox_baud"];
+
+/// The name of a serial port identifier (io/serial.h).
+pub fn port_name(id: u32) -> String {
+    match id {
+        0..=9 => format!("UART{}", id + 1),
+        20 => "USB_VCP".into(),
+        30..=39 => format!("SOFTSERIAL{}", id - 29),
+        40.. => format!("LPUART{}", id - 39),
+        _ => format!("PORT{id}"),
+    }
+}
+
+fn port_id(name: &str) -> Option<u32> {
+    let number = |prefix: &str| name.strip_prefix(prefix)?.parse::<u32>().ok();
+    match name {
+        "USB_VCP" => Some(20),
+        _ => number("UART")
+            .map(|n| n - 1)
+            .or_else(|| number("SOFTSERIAL").map(|n| n + 29))
+            .or_else(|| number("LPUART").map(|n| n + 39))
+            .or_else(|| number("PORT")),
+    }
+}
+
+/// The CLI lines `serial ...` and `feature ...` as parameters: `serial_<port>_<field>` and `feature_<NAME>` (1 on,
+/// 0 off). Other lines are skipped.
+pub fn command_values(text: &str) -> Vec<(String, f64)> {
+    let mut out = Vec::new();
+    for line in text.lines().map(str::trim) {
+        let mut words = line.split_whitespace();
+        match (words.next(), words.next()) {
+            (Some("serial"), Some(id)) => {
+                let numbers: Vec<f64> = words.filter_map(|w| w.parse().ok()).collect();
+                if let (Ok(id), [_, _, _, _, _]) = (id.parse(), numbers.as_slice()) {
+                    let port = port_name(id);
+                    for (field, value) in PORT_FIELDS.iter().zip(numbers) {
+                        out.push((format!("serial_{port}_{field}"), value));
+                    }
+                }
+            }
+            (Some("feature"), Some(name)) => match name.strip_prefix('-') {
+                Some(name) => out.push((format!("feature_{name}"), 0.0)),
+                None => out.push((format!("feature_{name}"), 1.0)),
+            },
+            _ => {}
+        }
+    }
+    out
+}
+
+/// The ports and features as parameters, from the output of the CLI commands `serial`, `feature list` and `feature`
+/// (`Available: A B`, `Enabled: A`).
+fn command_settings(serial: &str, available: &str, enabled: &str) -> (BTreeMap<String, Param>, MetaMap) {
+    let (mut params, mut docs) = (BTreeMap::new(), MetaMap::new());
+    let ptype = MavParamType::MAV_PARAM_TYPE_INT32;
+    let bauds: Vec<(f64, String)> = BAUDS
+        .iter()
+        .map(|b| (f64::from(*b), if *b == 0 { "AUTO".into() } else { b.to_string() }))
+        .collect();
+    for (name, value) in command_values(serial) {
+        let meta = if name.ends_with("_functions") {
+            Meta {
+                bits: PORT_FUNCTIONS.iter().map(|(b, n)| (*b, n.to_string())).collect(),
+                range: Some((0.0, f64::from((1u32 << 18) - 1))),
+                ..Default::default()
+            }
+        } else {
+            Meta {
+                values: bauds.clone(),
+                ..Default::default()
+            }
+        };
+        docs.insert(
+            name.clone(),
+            Meta {
+                group: "SERIAL".into(),
+                ..meta
+            },
+        );
+        params.insert(name, Param { value, ptype });
+    }
+    let on: Vec<&str> = enabled
+        .trim()
+        .strip_prefix("Enabled:")
+        .unwrap_or_default()
+        .split_whitespace()
+        .collect();
+    for name in available
+        .trim()
+        .strip_prefix("Available:")
+        .unwrap_or_default()
+        .split_whitespace()
+    {
+        let key = format!("feature_{name}");
+        let value = if on.contains(&name) { 1.0 } else { 0.0 };
+        let values = vec![(0.0, "OFF".into()), (1.0, "ON".into())];
+        docs.insert(
+            key.clone(),
+            Meta {
+                values,
+                group: "FEATURE".into(),
+                ..Default::default()
+            },
+        );
+        params.insert(key, Param { value, ptype });
+    }
+    (params, docs)
+}
+
+/// The CLI commands for changes of parameters: `set` for a setting, `feature` for a feature and one `serial` for
+/// each port, with the values of `current` for its fields that did not change.
+pub fn commands(changes: &[(String, f64)], current: impl Fn(&str) -> Option<f64>, docs: &MetaMap) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut ports = Vec::new();
+    for (name, value) in changes {
+        if let Some(feature) = name.strip_prefix("feature_") {
+            out.push(format!("feature {}{feature}", if *value == 0.0 { "-" } else { "" }));
+        } else if let Some(rest) = name.strip_prefix("serial_") {
+            let port = PORT_FIELDS.iter().find_map(|f| rest.strip_suffix(&format!("_{f}")));
+            if let Some(port) = port.filter(|p| !ports.contains(p)) {
+                ports.push(port);
+            }
+        } else {
+            out.push(format!("set {name} = {}", setting_text(docs.get(name), *value)));
+        }
+    }
+    for port in ports {
+        let field = |f: &str| {
+            let name = format!("serial_{port}_{f}");
+            let value = changes
+                .iter()
+                .find(|(n, _)| *n == name)
+                .map(|(_, v)| *v)
+                .or_else(|| current(&name));
+            value.map(|v| (v as u32).to_string())
+        };
+        let fields: Option<Vec<String>> = PORT_FIELDS.iter().map(|f| field(f)).collect();
+        if let (Some(id), Some(fields)) = (port_id(port), fields) {
+            out.push(format!("serial {id} {}", fields.join(" ")));
+        }
+    }
+    out
+}
+
+/// The rate in deg/s at stick position `stick` (-1 to 1), as Betaflight calculates it for its rate types
+/// (fc/rc.c). `rc_rate`, `rate` and `expo` are the CLI values of the axis. None for an unknown rate type.
+pub fn setpoint(kind: &str, rc_rate: f32, rate: f32, expo: f32, quick_rc_expo: bool, stick: f32) -> Option<f32> {
+    let (x, abs) = (stick, stick.abs());
+    let expo = expo / 100.0;
+    let value = match kind {
+        "BETAFLIGHT" => {
+            let x = x * abs.powi(3) * expo + x * (1.0 - expo);
+            let mut rc = rc_rate / 100.0;
+            if rc > 2.0 {
+                rc += 14.54 * (rc - 2.0);
+            }
+            let angle = 200.0 * rc * x;
+            if rate > 0.0 {
+                angle / (1.0 - abs * rate / 100.0).clamp(0.01, 1.0)
+            } else {
+                angle
+            }
+        }
+        "RACEFLIGHT" => {
+            let x = (1.0 + expo * (x * x - 1.0)) * x;
+            10.0 * rc_rate * x * (1.0 + abs * rate / 100.0)
+        }
+        "KISS" => {
+            let factor = 1.0 / (1.0 - abs * rate / 100.0).clamp(0.01, 1.0);
+            2000.0 * factor * (x.powi(3) * expo + x * (1.0 - expo)) * rc_rate / 1000.0
+        }
+        "ACTUAL" => {
+            let curve = abs * (x.powi(5) * expo + x * (1.0 - expo));
+            let center = rc_rate * 10.0;
+            x * center + (rate * 10.0 - center).max(0.0) * curve
+        }
+        "QUICK" => {
+            let rc = rc_rate * 2.0;
+            let max = (rate * 10.0).max(rc);
+            let factor = (max / rc - 1.0) / (max / rc);
+            if quick_rc_expo {
+                let curve = x.powi(3) * expo + x * (1.0 - expo);
+                curve * rc / (1.0 - abs * factor).clamp(0.01, 1.0)
+            } else {
+                let curve = abs.powi(3) * expo + abs * (1.0 - expo);
+                x * rc / (1.0 - curve * factor).clamp(0.01, 1.0)
+            }
+        }
+        _ => return None,
+    };
+    Some(value.clamp(-1998.0, 1998.0))
+}
+
 /// The CLI text of a parameter value: the name of the value in a selection list, else the number.
 pub fn setting_text(meta: Option<&Meta>, value: f64) -> String {
     meta.and_then(|m| m.values.iter().find(|(v, _)| *v == value))
@@ -229,6 +475,7 @@ pub fn setting_text(meta: Option<&Meta>, value: f64) -> String {
 /// (`profile N`, `rateprofile N`).
 pub fn read_set_lines(text: &str, docs: &MetaMap) -> Vec<(String, f64)> {
     let (mut pid, mut rate) = (None, None);
+    let commands = command_values(text).into_iter().filter(|(n, _)| docs.contains_key(n));
     text.lines()
         .filter_map(|line| {
             let line = line.trim();
@@ -251,14 +498,17 @@ pub fn read_set_lines(text: &str, docs: &MetaMap) -> Vec<(String, f64)> {
             };
             Some((name.to_string(), number))
         })
+        .chain(commands)
         .collect()
 }
 
 /// The settings as CLI `set` lines, for a file that the CLI can read back.
 pub fn write_set_lines(params: &BTreeMap<String, Param>, docs: &MetaMap, saved: &str) -> String {
     let mut out = format!("# Betaflight settings saved by OxideGroundControl on {saved}\n");
-    for (name, p) in params {
-        out.push_str(&format!("set {name} = {}\n", setting_text(docs.get(name), p.value)));
+    let all: Vec<(String, f64)> = params.iter().map(|(n, p)| (n.clone(), p.value)).collect();
+    for line in commands(&all, |n| params.get(n).map(|p| p.value), docs) {
+        out.push_str(&line);
+        out.push('\n');
     }
     out
 }
@@ -386,6 +636,7 @@ pub struct Sample {
     /// The poll asked the rangefinder; None in it is no valid reading.
     pub rangefinder: Option<Option<f32>>,
     pub rc: Option<Vec<u16>>,
+    pub motors: Option<Vec<u16>>,
 }
 
 /// The MAV_SYS_STATUS_SENSOR bit of each Betaflight sensor bit, for the sensor health of the vehicle.
@@ -444,6 +695,9 @@ impl Sample {
         if let Some(rc) = &self.rc {
             v.rc.clone_from(rc);
         }
+        if let Some(m) = &self.motors {
+            v.betaflight_motors.clone_from(m);
+        }
         v.last_heartbeat = Some(now);
     }
 }
@@ -474,6 +728,9 @@ pub fn poll(port: &mut RawPort, round: u32) -> Result<Sample, String> {
     }
     // Each round: the Radio and Modes tabs show the sticks and switches live.
     sample.rc = ask(msp::RC).ok().map(|d| msp::rc(&d));
+    if round.is_multiple_of(SLOW_EVERY) {
+        sample.motors = ask(msp::MOTOR).ok().map(|d| msp::motors(&d));
+    }
     Ok(sample)
 }
 
@@ -526,17 +783,32 @@ pub mod tests {
             let stop = stop.clone();
             move || {
                 let mut buf = Vec::new();
+                let mut lpf_pt2 = false;
+                let mut motor_out = [1000u16, 1000, 1000, 1000, 0, 0, 0, 0];
                 while !stop.load(std::sync::atomic::Ordering::Relaxed) {
                     let mut chunk = [0u8; 256];
                     if let Ok(n) = fc.read(&mut chunk) {
                         buf.extend_from_slice(&chunk[..n]);
                     }
-                    // The CLI, as far as the firmware flash uses it.
+                    // The CLI, as far as Oxide uses it. A set of gyro_lpf1_type shows in the next get.
+                    let get = if lpf_pt2 {
+                        GET.replace("gyro_lpf1_type = PT1", "gyro_lpf1_type = PT2")
+                    } else {
+                        GET.into()
+                    };
+                    if buf.starts_with(b"set gyro_lpf1_type = PT2\r\n") {
+                        lpf_pt2 = true;
+                    }
                     for (cmd, answer) in [
                         (&b"#"[..], &b"\r\nEntering CLI Mode, type 'exit' to return, or 'help'\r\n\r\n# "[..]),
                         (b"diff all\r\n", b"diff all\r\n\r\n# version\r\n# Betaflight / STM32F7X2\r\n\r\nset gyro_lpf1_static_hz = 0\r\n\r\n# save configuration\r\nsave\r\n# "),
                         (b"bl\r\n", b"bl\r\n\r\nRebooting to bootloader"),
-                        (b"get\r\n", GET.as_bytes()),
+                        (b"get\r\n", get.as_bytes()),
+                        (b"serial\r\n", b"serial\r\nserial 20 1 115200 57600 0 115200\r\nserial 1 64 115200 57600 0 115200\r\n# "),
+                        (b"feature list\r\n", b"feature list\r\nAvailable: RX_PPM GPS TELEMETRY OSD\r\n# "),
+                        (b"feature\r\n", b"feature\r\nEnabled: TELEMETRY OSD \r\n# "),
+                        (b"feature GPS\r\n", b"feature GPS\r\nEnabled GPS\r\n# "),
+                        (b"serial 1 66 115200 57600 0 115200\r\n", b"serial 1 66 115200 57600 0 115200\r\n# "),
                         (b"set gyro_lpf1_type = PT2\r\n", b"set gyro_lpf1_type = PT2\r\ngyro_lpf1_type set to PT2\r\n# "),
                         (
                             b"set gyro_lpf1_static_hz = 2000\r\n",
@@ -565,6 +837,7 @@ pub mod tests {
                         if buf.len() < end {
                             break;
                         }
+                        let payload = buf[start + header..end - 1].to_vec();
                         buf.drain(..end);
                         let mut board = b"S7X2\0\0\x02\x37".to_vec();
                         board.push(9);
@@ -602,6 +875,13 @@ pub mod tests {
                             | msp::SET_MODE_RANGE
                             | msp::SET_RX_MAP
                             | msp::EEPROM_WRITE => Some(Vec::new()),
+                            msp::SET_MOTOR => {
+                                for (m, v) in motor_out.iter_mut().zip(msp::motors(&payload)).take(4) {
+                                    *m = v;
+                                }
+                                Some(Vec::new())
+                            }
+                            msp::MOTOR => Some(motor_out.iter().flat_map(|v| v.to_le_bytes()).collect()),
                             msp::BOXNAMES => Some(b"ARM;ANGLE;HORIZON;".to_vec()),
                             msp::BOXIDS => Some(vec![0, 1, 2]),
                             // ARM on AUX 1 high, ANGLE on AUX 2 low, one empty slot.
@@ -759,18 +1039,72 @@ pub mod tests {
             profile 0\nset p_pitch = 50\nrateprofile 2\nset roll_rc_rate = 9\n";
         let read = read_set_lines(diff, &docs);
         assert_eq!(read, [("gyro_lpf1_type".into(), 3.0), ("p_pitch".into(), 50.0)]);
+
+        // The ports and features of a diff.
+        let (ports, port_docs) = command_settings(
+            "serial 20 1 115200 57600 0 115200",
+            "Available: GPS OSD",
+            "Enabled: OSD",
+        );
+        let file = write_set_lines(&ports, &port_docs, "now");
+        assert!(
+            file.contains("\nfeature -GPS\nfeature OSD\nserial 20 1 115200 57600 0 115200\n"),
+            "{file}"
+        );
+        let diff = "feature GPS\nfeature -OSD\nfeature -NOT_THERE\nserial 20 1 115200 57600 0 230400\n";
+        let read = read_set_lines(diff, &port_docs);
+        assert!(read.contains(&("feature_GPS".into(), 1.0)) && read.contains(&("feature_OSD".into(), 0.0)));
+        assert!(read.contains(&("serial_USB_VCP_blackbox_baud".into(), 230400.0)));
+        assert_eq!(read.len(), 2 + 5);
+        assert_eq!(port_id(&port_name(31)), Some(31));
+        assert_eq!(port_id(&port_name(40)), Some(40));
+    }
+
+    #[test]
+    fn calculates_the_rates() {
+        let full = |kind, rc, rate, expo| setpoint(kind, rc, rate, expo, false, 1.0).unwrap().round();
+        // The defaults of Betaflight 4.5 (ACTUAL 7, 67, 0) and the configurator's numbers for the old defaults.
+        assert_eq!(full("ACTUAL", 7.0, 67.0, 0.0), 670.0);
+        assert_eq!(setpoint("ACTUAL", 7.0, 67.0, 0.0, false, 0.5), Some(185.0));
+        assert_eq!(full("BETAFLIGHT", 100.0, 70.0, 0.0), 667.0);
+        assert_eq!(full("QUICK", 100.0, 67.0, 0.0), 670.0);
+        assert_eq!(full("BETAFLIGHT", 255.0, 100.0, 0.0), 1998.0, "limited");
+        assert_eq!(setpoint("ACTUAL", 7.0, 67.0, 50.0, false, -1.0), Some(-670.0), "odd");
+        assert_eq!(setpoint("OTHER", 1.0, 1.0, 1.0, false, 1.0), None);
     }
 
     #[test]
     #[cfg(unix)]
     fn reads_and_writes_the_settings() {
         with_fake_board(false, |mut port| {
-            let (params, _) = read_settings(&mut port).unwrap();
-            assert_eq!(params.len(), 5);
-            let lines = [("gyro_lpf1_type", "PT2"), ("gyro_lpf1_static_hz", "2000")]
-                .map(|(n, v)| (n.to_string(), v.to_string()));
-            let results = write_settings(&mut port, &lines).unwrap();
-            assert_eq!(results, [Ok("PT2".into()), Err("ERROR IN set: INVALID VALUE".into())]);
+            let (params, docs) = read_settings(&mut port).unwrap();
+            assert_eq!(params.len(), 5 + 2 * 5 + 4, "settings, two ports, four features");
+            assert_eq!(params["serial_UART2_functions"].value, 64.0);
+            assert_eq!((params["feature_GPS"].value, params["feature_OSD"].value), (0.0, 1.0));
+            let changes = [
+                ("gyro_lpf1_type", 2.0),
+                ("gyro_lpf1_static_hz", 2000.0),
+                ("feature_GPS", 1.0),
+                ("serial_UART2_functions", 66.0),
+            ]
+            .map(|(n, v)| (n.to_string(), v));
+            let lines = commands(&changes, |n| params.get(n).map(|p| p.value), &docs);
+            assert_eq!(
+                lines,
+                [
+                    "set gyro_lpf1_type = PT2",
+                    "set gyro_lpf1_static_hz = 2000",
+                    "feature GPS",
+                    "serial 1 66 115200 57600 0 115200"
+                ]
+            );
+            let (errors, settings) = write_settings(&mut port, &lines).unwrap();
+            assert_eq!(errors, ["set gyro_lpf1_static_hz = 2000: ERROR IN set: INVALID VALUE"]);
+            assert_eq!(
+                settings.unwrap().0["gyro_lpf1_type"].value,
+                2.0,
+                "read again before the save"
+            );
         });
     }
 
@@ -900,6 +1234,65 @@ mod hardware {
             assert!(t.elapsed() < Duration::from_secs(15), "no MSP after the read");
         }
         eprintln!("MSP again after {:.2} s", t.elapsed().as_secs_f32());
+    }
+
+    /// Waits until the board answers MSP again after a restart.
+    fn wait_msp(port: &mut RawPort) {
+        let t = Instant::now();
+        while msp::ask(port, msp::API_VERSION, &[], Duration::from_millis(200)).is_err() {
+            assert!(t.elapsed() < Duration::from_secs(15), "no MSP after the restart");
+        }
+        eprintln!("  MSP again after {:.2} s", t.elapsed().as_secs_f32());
+    }
+
+    /// Changes gyro_calib_duration by 5 and back, and adds a BEEPER range on AUX 4 and removes it. Each step is read
+    /// back. Changes the board, then puts it back.
+    #[test]
+    #[ignore = "writes to a Betaflight board on USB: OXIDE_WRITE=settings"]
+    fn write_setting_and_mode_and_back() {
+        assert_eq!(
+            std::env::var("OXIDE_WRITE").as_deref(),
+            Ok("settings"),
+            "set OXIDE_WRITE=settings"
+        );
+        const NAME: &str = "gyro_calib_duration";
+        let link = open_link();
+        let mut port = link.raw().unwrap();
+        identify(&mut port).unwrap();
+        let (params, _) = read_settings(&mut port).unwrap();
+        wait_msp(&mut port);
+        let old = params[NAME].value;
+        for value in [old + 5.0, old] {
+            let text = format!("{}", value as i64);
+            let (errors, settings) = write_settings(&mut port, &[format!("set {NAME} = {text}")]).unwrap();
+            eprintln!("set {NAME} = {text}: {errors:?}");
+            assert!(errors.is_empty());
+            assert_eq!(settings.unwrap().0[NAME].value, value);
+            wait_msp(&mut port);
+            let (params, _) = read_settings(&mut port).unwrap();
+            wait_msp(&mut port);
+            assert_eq!(params[NAME].value, value, "read back");
+        }
+
+        let modes = read_modes(&mut port).unwrap();
+        let beeper = modes.boxes.iter().find(|(_, n)| n == "BEEPER").unwrap().0;
+        let slot = modes.ranges.iter().position(|r| !r.used()).unwrap() as u8;
+        let range = msp::ModeRange {
+            id: beeper,
+            aux: 3,
+            start: 40,
+            end: 48,
+        };
+        let after = write_modes(&mut port, &[(slot, range)], None).unwrap();
+        eprintln!("slot {slot}: {:?}", after.ranges[usize::from(slot)]);
+        assert_eq!(after.ranges[usize::from(slot)], range);
+        let restored = write_modes(&mut port, &[(slot, modes.ranges[usize::from(slot)])], None).unwrap();
+        assert_eq!(restored, modes, "the modes as before");
+        // After a restart, from the EEPROM.
+        let _ = msp::ask(&mut port, 68, &[], REPLY_TIMEOUT);
+        std::thread::sleep(Duration::from_secs(1));
+        wait_msp(&mut port);
+        assert_eq!(read_modes(&mut port).unwrap(), modes, "the saved modes after a restart");
     }
 
     /// Identifies the board, polls it for 2 s, and reads the ESCs through the pass-through.

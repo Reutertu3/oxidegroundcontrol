@@ -30,6 +30,17 @@ All important changes to OxideGroundControl are in this file. The format follows
   backup, and compares them with the board. Betaflight 4.5.4 and 2025.12 or later read the settings at connection;
   an older Betaflight reads them only with Refresh, because it restarts after the CLI.
 
+- **Betaflight setup:** New Setup tabs for a Betaflight board, all on its CLI settings: Tuning (PIDs of the active
+  profile, simplified tuning sliders, rates with a preview of the curves of all rate types, filters), Ports (the
+  functions and baud rates of each serial port), Configuration (features, motor protocol, board alignment), Power
+  (battery meters, with the live values for calibration) and Safety (failsafe and GPS Rescue). A change of a
+  simplified tuning slider applies the sliders to the PIDs and filters before the save. Before the save, Oxide
+  reads all settings again: each change shows as written only when the board has the new value. The ports and
+  features are parameters too (`serial_<port>_<field>`, `feature_<name>`), so files and `diff all` backups load
+  them.
+- **Betaflight motor test:** Setup, Motors turns one motor or all while its button is held, up to 20 % throttle,
+  after the check box "The propellers are off". The board thread stops the motors 0.3 s after the last request.
+
 - **Betaflight radio and modes:** Setup, Radio shows the channels of a Betaflight board live with their names
   (roll, pitch, yaw, throttle, AUX) and sets the channel map (AETR1234 or TAER1234). Setup, Flight modes shows each
   mode with its ranges on the AUX channels: a bar with the range and the live channel value, and the mode name in

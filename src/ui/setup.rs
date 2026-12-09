@@ -1,4 +1,4 @@
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Align2, Color32, RichText};
 use mavlink::dialects::ardupilotmega::MavType;
@@ -57,10 +57,16 @@ pub enum Tab {
     Joystick,
     Logs,
     Firmware,
+    /// Betaflight only.
+    Ports,
+    /// Betaflight only.
+    Configuration,
 }
 
-const TABS: [(Tab, &str); 17] = [
+const TABS: [(Tab, &str); 19] = [
     (Tab::Summary, "Summary"),
+    (Tab::Ports, "Ports"),
+    (Tab::Configuration, "Configuration"),
     (Tab::Sensors, "Sensors"),
     (Tab::Radio, "Radio"),
     (Tab::FlightModes, "Flight modes"),
@@ -109,12 +115,156 @@ fn betaflight_summary(ui: &mut egui::Ui, v: &crate::vehicle::Vehicle) {
 /// The tabs that operate on a Betaflight board. The others need MAVLink.
 const BETAFLIGHT_TABS: &[Tab] = &[
     Tab::Summary,
+    Tab::Ports,
+    Tab::Configuration,
     Tab::Sensors,
+    Tab::Power,
+    Tab::Safety,
     Tab::Radio,
     Tab::FlightModes,
+    Tab::Tuning,
+    Tab::Motors,
     Tab::Esc,
     Tab::EscFirmware,
     Tab::Firmware,
+];
+
+/// Betaflight PIDs: the columns and the CLI name of each, `{}` for the axis.
+const BF_PID_COLUMNS: [(&str, &str); 5] = [
+    ("P", "p_{}"),
+    ("I", "i_{}"),
+    ("D max", "d_{}"),
+    ("D min", "d_min_{}"),
+    ("FF", "f_{}"),
+];
+
+/// Betaflight rates: the columns and the CLI name of each.
+const BF_RATE_COLUMNS: [(&str, &str); 4] = [
+    ("Center", "{}_rc_rate"),
+    ("Max", "{}_srate"),
+    ("Expo", "{}_expo"),
+    ("Limit", "{}_rate_limit"),
+];
+
+const BF_SIMPLIFIED: ParamRows = &[
+    ("simplified_pids_mode", "Simplified PIDs", "", None),
+    ("simplified_master_multiplier", "Master multiplier", "%", None),
+    ("simplified_pi_gain", "PI gain", "%", None),
+    ("simplified_i_gain", "I gain", "%", None),
+    ("simplified_d_gain", "D gain", "%", None),
+    ("simplified_dmax_gain", "D max gain", "%", None),
+    ("simplified_feedforward_gain", "Feedforward gain", "%", None),
+    ("simplified_pitch_d_gain", "Pitch D gain", "%", None),
+    ("simplified_pitch_pi_gain", "Pitch PI gain", "%", None),
+];
+
+const BF_FILTERS: ParamRows = &[
+    ("simplified_gyro_filter", "Simplified gyro filter", "", None),
+    ("simplified_gyro_filter_multiplier", "Gyro filter multiplier", "%", None),
+    ("simplified_dterm_filter", "Simplified D-term filter", "", None),
+    (
+        "simplified_dterm_filter_multiplier",
+        "D-term filter multiplier",
+        "%",
+        None,
+    ),
+    ("gyro_lpf1_static_hz", "Gyro lowpass 1", "Hz", None),
+    ("gyro_lpf1_dyn_min_hz", "Gyro lowpass 1 dynamic min", "Hz", None),
+    ("gyro_lpf1_dyn_max_hz", "Gyro lowpass 1 dynamic max", "Hz", None),
+    ("gyro_lpf2_static_hz", "Gyro lowpass 2", "Hz", None),
+    ("dterm_lpf1_static_hz", "D-term lowpass 1", "Hz", None),
+    ("dterm_lpf1_dyn_min_hz", "D-term lowpass 1 dynamic min", "Hz", None),
+    ("dterm_lpf1_dyn_max_hz", "D-term lowpass 1 dynamic max", "Hz", None),
+    ("dterm_lpf2_static_hz", "D-term lowpass 2", "Hz", None),
+    ("dyn_notch_count", "Dynamic notch count", "", None),
+    ("dyn_notch_q", "Dynamic notch Q", "", None),
+    ("dyn_notch_min_hz", "Dynamic notch min", "Hz", None),
+    ("dyn_notch_max_hz", "Dynamic notch max", "Hz", None),
+];
+
+const BF_MOTORS: ParamRows = &[
+    ("motor_pwm_protocol", "Motor protocol", "", None),
+    ("dshot_bidir", "Bidirectional DShot", "", None),
+    ("motor_poles", "Motor poles", "", None),
+    ("dshot_idle_value", "Motor idle (0.01 %)", "", None),
+    ("motor_pwm_rate", "PWM rate (not DShot)", "Hz", None),
+    ("motor_output_limit", "Motor output limit", "%", None),
+    ("yaw_motors_reversed", "Motor direction reversed", "", None),
+];
+
+const BF_BOARD: ParamRows = &[
+    ("align_board_roll", "Board roll", "°", None),
+    ("align_board_pitch", "Board pitch", "°", None),
+    ("align_board_yaw", "Board yaw", "°", None),
+    ("gyro_1_sensor_align", "Gyro alignment", "", None),
+    ("pid_process_denom", "PID loop divider", "", None),
+    ("small_angle", "Max angle to arm", "°", None),
+    ("beeper_dshot_beacon_tone", "DShot beacon tone", "", None),
+];
+
+/// The serial port columns after the functions: the parameter field and the title.
+const BF_PORT_BAUDS: [(&str, &str); 4] = [
+    ("msp_baud", "MSP"),
+    ("gps_baud", "GPS"),
+    ("telemetry_baud", "Telemetry"),
+    ("blackbox_baud", "Blackbox"),
+];
+
+const BF_POWER: ParamRows = &[
+    ("battery_meter", "Voltage meter", "", None),
+    ("current_meter", "Current meter", "", None),
+    ("bat_capacity", "Capacity", "mAh", None),
+    ("force_battery_cell_count", "Cell count (0 = auto)", "", None),
+    ("vbat_max_cell_voltage", "Max cell voltage (0.01 V)", "", None),
+    ("vbat_full_cell_voltage", "Full cell voltage (0.01 V)", "", None),
+    ("vbat_warning_cell_voltage", "Warning cell voltage (0.01 V)", "", None),
+    ("vbat_min_cell_voltage", "Min cell voltage (0.01 V)", "", None),
+    ("vbat_scale", "Voltage scale", "", None),
+    ("ibata_scale", "Current scale", "", None),
+    ("ibata_offset", "Current offset", "", None),
+    ("vbat_sag_compensation", "Sag compensation", "%", None),
+];
+
+const BF_FAILSAFE: ParamRows = &[
+    ("failsafe_procedure", "Procedure (stage 2)", "", None),
+    ("failsafe_delay", "Delay before stage 2 (0.1 s)", "", None),
+    ("failsafe_off_delay", "Landing time (0.1 s)", "", None),
+    ("failsafe_throttle", "Landing throttle", "µs", None),
+    (
+        "failsafe_throttle_low_delay",
+        "Low throttle disarm time (0.1 s)",
+        "",
+        None,
+    ),
+    ("failsafe_switch_mode", "Failsafe switch", "", None),
+    ("failsafe_recovery_delay", "Recovery delay (0.1 s)", "", None),
+    ("failsafe_stick_threshold", "Stick threshold for recovery", "%", None),
+];
+
+const BF_GPS_RESCUE: ParamRows = &[
+    ("gps_rescue_min_sats", "Min satellites", "", None),
+    ("gps_rescue_min_start_dist", "Min distance from home", "m", None),
+    ("gps_rescue_alt_mode", "Altitude mode", "", None),
+    ("gps_rescue_return_alt", "Return altitude", "m", None),
+    ("gps_rescue_initial_climb", "Initial climb", "m", None),
+    ("gps_rescue_ascend_rate", "Climb rate", "cm/s", None),
+    ("gps_rescue_ground_speed", "Ground speed", "cm/s", None),
+    ("gps_rescue_max_angle", "Max angle", "°", None),
+    ("gps_rescue_descent_dist", "Descent distance", "m", None),
+    ("gps_rescue_descend_rate", "Descent rate", "cm/s", None),
+    ("gps_rescue_landing_alt", "Landing altitude", "m", None),
+    ("gps_rescue_throttle_hover", "Hover throttle", "µs", None),
+    ("gps_rescue_sanity_checks", "Sanity checks", "", None),
+    ("gps_rescue_allow_arming_without_fix", "Arm without GPS fix", "", None),
+];
+
+const BF_TUNING_OTHER: ParamRows = &[
+    ("tpa_rate", "TPA rate", "%", None),
+    ("tpa_breakpoint", "TPA breakpoint", "µs", None),
+    ("anti_gravity_gain", "Anti gravity gain", "", None),
+    ("iterm_relax", "I-term relax", "", None),
+    ("feedforward_boost", "Feedforward boost", "", None),
+    ("thrust_linear", "Thrust linearization", "%", None),
 ];
 
 /// One mode range on the channel scale, 900 to 2100 µs, with the live channel value.
@@ -856,13 +1006,17 @@ impl App {
                     theme::title(ui, "Setup");
                     ui.add_space(theme::SPACE_2);
                     let betaflight = s.vehicle.firmware == Firmware::Betaflight;
-                    if betaflight && !BETAFLIGHT_TABS.contains(&self.setup_tab) {
+                    let shown = |t: &Tab| {
+                        if betaflight {
+                            BETAFLIGHT_TABS.contains(t)
+                        } else {
+                            !matches!(t, Tab::Ports | Tab::Configuration)
+                        }
+                    };
+                    if !shown(&self.setup_tab) {
                         self.setup_tab = Tab::Summary;
                     }
-                    for (tab, label) in TABS
-                        .into_iter()
-                        .filter(|(t, _)| !betaflight || BETAFLIGHT_TABS.contains(t))
-                    {
+                    for (tab, label) in TABS.into_iter().filter(|(t, _)| shown(t)) {
                         let selected = self.setup_tab == tab;
                         let button = egui::Button::selectable(selected, label)
                             .min_size(egui::vec2(NAV_WIDTH, theme::COMMAND_HEIGHT));
@@ -894,6 +1048,21 @@ impl App {
                             Tab::Radio => self.radio_tab(ui, s),
                             Tab::FlightModes => self.modes_tab(ui, s),
                             Tab::Frame => self.frame_tab(ui, s),
+                            Tab::Tuning if s.vehicle.firmware == Firmware::Betaflight => self.betaflight_tuning(ui, s),
+                            Tab::Power if s.vehicle.firmware == Firmware::Betaflight => self.betaflight_power(ui, s),
+                            Tab::Motors if s.vehicle.firmware == Firmware::Betaflight => self.betaflight_motors(ui, s),
+                            Tab::Safety if s.vehicle.firmware == Firmware::Betaflight => {
+                                if self.betaflight_settings_read(ui, s) {
+                                    ui.label(theme::caption(
+                                        "Stage 1 holds the failsafe values for the delay; stage 2 then drops, lands or \
+                                         starts GPS Rescue. Test the failsafe with the propellers off.",
+                                    ));
+                                    theme::section(ui, "Failsafe");
+                                    self.param_table(ui, s, "bf_failsafe", BF_FAILSAFE);
+                                    theme::section(ui, "GPS Rescue");
+                                    self.param_table(ui, s, "bf_rescue", BF_GPS_RESCUE);
+                                }
+                            }
                             Tab::Safety => {
                                 self.param_table(ui, s, "safety", SAFETY);
                                 ui.label(theme::caption("The geofence settings are in Plan, Geofence."));
@@ -915,6 +1084,8 @@ impl App {
                             Tab::Joystick => self.joystick_tab(ui, sh, s),
                             Tab::Logs => self.logs_tab(ui, s),
                             Tab::Firmware => self.firmware_tab(ui, sh, s),
+                            Tab::Ports => self.betaflight_ports(ui, s),
+                            Tab::Configuration => self.betaflight_configuration(ui, s),
                         }
                     });
                 });
@@ -1772,6 +1943,360 @@ impl App {
                 });
             }
         }
+    }
+
+    /// The name of a selection-list value, as the documentation of the vehicle gives it.
+    fn shown_name(&self, s: &VehicleCtx, name: &str) -> Option<String> {
+        let value = self.shown_value(s, name)?;
+        let meta = self.setup_docs.as_ref()?.get(name)?;
+        meta.values.iter().find(|(v, _)| *v == value).map(|(_, n)| n.clone())
+    }
+
+    /// "Read settings" while the settings of a Betaflight board are not read. True when they are there.
+    fn betaflight_settings_read(&mut self, ui: &mut egui::Ui, s: &VehicleCtx) -> bool {
+        if !s.params.params.is_empty() {
+            return true;
+        }
+        ui.label(theme::caption("Read the settings of the board first."));
+        let button = ui.add_enabled(s.vehicle.connected(), egui::Button::new("Read settings"));
+        let button = if s.vehicle.version < Some((4, 5, 4)) {
+            button.on_hover_text("Betaflight before 4.5.4 restarts after the read.")
+        } else {
+            button
+        };
+        if button.clicked() {
+            self.cmd(VehicleCmd::RequestParams);
+        }
+        false
+    }
+
+    /// The serial ports of a Betaflight board: the functions and the baud rates of each (CLI `serial`).
+    fn betaflight_ports(&mut self, ui: &mut egui::Ui, s: &VehicleCtx) {
+        if !self.betaflight_settings_read(ui, s) {
+            return;
+        }
+        ui.label(theme::caption(
+            "A save restarts the board. Give the receiver one port with RX_SERIAL, and the protocol in Parameters, \
+             serialrx_provider.",
+        ));
+        let ports: Vec<String> = s
+            .params
+            .params
+            .keys()
+            .filter_map(|n| {
+                n.strip_prefix("serial_")?
+                    .strip_suffix("_functions")
+                    .map(str::to_string)
+            })
+            .collect();
+        egui::Grid::new("bf_ports").num_columns(6).spacing(GRID).show(ui, |ui| {
+            ui.label("");
+            ui.label(theme::caption("Functions"));
+            for (_, title) in BF_PORT_BAUDS {
+                ui.label(theme::caption(title));
+            }
+            ui.end_row();
+            for port in &ports {
+                ui.label(port.replace('_', " "));
+                let name = format!("serial_{port}_functions");
+                let bits = self
+                    .setup_docs
+                    .as_ref()
+                    .and_then(|d| d.get(&name))
+                    .map(|m| m.bits.clone())
+                    .unwrap_or_default();
+                let current = s.params.params.get(&name).map_or(0.0, |p| p.value);
+                let shown = self.shown_value(s, &name).unwrap_or(current) as u32;
+                let on: Vec<&str> = bits
+                    .iter()
+                    .filter(|(b, _)| shown & (1 << b) != 0)
+                    .map(|(_, n)| n.as_str())
+                    .collect();
+                let text = if on.is_empty() {
+                    "None".to_string()
+                } else {
+                    on.join(", ")
+                };
+                // MSP on USB is the link of Oxide.
+                ui.add_enabled_ui(port != "USB_VCP", |ui| {
+                    ui.menu_button(text, |ui| {
+                        for (bit, label) in &bits {
+                            let mut set = shown & (1 << bit) != 0;
+                            if ui.checkbox(&mut set, label).changed() {
+                                let mask = if set { shown | 1 << bit } else { shown & !(1 << bit) };
+                                self.stage(&name, f64::from(mask), current);
+                            }
+                        }
+                    });
+                });
+                for (field, _) in BF_PORT_BAUDS {
+                    ui.scope(|ui| {
+                        ui.set_max_width(110.0);
+                        self.param_value(ui, s, &format!("serial_{port}_{field}"), "", None);
+                    });
+                }
+                ui.end_row();
+            }
+        });
+    }
+
+    /// The motor test of a Betaflight board: a motor turns only while its button is held.
+    fn betaflight_motors(&mut self, ui: &mut egui::Ui, s: &VehicleCtx) {
+        let v = &s.vehicle;
+        ui.label(
+            RichText::new(
+                "⚠ Remove all propellers. A motor turns while you hold its button, and stops 0.3 s after you \
+                 release it. If Oxide stops during a test, the motor keeps its speed until you disconnect the \
+                 battery.",
+            )
+            .color(theme::warning()),
+        );
+        ui.checkbox(&mut self.motor_test.0, "The propellers are off");
+        let motors: Vec<usize> = (0..v.betaflight_motors.len())
+            .filter(|&i| v.betaflight_motors[i] != 0)
+            .collect();
+        if motors.is_empty() {
+            ui.label(theme::caption(
+                "The board sends no motor outputs: no motors in its mixer, or no data yet.",
+            ));
+            return;
+        }
+        let ok = self.motor_test.0 && !v.armed && v.connected();
+        egui::Grid::new("bf_motor_test")
+            .num_columns(2)
+            .spacing(GRID)
+            .show(ui, |ui| {
+                ui.label("Throttle");
+                ui.add_sized(
+                    [theme::MOTOR_SLIDER, theme::CONTROL_HEIGHT],
+                    egui::Slider::new(&mut self.motor_test.1, 0.0..=20.0)
+                        .suffix(" %")
+                        .fixed_decimals(0),
+                );
+                ui.end_row();
+            });
+        let value = 1000 + (self.motor_test.1 * 10.0) as u16;
+        let mut held: Option<Vec<u16>> = None;
+        egui::Grid::new("bf_motors")
+            .num_columns(2)
+            .spacing(GRID)
+            .show(ui, |ui| {
+                for &i in &motors {
+                    let button =
+                        egui::Button::new(format!("Hold: motor {}", i + 1)).sense(egui::Sense::click_and_drag());
+                    if ui.add_enabled(ok, button).is_pointer_button_down_on() {
+                        held = Some((0..8).map(|m| if m == i { value } else { 1000 }).collect());
+                    }
+                    ui.label(theme::data(format!("{}", v.betaflight_motors[i])));
+                    ui.end_row();
+                }
+                let button = egui::Button::new("Hold: all motors").sense(egui::Sense::click_and_drag());
+                if ui.add_enabled(ok, button).is_pointer_button_down_on() {
+                    held = Some((0..8).map(|m| if motors.contains(&m) { value } else { 1000 }).collect());
+                }
+                ui.end_row();
+            });
+        ui.label(theme::caption(
+            "Motor order of a Betaflight quad X: 1 rear right, 2 front right, 3 rear left, 4 front left. \
+             The direction is in the ESC tab.",
+        ));
+        if let (Some(values), Some(system)) = (held, self.active) {
+            let due = self
+                .motor_test
+                .2
+                .is_none_or(|t| t.elapsed() >= Duration::from_millis(100));
+            if due {
+                self.manager.send(Command::BetaflightMotors(system, values));
+                self.motor_test.2 = Some(Instant::now());
+            }
+            ui.ctx().request_repaint_after(Duration::from_millis(50));
+        }
+    }
+
+    /// The battery of a Betaflight board: the live values and the meter settings.
+    fn betaflight_power(&mut self, ui: &mut egui::Ui, s: &VehicleCtx) {
+        if !self.betaflight_settings_read(ui, s) {
+            return;
+        }
+        let v = &s.vehicle;
+        let now = match (v.battery_v, v.battery_a) {
+            (Some(volts), Some(amps)) => format!("{volts:.2} V, {amps:.2} A"),
+            (Some(volts), None) => format!("{volts:.2} V"),
+            _ => "No battery data".into(),
+        };
+        ui.label(theme::data(format!("Now: {now}")));
+        ui.label(theme::caption(
+            "To calibrate, measure the battery with a meter and change the scale until the values agree. \
+             A save restarts the board.",
+        ));
+        self.param_table(ui, s, "bf_power", BF_POWER);
+    }
+
+    /// The features, the motor output and the board of a Betaflight board.
+    fn betaflight_configuration(&mut self, ui: &mut egui::Ui, s: &VehicleCtx) {
+        if !self.betaflight_settings_read(ui, s) {
+            return;
+        }
+        ui.label(theme::caption(
+            "A save restarts the board. Remove the propellers before you change the motors.",
+        ));
+        theme::section(ui, "Features");
+        let features: Vec<String> = s
+            .params
+            .params
+            .keys()
+            .filter(|n| n.starts_with("feature_"))
+            .cloned()
+            .collect();
+        egui::Grid::new("bf_features")
+            .num_columns(2)
+            .spacing(GRID)
+            .show(ui, |ui| {
+                for name in &features {
+                    let label = name.trim_start_matches("feature_").replace('_', " ");
+                    self.param_row(ui, s, name, &label, "", None);
+                }
+            });
+        theme::section(ui, "Motors");
+        self.param_table(ui, s, "bf_motors", BF_MOTORS);
+        theme::section(ui, "Board");
+        self.param_table(ui, s, "bf_board", BF_BOARD);
+    }
+
+    /// PIDs, rates and filters of a Betaflight board: its CLI settings, with a preview of the rate curves.
+    fn betaflight_tuning(&mut self, ui: &mut egui::Ui, s: &VehicleCtx) {
+        if !self.betaflight_settings_read(ui, s) {
+            return;
+        }
+        let group = |name: &str| {
+            self.setup_docs
+                .as_ref()
+                .and_then(|d| d.get(name))
+                .map(|m| m.group.clone())
+        };
+        ui.label(theme::caption(format!(
+            "{} and {}. A save restarts the board. Test each change in a short flight.",
+            group("p_roll").unwrap_or_default(),
+            group("roll_rc_rate").unwrap_or_default().to_lowercase(),
+        )));
+        let axes = ["roll", "pitch", "yaw"];
+
+        theme::section(ui, "PIDs");
+        let simplified = self.shown_name(s, "simplified_pids_mode").is_some_and(|m| m != "OFF");
+        if simplified {
+            ui.label(theme::caption(
+                "The simplified tuning sets the PIDs. Change its sliders, or set Simplified PIDs to OFF.",
+            ));
+        }
+        ui.add_enabled_ui(!simplified, |ui| {
+            self.axis_table(ui, s, "bf_pids", &axes, &BF_PID_COLUMNS)
+        });
+        theme::section(ui, "Simplified tuning");
+        self.param_table(ui, s, "bf_simplified", BF_SIMPLIFIED);
+
+        theme::section(ui, "Rates");
+        egui::Grid::new("bf_rates_type")
+            .num_columns(2)
+            .spacing(GRID)
+            .show(ui, |ui| {
+                self.param_row(ui, s, "rates_type", "Rate type", "", None);
+            });
+        self.axis_table(ui, s, "bf_rates", &axes, &BF_RATE_COLUMNS);
+        self.betaflight_rate_curves(ui, s, &axes);
+
+        theme::section(ui, "Filters");
+        self.param_table(ui, s, "bf_filters", BF_FILTERS);
+        theme::section(ui, "Other");
+        self.param_table(ui, s, "bf_tuning_other", BF_TUNING_OTHER);
+    }
+
+    /// A table with one row for each axis and one setting in each cell.
+    fn axis_table(&mut self, ui: &mut egui::Ui, s: &VehicleCtx, id: &str, axes: &[&str], columns: &[(&str, &str)]) {
+        egui::Grid::new(id)
+            .num_columns(columns.len() + 1)
+            .spacing(GRID)
+            .show(ui, |ui| {
+                ui.label("");
+                for (title, _) in columns {
+                    ui.label(theme::caption(*title));
+                }
+                ui.end_row();
+                for axis in axes {
+                    let mut chars = axis.chars();
+                    let label: String = chars
+                        .next()
+                        .into_iter()
+                        .flat_map(char::to_uppercase)
+                        .chain(chars)
+                        .collect();
+                    ui.label(label);
+                    for (_, pattern) in columns {
+                        let name = pattern.replace("{}", axis);
+                        ui.scope(|ui| {
+                            ui.set_max_width(90.0);
+                            self.param_value(ui, s, &name, "", None);
+                        })
+                        .response
+                        .on_hover_text(&name);
+                    }
+                    ui.end_row();
+                }
+            });
+    }
+
+    /// The rate of each axis over the stick position, with the values that are shown (staged or of the board).
+    fn betaflight_rate_curves(&self, ui: &mut egui::Ui, s: &VehicleCtx, axes: &[&str]) {
+        let kind = self.shown_name(s, "rates_type").unwrap_or_default();
+        let quick_expo = self.shown_name(s, "quickrates_rc_expo").is_some_and(|v| v == "ON");
+        let colors = [theme::command(), theme::engaged(), theme::text()];
+        let curves: Vec<Vec<(f32, f32)>> = axes
+            .iter()
+            .filter_map(|axis| {
+                let get = |p: &str| self.shown_value(s, &p.replace("{}", axis)).map(|v| v as f32);
+                let (rc, rate, expo) = (get("{}_rc_rate")?, get("{}_srate")?, get("{}_expo")?);
+                let limit = get("{}_rate_limit").unwrap_or(1998.0);
+                (0..=50)
+                    .map(|i| {
+                        let x = i as f32 / 50.0;
+                        crate::betaflight::setpoint(&kind, rc, rate, expo, quick_expo, x).map(|r| (x, r.min(limit)))
+                    })
+                    .collect()
+            })
+            .collect();
+        if curves.len() != axes.len() {
+            ui.label(theme::caption(format!("No preview for the rate type {kind}.")));
+            return;
+        }
+        let peak = curves.iter().flatten().map(|(_, r)| *r).fold(MIN_GRAPH_SCALE, f32::max);
+        ui.add_space(theme::SPACE_2);
+        ui.horizontal(|ui| {
+            for ((axis, color), curve) in axes.iter().zip(colors).zip(&curves) {
+                let max = curve.last().map_or(0.0, |(_, r)| *r);
+                ui.label(RichText::new(format!("━ {axis} {max:.0} °/s")).color(color));
+            }
+        });
+        let size = egui::vec2(ui.available_width().min(GRAPH_WIDTH), GRAPH_HEIGHT);
+        let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+        let painter = ui.painter_at(rect);
+        painter.rect_filled(rect, theme::RADIUS_CONTROL, ui.visuals().extreme_bg_color);
+        for (curve, color) in curves.iter().zip(colors) {
+            let points = curve
+                .iter()
+                .map(|(x, r)| egui::pos2(rect.left() + x * rect.width(), rect.bottom() - r / peak * rect.height()))
+                .collect();
+            painter.add(egui::Shape::line(points, egui::Stroke::new(2.0, color)));
+        }
+        let font = egui::FontId::monospace(theme::TYPE_CAPTION);
+        let at = egui::pos2(rect.left() + theme::SPACE_1, rect.top() + theme::SPACE_2);
+        painter.text(
+            at,
+            Align2::LEFT_CENTER,
+            format!("{peak:.0} °/s"),
+            font.clone(),
+            theme::muted(),
+        );
+        let at = egui::pos2(rect.right() - theme::SPACE_1, rect.bottom() - theme::SPACE_2);
+        painter.text(at, Align2::RIGHT_CENTER, "full stick", font, theme::muted());
     }
 
     /// The channel map of a Betaflight board, with the usual orders to select.

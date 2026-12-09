@@ -20,6 +20,8 @@ pub const RAW_IMU: u16 = 102;
 pub const RC: u16 = 105;
 pub const RAW_GPS: u16 = 106;
 pub const ALTITUDE: u16 = 109;
+pub const MOTOR: u16 = 104;
+pub const SET_MOTOR: u16 = 214;
 pub const MODE_RANGES: u16 = 34;
 pub const SET_MODE_RANGE: u16 = 35;
 pub const RX_MAP: u16 = 64;
@@ -294,6 +296,18 @@ pub fn mode_ranges(d: &[u8]) -> Vec<ModeRange> {
         .collect()
 }
 
+/// MSP_MOTOR: the output of each of 8 motors (1000 to 2000), 0 for a motor that the mixer does not use.
+pub fn motors(d: &[u8]) -> Vec<u16> {
+    d.as_chunks::<2>().0.iter().map(|b| u16::from_le_bytes(*b)).collect()
+}
+
+/// The payload of MSP_SET_MOTOR: 8 values; Betaflight reads one for each motor of its mixer.
+pub fn set_motors(values: &[u16]) -> Vec<u8> {
+    (0..8)
+        .flat_map(|i| values.get(i).copied().unwrap_or(1000).to_le_bytes())
+        .collect()
+}
+
 /// MSP_BOXNAMES: the names, each with a `;` after it.
 pub fn box_names(d: &[u8]) -> Vec<String> {
     String::from_utf8_lossy(d)
@@ -536,6 +550,9 @@ mod tests {
         assert_eq!(status(&s).unwrap().modes, (1 << 33) | 0b10);
 
         assert_eq!(box_names(b"ARM;ANGLE;HORIZON;"), ["ARM", "ANGLE", "HORIZON"]);
+        assert_eq!(motors(&[0xe8, 0x03, 0xd0, 0x07, 0, 0]), [1000, 2000, 0]);
+        assert_eq!(set_motors(&[1100])[..4], [0x4c, 0x04, 0xe8, 0x03]);
+        assert_eq!(set_motors(&[]).len(), 16);
         let ranges = mode_ranges(&[0, 0, 36, 48, 1, 1, 0, 0]);
         assert!(ranges[0].used() && !ranges[1].used());
         assert_eq!(

@@ -17,6 +17,9 @@ run() {
 
 GST_PLUGINS="coreelements app playback typefindfunctions videoconvert videoscale autodetect udp rtp rtpmanager rtsp tcp \
     video4linux2 videoparsersbad libav jpeg"
+# winit loads these with dlopen, so linuxdeploy does not find them. libwayland-client and -egl must come from the
+# system: the graphics driver needs its own version.
+WINIT_LIBS="libxkbcommon.so.0 libxkbcommon-x11.so.0 libwayland-cursor.so.0 libXcursor.so.1 libXi.so.6 libXrandr.so.2"
 
 appimage() {
     run oxide-appimage "
@@ -26,11 +29,12 @@ appimage() {
         # Only the plugins for common video sources: UDP, RTP, RTSP, TCP, USB cameras; H.264, H.265, MJPEG.
         rm -rf gst && mkdir gst
         for p in $GST_PLUGINS; do ln -s /usr/lib/x86_64-linux-gnu/gstreamer-1.0/libgst\$p.so gst/; done
+        libs=; for l in $WINIT_LIBS; do libs=\"\$libs --library /usr/lib/x86_64-linux-gnu/\$l\"; done
         GSTREAMER_PLUGINS_DIR=\$PWD/gst OUTPUT=OxideGroundControl-$version-x86_64.AppImage linuxdeploy --appdir AppDir \
             --executable release/oxide-gcs \
             --desktop-file /src/packaging/oxide-gcs.desktop \
             --icon-file /src/assets/icon.png --icon-filename oxide-gcs \
-            --plugin gstreamer --output appimage
+            \$libs --plugin gstreamer --output appimage
         mv OxideGroundControl-$version-x86_64.AppImage /src/dist/"
 }
 

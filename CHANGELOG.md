@@ -112,6 +112,13 @@ All important changes to OxideGroundControl are in this file. The format follows
   bootloader. A port without MAVLink for 3 s gets one MSP request; a port that is not Betaflight then gets MAVLink,
   for example PX4 with `SYS_USB_AUTO` = 1, which starts MAVLink only when MAVLink comes in.
 
+## [0.4.2] - 2026-12-12
+
+### Fixed
+- **AppImage:** The AppImage did not start on a system without libxkbcommon-x11 ("Library libxkbcommon-x11.so could
+  not be loaded"). It now contains the libraries that the window code loads at run time: libxkbcommon,
+  libxkbcommon-x11, libwayland-cursor, libXcursor, libXi and libXrandr.
+
 ## [0.4.1] - 2026-12-08
 
 ### Added
@@ -869,6 +876,7 @@ The first release. The functions are not yet tested on real hardware. Refer to [
 - Under Wine, the Windows exe starts only with `WGPU_BACKEND=vulkan`.
 - More limits are in [TODO.md](https://github.com/Reutertu3/oxidegroundcontrol/blob/master/TODO.md), section 2.2.
 
+[0.4.2]: https://github.com/Reutertu3/oxidegroundcontrol/releases/tag/v0.4.2
 [0.4.1]: https://github.com/Reutertu3/oxidegroundcontrol/releases/tag/v0.4.1
 [0.4.0]: https://github.com/Reutertu3/oxidegroundcontrol/releases/tag/v0.4.0
 [0.3.4]: https://github.com/Reutertu3/oxidegroundcontrol/releases/tag/v0.3.4

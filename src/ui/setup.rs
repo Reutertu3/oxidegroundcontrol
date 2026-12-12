@@ -2019,12 +2019,27 @@ impl App {
         meta.values.iter().find(|(v, _)| *v == value).map(|(_, n)| n.clone())
     }
 
+    /// Asks one time for the settings of a Betaflight board that can read them without a restart (4.5.4 and
+    /// later). Not at the connection: the CLI blocks the arming until the board restarts.
+    pub(super) fn betaflight_read_once(&mut self, s: &VehicleCtx) -> bool {
+        let quiet = s.vehicle.version >= Some((4, 5, 4)) && s.vehicle.connected();
+        if quiet && s.params.params.is_empty() && self.betaflight_read_asked != Some(s.generation) {
+            self.betaflight_read_asked = Some(s.generation);
+            self.cmd(VehicleCmd::RequestParams);
+        }
+        quiet
+    }
+
     /// "Read settings" while the settings of a Betaflight board are not read. True when they are there.
     pub(super) fn betaflight_settings_read(&mut self, ui: &mut egui::Ui, s: &VehicleCtx) -> bool {
         if !s.params.params.is_empty() {
             return true;
         }
-        ui.label(theme::caption("Read the settings of the board first."));
+        ui.label(theme::caption(if self.betaflight_read_once(s) {
+            "Reading the settings of the board. Until the board restarts, it does not arm."
+        } else {
+            "Read the settings of the board first."
+        }));
         let button = ui.add_enabled(s.vehicle.connected(), egui::Button::new("Read settings"));
         let button = if s.vehicle.version < Some((4, 5, 4)) {
             button.on_hover_text("Betaflight before 4.5.4 restarts after the read.")

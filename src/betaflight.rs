@@ -91,6 +91,8 @@ pub fn calibrate(port: &mut RawPort, sensor: crate::calibration::Sensor) -> Resu
 
 /// The prompt of the Betaflight CLI, after the output of each command.
 const PROMPT: &[u8] = b"\r\n# ";
+/// No more CLI text for this time after a prompt: the command has ended.
+const CLI_QUIET: Duration = Duration::from_millis(100);
 
 fn find(b: &[u8], what: &[u8]) -> Option<usize> {
     b.windows(what.len()).position(|w| w == what)
@@ -115,8 +117,20 @@ fn cli_enter(port: &mut RawPort) -> Result<(), String> {
 /// Runs one CLI command. Returns its output without the echo of the command and without the prompt.
 fn cli_run(port: &mut RawPort, line: &str, timeout: Duration) -> Result<String, String> {
     write(port, format!("{line}\r\n").as_bytes())?;
+    let until = Instant::now() + timeout;
+    let fail = || format!("The board did not answer the CLI command {line}.");
+    // A comment line ("# profile 1") also starts with "\r\n# ": the prompt is the "\r\n# " after which no more
+    // text comes.
+    loop {
+        let left = until.checked_duration_since(Instant::now()).ok_or_else(fail)?;
+        port.read(left, |b| b.ends_with(PROMPT).then_some(((), 0)))
+            .ok_or_else(fail)?;
+        if port.quiet(CLI_QUIET) {
+            break;
+        }
+    }
     let out = port
-        .read(timeout, |b| {
+        .read(Duration::ZERO, |b| {
             b.ends_with(PROMPT).then(|| {
                 (
                     String::from_utf8_lossy(&b[..b.len() - PROMPT.len()]).into_owned(),
@@ -1309,7 +1323,14 @@ pub mod tests {
                     ] {
                         if buf.starts_with(cmd) {
                             buf.drain(..cmd.len());
-                            let _ = fc.write_all(answer);
+                            // The real board sent a USB packet that ended in the "\r\n# " of a comment line.
+                            let split = if cmd == b"dump all\r\n" { 14 } else { answer.len() };
+                            let _ = fc.write_all(&answer[..split]);
+                            if split < answer.len() {
+                                let _ = fc.flush();
+                                std::thread::sleep(Duration::from_millis(30));
+                                let _ = fc.write_all(&answer[split..]);
+                            }
                         }
                     }
                     while let Some(start) = buf.windows(3).position(|w| w == b"$M<" || w == b"$X<") {

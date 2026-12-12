@@ -230,6 +230,8 @@ pub struct App {
     /// The parameter documentation of this frame, for the value names in the setup tables.
     setup_docs: Option<std::sync::Arc<crate::param_meta::MetaMap>>,
     param_changes_of: Option<(u8, u64)>,
+    /// The `VehicleCtx::generation` of the Betaflight vehicle whose settings Oxide asked for without a click.
+    betaflight_read_asked: Option<u64>,
     /// A parameter file beside the vehicle, before its values become changes.
     param_compare: Option<params::Comparison>,
     /// The file name and the lines of a Betaflight backup that are not settings (`aux`, `led`), to write after the
@@ -421,6 +423,7 @@ impl App {
             param_edit_drawn: false,
             popup_was_open: false,
             param_changes: Default::default(),
+            betaflight_read_asked: None,
             setup_docs: None,
             param_changes_of: None,
             param_compare: None,

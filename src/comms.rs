@@ -303,6 +303,17 @@ impl RawPort {
     }
 
     /// Waits until `parse` finds a reply in the received bytes. `parse` returns the reply and the bytes it used.
+    /// Waits `time` for more bytes and keeps them for `read`. True when none came.
+    pub fn quiet(&mut self, time: Duration) -> bool {
+        match self.rx.recv_timeout(time) {
+            Ok(bytes) => {
+                self.pending.extend(bytes);
+                false
+            }
+            Err(_) => true,
+        }
+    }
+
     pub fn read<T>(&mut self, timeout: Duration, parse: impl Fn(&[u8]) -> Option<(T, usize)>) -> Option<T> {
         let until = Instant::now() + timeout;
         loop {

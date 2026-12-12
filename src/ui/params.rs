@@ -148,7 +148,7 @@ impl App {
                     let (got, total) = store.progress();
                     ui.label(theme::data(format!("{got} of {total}")).color(theme::muted()));
                     ui.label(theme::caption(docs_note));
-                    if betaflight && store.params.is_empty() {
+                    if betaflight && store.params.is_empty() && !self.betaflight_read_once(s) {
                         ui.label(theme::caption("Refresh reads the settings from the CLI."));
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

@@ -759,14 +759,8 @@ impl Worker {
                     .get(&system)
                     .is_some_and(|v| v.vehicle.armed)
             };
-            // Betaflight 4.5.4 and 2025.12 leave the CLI without a restart: the settings are read at once, after the
-            // first poll has read the armed state.
-            let mut read_soon = board.version >= (4, 5, 4);
+            // The settings are read only when the UI asks: after the CLI, Betaflight does not arm until it restarts.
             loop {
-                if read_soon && round > 0 {
-                    read_soon = false;
-                    next.get_or_insert(BoardCmd::ReadSettings);
-                }
                 let cmd = match next.take() {
                     Some(c) => Ok(c),
                     None => rx.recv_timeout(betaflight::POLL),

@@ -6,7 +6,15 @@ All important changes to OxideGroundControl are in this file. The format follows
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-12
+
+### Changed
+- **Betaflight:** Oxide reads the settings only when a view needs them (Parameters, or a Setup tab with settings),
+  not at the connection. After the CLI, Betaflight does not arm until it restarts ("CLI open").
+
 ### Fixed
+- **Betaflight:** The settings read lost a part of the PID and rate profile settings: a comment line of `dump all`
+  at the end of a USB packet looked like the prompt of the CLI.
 - **Betaflight:** A link with a `/dev/serial/by-id` name did not find the Betaflight board: Oxide sent MAVLink to it
   and did not ask for MSP.
 - **Betaflight 2026.6 and later:** The Ports tab and the features showed nothing, because the CLI now names the
@@ -890,6 +898,7 @@ The first release. The functions are not yet tested on real hardware. Refer to [
 - Under Wine, the Windows exe starts only with `WGPU_BACKEND=vulkan`.
 - More limits are in [TODO.md](https://github.com/Reutertu3/oxidegroundcontrol/blob/master/TODO.md), section 2.2.
 
+[0.5.1]: https://github.com/Reutertu3/oxidegroundcontrol/releases/tag/v0.5.1
 [0.5.0]: https://github.com/Reutertu3/oxidegroundcontrol/releases/tag/v0.5.0
 [0.4.2]: https://github.com/Reutertu3/oxidegroundcontrol/releases/tag/v0.4.2
 [0.4.1]: https://github.com/Reutertu3/oxidegroundcontrol/releases/tag/v0.4.1

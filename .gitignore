@@ -11,3 +11,6 @@
 
 # Reel sources and tooling: the raw OpenIPC recording shows GPS coordinates
 /assets/reel/
+
+# ESC release files for the flash checks (third-party firmware, not distributed with Oxide)
+/assets/esc-firmware/

@@ -241,7 +241,7 @@ impl App {
         let autopilot = match v.firmware {
             crate::vehicle::Firmware::Px4 => 12,
             crate::vehicle::Firmware::ArduPilot => 3,
-            crate::vehicle::Firmware::Generic => 0,
+            crate::vehicle::Firmware::Generic | crate::vehicle::Firmware::Betaflight => 0,
         };
         match plan_file::save(
             &path,

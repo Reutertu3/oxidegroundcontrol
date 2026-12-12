@@ -51,13 +51,14 @@ https://github.com/user-attachments/assets/96f17246-87e3-48d8-95e2-150498486848
 | **GPS, battery and radio** | Windows with values and graphs, from a click on the top-bar readouts. |
 | **Plan** | Missions, geofences, rally points, survey areas and formation flight <sup>experimental</sup>. QGC `.plan` and Mission Planner `.waypoints` files. |
 | **Setup** | Calibration, flight modes, frame, power, safety, rangefinder, airspeed and optical flow, motor test, outputs, tuning, gamepad and logs. |
-| **Firmware** | Flash PX4 and ArduPilot Stable or Beta over USB. |
+| **Firmware** | Flash PX4 and ArduPilot Stable or Beta over USB. Betaflight (experimental): a build of the Betaflight build server with the options of the board, over DFU. |
 | **OSD** | ArduPilot OSD editor for analogue, SD and HD screens. |
 | **ESC** <sup>experimental</sup> | AM32, BLHeli_S and Bluejay settings and startup tunes, by USB. A backup before each write. |
-| **Parameters** | Groups, search and descriptions. Compare a `.param` file before you load it. |
+| **ESC firmware** <sup>highly experimental</sup> | Flash BLHeli_S and Bluejay into SiLabs ESCs, after a backup of the whole flash. A wrong or interrupted flash can make an ESC unserviceable. |
+| **Parameters** | Groups, search and descriptions. Compare a `.param` file before you load it. Betaflight <sup>experimental</sup>: the CLI settings with their ranges and value lists. |
 | **Connections** | USB, serial, UDP and TCP. Many vehicles. Link statistics and DroneBridge for ESP32 settings. |
 | **RTK** | NTRIP client and u-blox base station. |
-| **Flight review** | ArduPilot and PX4 logs as a report in the web browser: charts, GPS track, filter review with notch suggestions and MagFit. Prints to PDF. |
+| **Flight review** | ArduPilot, PX4 and Betaflight Blackbox logs as a report in the web browser: charts, GPS track, filter review with notch suggestions and MagFit. Prints to PDF. |
 | **Tools** | MAVLink inspector, ADS-B traffic, offline maps, spoken announcements, diagnostic log and bug reports. |
 | **Settings** | Dark, bright and glass theme, units, video link (RTP on UDP, OpenIPC, GStreamer) and flight defaults. |
 
@@ -138,11 +139,11 @@ link. OGC shows them in the top bar and in the Telemetry radio window.
   </tr>
 </table>
 
-The ESC settings use the ArduPilot pass-through. OGC does these steps:
+The ESC settings use the pass-through of ArduPilot or Betaflight (experimental). OGC does these steps:
 
 ```mermaid
 flowchart TD
-    check{"USB link to the flight controller?<br>Vehicle disarmed?<br>SERVO_BLH pass-through set?<br>Propellers removed?"}
+    check{"USB link to the flight controller?<br>Vehicle disarmed?<br>SERVO_BLH pass-through set (ArduPilot)?<br>Propellers removed?"}
     check -->|No| stop["Connect stays disabled"]
     check -->|Yes| connect["Connect: the telemetry pauses"]
     connect --> read["Read the settings of each ESC"]
@@ -150,7 +151,7 @@ flowchart TD
     edit --> backup["Save a backup of each ESC"]
     backup --> write["Write"]
     write --> verify["Read back and compare"]
-    verify --> disconnect["Disconnect: the telemetry continues"]
+    verify --> disconnect["Disconnect: each ESC restarts, the telemetry continues"]
 ```
 
 </details>
@@ -208,11 +209,14 @@ Test a function with motors only with the propellers removed.
 | ESC (AM32) | Read of four ESCs; write of one setting with read-back; the ESCs use the new settings after a power cycle | ✅ |
 | ESC (BLHeli_S) | Read of four ESCs in the ESC tab; write of the beep strength to all four (page erase, read-back) | ✅ |
 | ESC startup tunes | Decode of the tunes on the ESCs | ✅ |
+| ESC firmware | Bluejay 0.21.0, then BLHeli_S 16.7 into one EFM8BB51 ESC through Betaflight; the flash read back is the same as the file | ✅ |
 | DroneBridge | Telemetry over ESP-NOW; read and write of the settings of the ground unit on USB and of the air unit over the radio; signal, SNR and loss from RADIO_STATUS | ✅ |
 | OSD | Read of an HD MSP DisplayPort layout (50 × 18) into the editor | ✅ |
 | NTRIP | Mountpoint list of a public caster; RTCM messages of a real network as test data | ✅ |
 | RTK fix with an RTK receiver | | ⏳ Not tested |
 | Missions, formation flight, live video | | ⏳ Not tested |
+| Betaflight firmware flash | DAKEFPVF722 from 4.5.2 to 2026.6.2 Stable: a build with the options of the board, DFU flash and read-back in 112 s, settings kept | ✅ |
+| Betaflight board | Identification, attitude, armed state and battery of a DAKEFPVF722 (Betaflight 4.5.2); read of BLHeli_S ESCs | ⚠️ Partly: refer to TODO.md 1.11 |
 
 > [!IMPORTANT]
 > Test a new function on the ground first, with the propellers removed. The procedures for the open tests are in
@@ -224,7 +228,10 @@ Test a function with motors only with the propellers removed.
 Planned features. [TODO.md](TODO.md) has the details. Tell us what you need in the
 [issues](https://github.com/Reutertu3/oxidegroundcontrol/issues).
 
-- [ ] **Betaflight** over MSP: setup, ESC settings, OSD, Blackbox logs in the flight review, firmware
+- [ ] **Betaflight** over MSP: setup, OSD, Blackbox logs in the flight review. Started: board detection,
+  attitude, battery, sensors and calibration, the settings, ports, configuration, radio and modes, tuning and
+  rates, power, failsafe and GPS Rescue, the motor test, the OSD and VTX, the Blackbox (download, erase, settings, logs in the flight
+  review), the ESC settings and the firmware flash
 - [ ] **ArduPilot and PX4**: ArduPilot mission items (DO_JUMP, conditions), MAVLink signing, a log browser
 - [ ] **Tools**: flight logbook, preflight checklists, Remote ID, ArduPilot Lua scripts
 - [ ] **Links**: ExpressLRS as a MAVLink link, SiK radio firmware
@@ -306,8 +313,9 @@ To make the release packages, refer to [packaging/README.md](packaging/README.md
 
 ## Flight review
 
-Open a log in Settings, General, Flight review, or in Setup, Logs, "Review a log file…". You can also drop a `.bin`
-or `.ulg` file on the window. OGC writes the report to the `reviews` folder of its data folder and opens it in
+Open a log in Settings, General, Flight review, or in Setup, Logs, "Review a log file…". You can also drop a `.bin`,
+`.ulg` or `.bbl` file on the window. A Betaflight Blackbox file with more than one log gives the longest log; the
+report has no MagFit part for it. OGC writes the report to the `reviews` folder of its data folder and opens it in
 the web browser. The report has these parts:
 
 | Part | Content |

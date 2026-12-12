@@ -16,6 +16,8 @@ pub enum Firmware {
     Generic,
     Px4,
     ArduPilot,
+    /// A Betaflight flight controller on MSP. It sends no MAVLink.
+    Betaflight,
 }
 
 /// MAVLink address of the vehicle's autopilot component.
@@ -91,6 +93,12 @@ pub struct Vehicle {
     pub gps_log: VecDeque<GpsSample>,
     /// Raw RC input in microseconds, one entry per received channel.
     pub rc: Vec<u16>,
+    /// Betaflight: the modes that are on, one bit for each mode in the order of MSP_BOXNAMES.
+    pub betaflight_modes_on: u128,
+    /// Why a Betaflight board does not arm, from MSP_STATUS. Empty when it can arm; None before the first status.
+    pub betaflight_arming: Option<Vec<String>>,
+    /// Betaflight: the output of each of 8 motors (1000 to 2000), 0 for a motor that the mixer does not use.
+    pub betaflight_motors: Vec<u16>,
     /// RC_CHANNELS.rssi in percent and when it came. None when the autopilot has no RSSI source (255).
     pub rc_rssi: Option<(f32, Instant)>,
     /// The RC signal in percent, one sample each second, for the last `comms::HISTORY` seconds.
@@ -114,6 +122,10 @@ pub struct Vehicle {
     pub board: Option<(String, String)>,
     /// The output protocols of the ArduPilot banner, as "DS300:1-4 PWM:5-13".
     pub outputs: Option<String>,
+    /// Raw accelerometer, gyro and magnetometer of a Betaflight board (MSP_RAW_IMU).
+    pub imu: Option<crate::msp::Imu>,
+    /// The keys of the build options of a Betaflight firmware (MSP_BUILD_INFO), for a new build with the same options.
+    pub build_options: Vec<u16>,
 }
 
 /// The rates of a CRSF link (ExpressLRS, TBS Crossfire or Tracer), from the ArduPilot message
@@ -478,11 +490,43 @@ impl Vehicle {
             .unwrap_or_default()
     }
 
+    /// The version as the firmware names it. Betaflight 2025.12 and later send the year without the century over
+    /// MSP: 26.6.2 is the release 2026.6.2.
+    pub fn release_version(&self) -> Option<[u32; 3]> {
+        let (a, b, c) = self.version?;
+        let a = if self.firmware == Firmware::Betaflight && a >= 25 {
+            2000 + u32::from(a)
+        } else {
+            u32::from(a)
+        };
+        Some([a, u32::from(b), u32::from(c)])
+    }
+
+    pub fn version_text(&self) -> Option<String> {
+        self.release_version().map(|[a, b, c]| format!("{a}.{b}.{c}"))
+    }
+
+    /// The position, and the track for the map.
+    pub fn set_position(&mut self, pos: (f64, f64)) {
+        self.position = Some(pos);
+        if self
+            .trail
+            .back()
+            .is_none_or(|last| (last.0 - pos.0).abs() + (last.1 - pos.1).abs() > 2e-6)
+        {
+            self.trail.push_back(pos);
+            if self.trail.len() > TRAIL_MAX {
+                self.trail.pop_front();
+            }
+        }
+    }
+
     pub fn firmware_name(&self) -> &'static str {
         match self.firmware {
             Firmware::Px4 => "PX4",
             Firmware::ArduPilot => "ArduPilot",
             Firmware::Generic => "MAVLink",
+            Firmware::Betaflight => "Betaflight",
         }
     }
 
@@ -782,18 +826,7 @@ impl Vehicle {
                 if p.lat == 0 && p.lon == 0 {
                     return;
                 }
-                let pos = (p.lat as f64 / 1e7, p.lon as f64 / 1e7);
-                self.position = Some(pos);
-                if self
-                    .trail
-                    .back()
-                    .is_none_or(|last| (last.0 - pos.0).abs() + (last.1 - pos.1).abs() > 2e-6)
-                {
-                    self.trail.push_back(pos);
-                    if self.trail.len() > TRAIL_MAX {
-                        self.trail.pop_front();
-                    }
-                }
+                self.set_position((p.lat as f64 / 1e7, p.lon as f64 / 1e7));
             }
             MavMessage::VFR_HUD(v) => {
                 self.ground_speed = v.groundspeed;

@@ -1,9 +1,11 @@
-//! Flight logs of ArduPilot (DataFlash `.bin`) and PX4 (ULog `.ulg`), for the flight review.
+//! Flight logs of ArduPilot (DataFlash `.bin`), PX4 (ULog `.ulg`) and Betaflight (Blackbox `.bbl`), for the flight
+//! review.
 //!
 //! The file stays in memory as bytes. Parsing makes only an index: the topics (message types and instances), their
 //! fields and where their records are. [`FlightLog::series`] decodes one field when a chart needs it. Thus a large
 //! log with IMU data at 1 kHz loads fast and uses little more memory than its size.
 
+mod blackbox;
 mod dataflash;
 mod html;
 mod review;
@@ -15,6 +17,7 @@ use std::collections::BTreeMap;
 pub enum Format {
     DataFlash,
     ULog,
+    Blackbox,
 }
 
 /// The type of a field in a record.
@@ -155,8 +158,18 @@ impl FlightLog {
             ulog::parse(data)
         } else if data.starts_with(&dataflash::HEAD) {
             dataflash::parse(data)
+        } else if data
+            .windows(blackbox::MAGIC.len())
+            .take(4096)
+            .any(|w| w == blackbox::MAGIC)
+        {
+            blackbox::parse(data)
         } else {
-            Err("This is not a DataFlash log (.bin) of ArduPilot or a ULog (.ulg) of PX4.".into())
+            Err(
+                "This is not a DataFlash log (.bin) of ArduPilot, a ULog (.ulg) of PX4 or a Blackbox log (.bbl) of \
+                 Betaflight."
+                    .into(),
+            )
         }
     }
 

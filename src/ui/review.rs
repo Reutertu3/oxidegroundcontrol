@@ -9,7 +9,7 @@ use super::App;
 
 pub type Pending = Option<mpsc::Receiver<Result<PathBuf, String>>>;
 
-const EXTENSIONS: [&str; 3] = ["bin", "ulg", "BIN"];
+const EXTENSIONS: [&str; 7] = ["bin", "ulg", "BIN", "bbl", "BBL", "bfl", "BFL"];
 
 fn is_log(path: &Path) -> bool {
     path.extension()
@@ -35,7 +35,7 @@ impl App {
     pub(super) fn review_dialog(&mut self, ctx: &egui::Context) {
         if let Some(path) = rfd::FileDialog::new()
             .set_title("Flight review: open a log")
-            .add_filter("Flight log (.bin, .ulg)", &EXTENSIONS)
+            .add_filter("Flight log (.bin, .ulg, .bbl)", &EXTENSIONS)
             .pick_file()
         {
             self.review(ctx, path);

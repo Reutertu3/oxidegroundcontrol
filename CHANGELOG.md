@@ -6,6 +6,117 @@ All important changes to OxideGroundControl are in this file. The format follows
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-12
+
+**Untested:** The Betaflight support and the ESC firmware flash are untested. Use them at your own risk, with the
+propellers removed.
+
+### Added
+- **Betaflight (experimental):** A Betaflight flight controller on USB shows as a vehicle,
+  with the attitude, the battery and the armed state from MSP. Setup shows the Summary and the ESC tab: the ESC
+  settings use the pass-through of Betaflight (MSP SET_PASSTHROUGH and the 4-way interface).
+- **ESC firmware (highly experimental, dangerous):** A new tab in Setup flashes BLHeli_S and Bluejay release files
+  (.hex) into SiLabs ESCs (EFM8) through ArduPilot or Betaflight. Oxide saves the whole flash first, and flashes only
+  a file whose layout and MCU tags agree with the ESC. The flash follows the order of the ESC configurator, which
+  keeps the bootloader reachable after an interrupted flash, except in two short windows. The settings go back to
+  the defaults of the firmware.
+
+- **Betaflight firmware (experimental):** The Firmware tab flashes Betaflight over the STM32 DFU bootloader. For a
+  connected board, Oxide reads the target and the build options of its firmware, shows the Stable and Beta releases
+  of the Betaflight build server for that target, and has the server build the release with the same options.
+  Before the flash, Oxide saves the settings (CLI `diff all`) in `betaflight-backups`, then restarts the board into
+  DFU. The flash erases only the pages of the firmware, so the settings stay, and reads all data back. A local .hex
+  file is also possible; Oxide refuses a file without the name of the connected board.
+
+- **Betaflight settings:** The Parameters view shows the settings of a Betaflight board (CLI `get`): numbers with
+  their range, selection lists, the default when a value is not the default, and the PID and rate profile in use.
+  A write sends the changed settings with CLI `set`, shows each value that the board did not accept, then saves
+  them; the board restarts. Save to file writes CLI `set` lines; Load from file reads them, also from a `diff all`
+  backup, and compares them with the board. Betaflight 4.5.4 and 2025.12 or later read the settings at connection;
+  an older Betaflight reads them only with Refresh, because it restarts after the CLI.
+
+- **Betaflight setup:** New Setup tabs for a Betaflight board, all on its CLI settings: Tuning (PIDs of the active
+  profile, simplified tuning sliders, rates with a preview of the curves of all rate types, filters), Ports (the
+  functions and baud rates of each serial port), Configuration (features, motor protocol, board alignment), Power
+  (battery meters, with the live values for calibration) and Safety (failsafe and GPS Rescue). A change of a
+  simplified tuning slider applies the sliders to the PIDs and filters before the save. Before the save, Oxide
+  reads all settings again: each change shows as written only when the board has the new value. The ports and
+  features are parameters too (`serial_<port>_<field>`, `feature_<name>`), so files and `diff all` backups load
+  them.
+
+- **Betaflight OSD:** The OSD tab of a Betaflight board shows the elements (`osd_*_pos`) on a preview of the screen
+  (HD 53 × 20, PAL 30 × 16 or NTSC 30 × 13 cells). Drag an element to move it; a check box shows or hides it in
+  the active OSD profile. The tab also has the OSD profile, the video system, the DisplayPort device, the units
+  and the warnings (`osd_warn_bitmask`, with the bit order of the firmware version).
+
+- **Betaflight VTX:** The VTX tab sets the band, the channel and the power of the video transmitter, with the
+  names, frequencies and power labels of the VTX table of the board (CLI `vtxtable`), the frequency without a band,
+  the pit mode frequency and the low power while disarmed.
+
+- **Betaflight profiles, arrays and texts:** The Parameters view has the PID and rate profiles that are not in use
+  (`name@N`, from CLI `dump all`) and the selection of the profiles in use (`pid_profile`, `rate_profile`, also in
+  Setup, Tuning). An array setting gives one parameter for each element (`acc_calibration[0]` to `[3]`). Setup,
+  Configuration writes the text settings, such as the craft name and the pilot name. Files and `diff all` backups
+  load all of these.
+- **Betaflight mode logic and adjustments:** Setup, Flight modes sets the logic of a mode with more than one range
+  (OR or AND), links a mode to another mode, and edits the adjustment ranges: while a channel is in a range, a
+  second channel changes a setting in flight, such as the rate profile.
+- **Betaflight mixer and arming:** Setup, Motors sets the frame (CLI `mixer`), the mixer type and the motor order
+  (`motor_output_reordering`). Setup, Summary and the Fly view show why a disarmed Betaflight board does not arm
+  (the arming flags of MSP_STATUS), or that it is ready to arm.
+- **Betaflight firmware versions and options:** The Firmware tab can build each version that the build server has
+  for the board, also older ones, and shows the build options of that version, preselected from the firmware on
+  the board.
+- **Betaflight backup restore:** Load from file of a `diff all` backup also offers the lines that are not settings
+  (`aux`, `adjrange`, `map`, `led`, `color`, `vtxtable`, `rxrange`, `beeper`, `mmix` and others): Oxide writes
+  them and saves.
+- **Betaflight Blackbox:** The Logs tab of a Betaflight board shows the flash and the SD card. It downloads the logs
+  in the flash into a `.bbl` file (MSP_DATAFLASH_READ), erases the flash, and restarts the board as a USB drive for
+  the logs on an SD card. It also has the Blackbox settings (device, sample rate, logging, debug values).
+- **Flight review of Blackbox logs:** The flight review reads Betaflight Blackbox logs (`.bbl`, `.bfl`, data
+  version 2): the gyro rates with their setpoints, battery, RC commands, motors, GPS track, the armed time and the
+  modes, events, and the filter review of the gyro with the filter settings of the log header.
+- **Betaflight motor test:** Setup, Motors turns one motor or all while its button is held, up to 20 % throttle,
+  after the check box "The propellers are off". The board thread stops the motors 0.3 s after the last request.
+
+- **Betaflight radio and modes:** Setup, Radio shows the channels of a Betaflight board live with their names
+  (roll, pitch, yaw, throttle, AUX) and sets the channel map (AETR1234 or TAER1234). Setup, Flight modes shows each
+  mode with its ranges on the AUX channels: a bar with the range and the live channel value, and the mode name in
+  green while the mode is on. The ranges can be added, changed and removed; Save writes them with MSP and saves
+  them without a restart. The board must be disarmed.
+
+- **Betaflight sensors:** Setup, Sensors shows the sensors that a Betaflight board found (gyro, accelerometer,
+  compass, barometer, GPS, rangefinder) with live values, and calibrates the accelerometer and the compass. The
+  barometer altitude, the GPS position and satellites, the rangefinder, the RC channels and the CPU load go to the
+  same places as for ArduPilot: with a GPS fix, the vehicle shows on the map.
+
+### Changed
+- **Betaflight:** Oxide sends no MAVLink to the port of a Betaflight board.
+- **Betaflight:** The board name shows as "Betaflight target". It is the board configuration in the firmware: a copy
+  of a board often uses the target of the original (for example an F4 V3S Plus with OMNIBUSF4SD).
+- **Betaflight:** The version of Betaflight 2025.12 and later shows as the release name (2026.6.2). Over MSP the
+  firmware sends 26.6.2.
+- **ESC settings:** Oxide changes no ESC settings until all ESCs are read and have the same firmware, version and
+  settings layout. A setting can have the same position and name in two firmwares, but another meaning. The ESC tab
+  tells which ESC has which firmware, and the ESC firmware tab tells which ESCs still need the file.
+
+### Fixed
+- **Betaflight:** The pitch showed reversed. Betaflight sends positive pitch for nose down, MAVLink for nose up.
+- **ESC settings:** On a Betaflight board, a new ESC session just after the previous one sometimes failed at once
+  with "Operation timed out". For up to 1 s after a session the board does not read USB. Oxide now tries again for
+  up to 10 s, and when the board does not read USB, the message tells you to wait and try again.
+- **ESC settings:** Before the end of a session, Oxide resets each ESC that it connected to, as the ESC configurators
+  do. Before, the ESCs stayed in their bootloader and got the motor signal as bootloader input. On a Betaflight
+  board this probably erased the layout tags of four BLHeli_S ESCs.
+- **ESC settings:** The session waits 4 s with idle signal lines before it connects to the first ESC. Before, the
+  first ESC often refused: the connect tries kept its firmware from going to the bootloader.
+- **ESC settings:** A BLHeli_S or Bluejay settings write failed with "no answer" on a Betaflight board. Betaflight
+  answers a page erase with the page address, and Oxide ignored that answer.
+- **Autoconnect:** A flight controller port that autoconnect opens gets no MAVLink before MAVLink comes in from it.
+  Betaflight takes some bytes of a MAVLink frame as commands: `#` opens its CLI and `R` restarts it in its
+  bootloader. A port without MAVLink for 3 s gets one MSP request; a port that is not Betaflight then gets MAVLink,
+  for example PX4 with `SYS_USB_AUTO` = 1, which starts MAVLink only when MAVLink comes in.
+
 ## [0.4.2] - 2026-12-12
 
 ### Fixed
@@ -770,6 +881,7 @@ The first release. The functions are not yet tested on real hardware. Refer to [
 - Under Wine, the Windows exe starts only with `WGPU_BACKEND=vulkan`.
 - More limits are in [TODO.md](https://github.com/Reutertu3/oxidegroundcontrol/blob/master/TODO.md), section 2.2.
 
+[0.5.0]: https://github.com/Reutertu3/oxidegroundcontrol/releases/tag/v0.5.0
 [0.4.2]: https://github.com/Reutertu3/oxidegroundcontrol/releases/tag/v0.4.2
 [0.4.1]: https://github.com/Reutertu3/oxidegroundcontrol/releases/tag/v0.4.1
 [0.4.0]: https://github.com/Reutertu3/oxidegroundcontrol/releases/tag/v0.4.0

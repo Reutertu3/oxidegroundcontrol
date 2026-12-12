@@ -8,7 +8,7 @@ use eframe::egui;
 use super::App;
 use crate::video::{Link, Video};
 
-const HELP: &str = "commands: video, apply, start, stop, maximize, restore, detach [messages], attach [messages], log, view NAME, review PATH, screenshot [PATH], help";
+const HELP: &str = "commands: video, apply, start, stop, maximize, restore, detach [messages], attach [messages], log, view NAME, refresh, review PATH, screenshot [PATH], help";
 
 /// The state of the debug socket in the app.
 pub struct Debug {
@@ -75,6 +75,50 @@ impl App {
                             self.setup_tab = super::setup::Tab::Osd;
                             Some(super::View::Setup)
                         }
+                        "radio" => {
+                            self.setup_tab = super::setup::Tab::Radio;
+                            Some(super::View::Setup)
+                        }
+                        "modes" => {
+                            self.setup_tab = super::setup::Tab::FlightModes;
+                            Some(super::View::Setup)
+                        }
+                        "tuning" => {
+                            self.setup_tab = super::setup::Tab::Tuning;
+                            Some(super::View::Setup)
+                        }
+                        "ports" => {
+                            self.setup_tab = super::setup::Tab::Ports;
+                            Some(super::View::Setup)
+                        }
+                        "firmware" => {
+                            self.setup_tab = super::setup::Tab::Firmware;
+                            Some(super::View::Setup)
+                        }
+                        "logs" => {
+                            self.setup_tab = super::setup::Tab::Logs;
+                            Some(super::View::Setup)
+                        }
+                        "vtx" => {
+                            self.setup_tab = super::setup::Tab::Vtx;
+                            Some(super::View::Setup)
+                        }
+                        "configuration" => {
+                            self.setup_tab = super::setup::Tab::Configuration;
+                            Some(super::View::Setup)
+                        }
+                        "power" => {
+                            self.setup_tab = super::setup::Tab::Power;
+                            Some(super::View::Setup)
+                        }
+                        "safety" => {
+                            self.setup_tab = super::setup::Tab::Safety;
+                            Some(super::View::Setup)
+                        }
+                        "motors" => {
+                            self.setup_tab = super::setup::Tab::Motors;
+                            Some(super::View::Setup)
+                        }
                         _ => None,
                     };
                     match view {
@@ -82,8 +126,12 @@ impl App {
                             self.view = v;
                             "view changed".into()
                         }
-                        None => "view fly|plan|setup|parameters|settings|hardware|osd".into(),
+                        None => "view fly|plan|setup|parameters|settings|hardware|osd|radio|modes|tuning|ports|configuration|power|safety|motors".into(),
                     }
+                }
+                "refresh" => {
+                    self.cmd(crate::manager::VehicleCmd::RequestParams);
+                    "parameters (Betaflight: settings) requested from the active vehicle".into()
                 }
                 "review" => {
                     let path: String = command.trim().strip_prefix("review").unwrap_or_default().trim().into();

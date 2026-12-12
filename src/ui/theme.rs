@@ -216,6 +216,10 @@ pub const RADIO_RIBBON: egui::Vec2 = egui::vec2(64.0, 4.0);
 /// Setup, ESC: the card of one ESC and the slider of a setting.
 pub const ESC_CARD: f32 = 150.0;
 pub const SETTING_SLIDER: f32 = 180.0;
+/// Setup, Modes of Betaflight: the bar of one activation range, 900 to 2100 µs.
+pub const MODE_RANGE_BAR: egui::Vec2 = egui::vec2(240.0, 12.0);
+/// A text setting of a Betaflight board in Setup, Configuration.
+pub const TEXT_FIELD: f32 = 160.0;
 /// Setup, OSD: the largest width of the OSD preview.
 pub const OSD_PREVIEW: f32 = 720.0;
 /// The video behind the OSD preview and its character grid, the same in both themes.

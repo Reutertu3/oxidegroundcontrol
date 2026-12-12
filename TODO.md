@@ -4,6 +4,47 @@ This file gives the tests that are necessary on real hardware. It also gives the
 
 The text follows ASD-STE100 (Simplified Technical English).
 
+## 0. Open first
+
+- **Betaflight: the remaining work (branch `dev-betaflight`), in this order.**
+  1. Hardware checks: done on 2026-12-09 on an OMNIBUSF4SD with Betaflight 4.5.2, without a receiver and
+     without ESCs. `OXIDE_WRITE=settings cargo test betaflight::hardware::write_setting_and_mode_and_back --
+     --ignored --nocapture` passed (a setting and a mode range, each changed and put back), and the tabs showed
+     the values of the board (`testing/debug.sh view NAME`). Still open: with a receiver, the live channels and a
+     mode switch; with ESCs and motors, propellers off, the motor test and the motor order.
+  2. OSD: done on 2026-12-09 (Setup, OSD). Still open: the OSD statistics (`osd_stat_*`), the timers and the
+     element variants (the bits above the profile bits).
+  3. VTX: done on 2026-12-09 (Setup, VTX), with the labels of the VTX table. The test board has an empty VTX table,
+     thus the band, channel and power lists were examined only with a unit test. Still open: an editor for the VTX
+     table (CLI `vtxtable`), and the LED strip (CLI `led` and `color`), lower priority.
+  4. Blackbox: done on 2026-12-09 (Setup, Logs, and the flight review). The test board has no flash and no SD
+     card: the download and the erase were examined only with the fake board, and the decoder with three public
+     logs of Betaflight 4.2 (not in the repository). Still open: a download and an erase on a board with a flash,
+     the USB drive mode with an SD card, a log of Betaflight 4.5 or 2025.12 (new encodings and fields), the
+     selection of one log of a file with more than one, and Huffman-compressed downloads.
+  5. Settings: done on 2026-12-09. Arrays are one parameter for each element (`acc_calibration[0]`), the profiles
+     that are not in use are `name@N` (from CLI `dump all`), the selection is `pid_profile` and `rate_profile`,
+     and the text settings are in Setup, Configuration. Not examined on hardware: a write of each of these.
+  6. Modes: done on 2026-12-09 (AND and OR, linked modes, adjustment ranges in Setup, Flight modes). The write of a
+     mode range with the logic and the link (7 bytes) operated on the test board (4.5.2). Not examined on hardware:
+     an adjustment write and a linked mode in flight.
+  7. Motors: done on 2026-12-09 (Setup, Motors: the frame, CLI `mixer`; the mixer type; the motor order,
+     `motor_output_reordering`). Not examined on hardware: a write of the order with motors.
+  8. Arming: done on 2026-12-09 (Setup, Summary and a card in Fly, from the MSP_STATUS flags). The test board
+     showed "No receiver signal", which is correct.
+  9. The other open items. Done on 2026-12-09: the version to build and the build options in the Firmware tab
+     (not flashed: the build and the flash of a chosen version were not examined), and the restore of the lines of
+     a `diff all` that are not settings (`aux`, `map`, `led`, `vtxtable` and others: Parameters, Load from file,
+     then a dialog). Still open: the pass-through case (below), read protection of the flash in the DFU flash
+     (it needs a board with read protection), and the WinUSB driver on Windows (it needs Windows).
+
+- **Betaflight pass-through right after a session.** Partly done on 2026-12-09: after an ESC session the board
+  sometimes does not read USB for up to 1 s, and a write times out after 5 ms. `Session::open` now tries again in
+  that case, and the message tells the user to wait. `betaflight::hardware::msp_after_esc_sessions` opened all 10
+  sessions. Still open: the case of 2026-12-08 with no answer to the 40 MSP SET_PASSTHROUGH tries (10 s) and no
+  write error. It did not occur again. If it occurs, examine it and give a correct message (not "Disarm the
+  vehicle").
+
 ## 1. Tests on real hardware
 
 The tests that follow were not done. The software was examined only with simulated vehicles (now in OxideSim), unit
@@ -195,7 +236,8 @@ Still to do:
 3. Write: power-cycle the ESCs after a write and make sure that the firmware uses the new setting. ArduPilot does
    not reset the ESCs when the session ends, so the firmware loads the new settings only when it starts again.
    On 2026-12-05 the beep volume of ESC 1 changed from 3 to 8: the read-back and a new read showed 8, and the other
-   ESCs did not change. A backup of all ESCs before the test is `4x_SEQURE_4IN1_F421_before_beep_test.bin`.
+   ESCs did not change. Since 2026-12-08 the session resets each ESC before the exit, so the firmware can start
+   with the new settings without a power cycle: make sure of this on hardware. A backup of all ESCs before the test is `4x_SEQURE_4IN1_F421_before_beep_test.bin`.
    Then all four ESCs to 0 and to 4 in one write each: after a power cycle the ESCs were silent, so the firmware
    uses the written settings. Done for the protocol layer; still to do in the user interface.
    After the disconnect, MAVLink comes back after about 4.5 s.
@@ -294,6 +336,71 @@ against a simulated u-blox receiver on a pseudo-terminal only.
     autopilot sends GPS_STATUS, make sure that the signal bars show.
 12. Start the F9P and the M8P base. Make sure that the GPS tab shows the satellites of the receiver (UBX-NAV-SAT).
 
+### 1.11 Betaflight
+
+The read-only check is `betaflight::hardware` (testing/README.md). On 2026-12-08 it operated on a DAKEFPVF722 with
+Betaflight 4.5.2 and a 4-in-1 ESC with four EFM8BB51 chips (BLHeli_S 16.7, layout B_X_20, settings at 0x3000):
+identification, attitude, armed state, battery, the pass-through, and MSP after the session. Two findings:
+
+- After the pass-through, Betaflight can take up to 3 s before it reads its USB port again. A board is now lost
+  only after 6 s without an answer.
+- The first ESC that a session connected to refused (4-way code 15), and the others then connected. Cause: an ESC
+  firmware jumps to its bootloader only after its signal line was idle for some time (about 3 s here), and each
+  connect try puts pulses on the line. The session now waits 4 s with idle lines before the first connect: then
+  all four ESCs connected at the first try. The refusals of ESC 1 on the MicoAir743 (1.6.1, AM32 step 3) have
+  probably the same cause.
+- In the earlier sessions, ESC 1 refused in most reads. After about ten read-only sessions, the
+  settings page of all four ESCs had changed: 0x3000 to 0x303F held BLHeli_S settings (some look like the
+  defaults), and 0x3040 to 0x307F, where the layout and MCU tags were, was empty (0xFF). Nothing else was connected
+  to the board. Probable cause: Oxide did not send the 4-way device reset before the exit, so the ESCs stayed in
+  their bootloader while Betaflight sent DShot again. The configurators reset each ESC. Oxide now does the same
+  (ArduPilot too), and the fake flight controller of `esc::tests` fails when an ESC stays in its bootloader.
+  Still to do: confirm on hardware that the page does not change after many sessions (two dumps of ESC 2 with
+  the reset were the same). Restore the tags of the four ESCs (3.2, step 3).
+- Flash dumps of the four ESCs (`esc::hardware::dump_flash`, in `esc-backups`): all four are the same. Firmware
+  code at 0x0000 to 0x155F, a jump to it at 0x2FFD, the settings page at 0x3000. The bootloader refuses reads
+  from 0x3800. The bootloader itself is at 0xF000 (ESC configurator, Hardware/Silabs.js; the release files have it
+  there too).
+
+1. Connect a Betaflight 4.4 or 4.5 board by USB. Make sure that the vehicle shows after about 3 s, with the board
+   name, the firmware version, the attitude and the battery voltage. Make sure that the board does not go to its
+   bootloader or to the CLI.
+2. Arm the board with the propellers removed (for example with a switch and `set small_angle = 180`). Make sure that
+   the vehicle shows as armed. Betaflight puts ARM as bit 0 of the flight mode flags of MSP_STATUS.
+3. Setup, ESC, with the battery connected and the propellers removed: connect and read BLHeli_S, Bluejay and AM32
+   ESCs. Read the settings page before and after ten sessions and compare it (refer to the finding above). Make sure that the values agree with the ESC configurator. Disconnect: the attitude must continue.
+4. Write one setting, power-cycle and read again.
+5. Connect an ArduPilot board and a PX4 board by USB. Make sure that they connect as before. If one of them sends no
+   MAVLink for 3 s, the probe asks it for MSP: ArduPilot answers with the variant ARDU. Make sure that Oxide then
+   shows no Betaflight vehicle and connects with MAVLink.
+6. PX4 with `SYS_USB_AUTO` = 1: make sure that the vehicle connects after the probe (about 4 s).
+7. INAV: the probe gets the variant INAV. Oxide shows nothing. Decide if INAV is in scope.
+8. Firmware tab, Betaflight: done on 2026-12-09 for the build path (`betaflight::hardware::flash_stable`, the code of
+   the tab without the UI): the DAKEFPVF722 went from 4.5.2 to 2026.6.2 Stable in 112 s (35 s build, 52 s erase,
+   write and read-back). The build had the 11 options of the old firmware. The settings stayed: the `diff all`
+   after the flash differs only by the new empty `battery_profile` lines. Still to do: the same flash with the button
+   in the tab, and a local .hex file with the procedure "unplug, push Flash, hold the boot button, connect".
+9. Setup, Sensors on a Betaflight board: done read-only on 2026-12-09 (OMNIBUSF4SD, 4.5.2): gyro, accelerometer
+   and barometer found with live values, no compass, GPS or rangefinder. Accelerometer calibration
+   (`betaflight::hardware::calibrate_level`), board level: the accelerometer went from -0.010, -0.007, 1.016 g to
+   0, 0, 1.000 g. The attitude showed -0.1° roll and +1.2° pitch (Oxide sign) after it, probably because of a gyro offset of
+   12 deg/s (the board started while it moved). Still to do: the attitude after a start at rest, a board with a
+   compass (30 s calibration) and a board with GPS (position on the map, satellites).
+10. Parameters view on a Betaflight board: read done on 2026-12-09 (OMNIBUSF4SD, 4.5.2,
+   `betaflight::hardware::read_all_settings` and `testing/debug.sh refresh`): 573 settings in 0.66 s, 162
+   selection lists, 133 profile settings. The board restarted after `exit noreboot` (4.5.2 does not know it) and
+   answered MSP again after 5 s on the same link. Still to do: a write on hardware (one setting, then back), and a
+   read without a restart on Betaflight 4.5.4 or 2025.12.
+11. Setup, Radio and Flight modes on a Betaflight board: read done on 2026-12-09 (OMNIBUSF4SD, 4.5.2, no receiver):
+   the channel map AETR1234, 16 channels, the mode names and IDs (MSP version 2: the names of 32 modes are longer
+   than 255 bytes) and 20 empty range slots. Still to do: with a receiver, the live bars and a mode that goes on with
+   its switch; a save of a range and of the channel map on hardware.
+12. Setup, Tuning, Ports, Configuration, Power, Safety and Motors on a Betaflight board: tested only with the
+   fake board. Still to do: the look of each tab on hardware (`testing/debug.sh view tuning|ports|configuration`),
+   a write of the hardware test `betaflight::hardware::write_setting_and_mode_and_back`, a simplified tuning
+   slider on hardware, and the motor test with ESCs and motors without propellers. Known limit: Betaflight has no
+   timeout for MSP_SET_MOTOR, so a motor keeps its speed when Oxide stops during a test.
+
 ## 2. Work that is not done
 
 ### 2.1 Missing functions
@@ -342,11 +449,63 @@ do the work of QGroundControl. Still to do:
 - MAVLink signing (SETUP_SIGNING), for ArduPilot and for PX4.
 - A log browser: charts of each field of a DataFlash or ULog file. The flight review shows a fixed set of charts.
 
-### 3.2 Other planned features
+### 3.2 ESC firmware
+
+Flash ESC firmware through the pass-through of ArduPilot and Betaflight: Bluejay and AM32, and BLHeli_S 16.7 only
+to go back from Bluejay or to repair an ESC. Not BLHeli_32 (closed, not distributable) and not BLHeli (Atmel,
+obsolete). The firmware with the wrong target can switch the two transistors of a motor phase on together and
+burn the ESC. Thus:
+
+- The flash has its own tab in Setup ("ESC firmware"), apart from the ESC settings. It shows "HIGHLY EXPERIMENTAL"
+  and "DANGEROUS" in the warning colour, and tells the risk before each step: a wrong or interrupted flash can make
+  an ESC unserviceable or burn it. Each flash needs its own confirmation, with the propellers removed.
+- Flash only when the layout tag in the ESC agrees with the target of the file. An ESC without a tag needs a
+  separate recovery procedure with a manual target and a confirmation.
+- Before each change, read the whole flash into a backup (`Session::read_flash`, done).
+- Never erase or write the bootloader area. An interrupted flash then leaves an ESC that can be flashed again,
+  except in two short windows of the order of the ESC configurator (`silabs_flash_plan`, tested step by step).
+- Read back each page after the write. Still to do: keep the settings that have the same meaning in the two
+  firmwares (the motor direction first). Now the settings go back to the defaults of the firmware.
+- Release files: Bluejay and AM32 from their GitHub releases, BLHeli_S 16.7 from its repository. Still to do: a
+  download in the tab, and a copy in the data folder for operation without network. Now the user picks a file.
+
+Steps, each one with a test against the fake flight controller (`esc::tests`) before hardware:
+
+1. Read-only dump of the flash: done (`esc::hardware::dump_flash`), on the four EFM8BB51 ESCs of 1.11.
+2. Intel HEX reader, target from the file name and from the tags in the file: done (`ihex`, `esc::silabs_hex`).
+   The official `B_X_20_REV16_7.HEX` agrees with the dumps of 1.11, except for the erased tags and the byte at
+   0x300c.
+3. Restore the settings page of an ESC from a release file of its target (the test ESCs of 1.11 lost their tags).
+   Done on the fake (`Job::restore_tags`, `esc::hardware::restore_tags`): the code of the ESC must be the code of
+   the file, the tags must be erased, and the settings of the ESC stay. Done on the four test ESCs (2026-12-08):
+   only the 48 tag bytes changed. The first try found that Oxide ignored the erase answer of a real flight
+   controller (each BLHeli_S settings write failed). In that try the ESC did not erase its page.
+4. Flash Bluejay on one test ESC, then BLHeli_S 16.7 again: done (2026-12-08, `esc::hardware::flash_firmware`,
+   Betaflight). ESC 1 got Bluejay 0.21.0 (B_X_20, 48 kHz), then BLHeli_S 16.7; after each flash, the dump was
+   the same as the file. A flash takes 15 s after the 14 s backup. The audit found that the jump of the
+   configurator goes to the bootloader at 0xF000 on the EFM8BB51, not to 0x3800. Still to do: a flash from the
+   tab on hardware: done (2026-12-08, Betaflight): all four ESCs to Bluejay 0.21.0, then all four back to
+   BLHeli_S 16.7, one at a time; after each run, the dump of each ESC was the same as the file. Still to do: on
+   ArduPilot.
+5. AM32 on the AM32 ESC of the MicoAir743 (the ARM order of the configurator: "FLASH FAIL" in the settings,
+   pages from 0x1000, then the settings).
+
+### 3.3 Other planned features
 
 The README roadmap gives these features. They have no design yet.
 
-- Betaflight over MSP: setup, ESC settings, OSD, Blackbox logs in the flight review, firmware. `src/esc.rs` has
-  the MSP v1 frames.
+- Betaflight over MSP (branch `dev-betaflight`). Done: the board detection, the attitude, battery and armed state,
+  the ESC pass-through, the sensors (IMU, barometer, GPS, rangefinder, RC channels) and the accelerometer and
+  compass calibration (`src/msp.rs`, `src/betaflight.rs`), the settings in the Parameters view (CLI), the radio
+  channels with the channel map and the mode ranges. With a GPS
+  fix, the vehicle shows on the map. Still to
+  do: the hardware tests in 1.11, the text and array settings (`name`, `acc_calibration`), the settings of the PID
+  and rate profiles that are not in use, the mode logic (AND, OR) and linked modes, the adjustment ranges, the PID and rate
+  profile selection, the motor order and the mixer,
+  the OSD, Blackbox logs in the flight review, the sensor chip names (CLI `sensor_hardware`, only outside the
+  polls) and the accelerometer trim (MSP_ACC_TRIM).
+- Betaflight firmware flash: done in the Firmware tab (2026-12-09), flashed on hardware (refer to 1.11, step 8). Still to do: restore the whole saved `diff all` through the CLI after a flash (now Load from file in Parameters
+  restores only its `set` lines of the profiles in use; `feature`, `serial`, `aux` and the other lines need the
+  Betaflight CLI), read protection (now the erase fails with a message), and the WinUSB driver on Windows.
 - A flight logbook, preflight checklists, Remote ID and ArduPilot Lua scripts (upload with MAVLink FTP).
 - A macOS package.

@@ -12,6 +12,16 @@ ASD-STE100 (Simplified Technical English).
 | [debug.sh](debug.sh) | Sends a command to a running debug build (`cargo run`) and prints the answer | No |
 | `cargo test hardware::read_escs -- --ignored` | Reads the ESCs through the flight controller | No |
 | `cargo test hardware::write_beep_volume -- --ignored` | Changes the beep volume of one ESC | Yes: one byte |
+| `cargo test betaflight::hardware -- --ignored` | Identifies a Betaflight board, polls it, reads its ESCs | No |
+| `OXIDE_ESC=2 cargo test hardware::dump_flash -- --ignored` | Reads the whole flash of one ESC into `esc-backups` | No |
+| `OXIDE_CYCLES=5 cargo test hardware::msp_after_esc_sessions -- --ignored --nocapture` | Opens ESC sessions on a Betaflight board one after the other and shows how soon MSP and the pass-through operate again | No |
+| `OXIDE_DFU=read cargo test betaflight::hardware::dfu_read_only -- --ignored --nocapture` | Saves the Betaflight settings, restarts the board into DFU, reads the flash, then starts the firmware again | No: two restarts |
+| `OXIDE_DFU=flash cargo test betaflight::hardware::flash_stable -- --ignored --nocapture` | Flashes the newest Betaflight Stable with the options of the board, as the Firmware tab does (settings backup first) | **Yes: the firmware** |
+| `cargo test betaflight::hardware::read_all_settings -- --ignored --nocapture` | Reads all settings with the CLI and measures when MSP answers again | No: Betaflight before 4.5.4 restarts |
+| `OXIDE_WRITE=settings cargo test betaflight::hardware::write_setting_and_mode_and_back -- --ignored --nocapture` | Changes gyro_calib_duration by 5 and back, and adds a BEEPER range on AUX 4 and removes it; each step read back | **Yes, then back:** restarts |
+| `OXIDE_CAL=acc cargo test betaflight::hardware::calibrate_level -- --ignored --nocapture` | Calibrates the accelerometer of a Betaflight board that is level and still | **Yes: the calibration** |
+| `OXIDE_WRITE=restore-tags OXIDE_HEX=<file> OXIDE_ESC=1 cargo test hardware::restore_tags -- --ignored` | Saves the whole flash, then puts the tags of a BLHeli_S release file back into one ESC | **Yes** |
+| `OXIDE_WRITE=flash OXIDE_HEX=<file> OXIDE_ESC=1 cargo test hardware::flash_firmware -- --ignored` | Saves the whole flash, then flashes a BLHeli_S or Bluejay file into one ESC | **Yes: the firmware** |
 | `OXIDE_WFB=usb:3-2.4.1:161 cargo test wfb::tests::receive_on_hardware -- --ignored --nocapture` | Receives an OpenIPC camera for 30 s with the built-in RTL8812AU driver (the USB port as in Settings; needs the udev rule of the README) | No |
 | `APPIMAGE=$PWD/target/debug/oxide-gcs OXIDE_WFB=wlan1:161 cargo test wfb::tests::receive_on_hardware -- --ignored --nocapture` | Receives an OpenIPC camera for 30 s through the kernel driver (polkit password, adapter to monitor mode). Run `cargo build` first. | No |
 | `cargo test video::tests::gpu_scale_on_hardware -- --ignored` | Decodes a VA-API test stream through the video pipeline and checks the GPU scale to the drawn width and no copy for a hidden video (needs VA-API) | No |
@@ -30,7 +40,8 @@ started:
 | `testing/debug.sh start`, `stop` | Pushes Start or Stop of the video panel (OpenIPC with a kernel driver: polkit password) |
 | `testing/debug.sh maximize`, `restore`, `detach`, `attach` | Changes the video panel as the buttons do; `detach messages` and `attach messages` change the messages panel |
 | `testing/debug.sh log` | Opens or closes the diagnostic log window |
-| `testing/debug.sh view NAME` | Shows the view `fly`, `plan`, `setup`, `parameters` or `settings`; `hardware` shows Setup, Optional hardware, and `osd` shows Setup, OSD |
+| `testing/debug.sh view NAME` | Shows the view `fly`, `plan`, `setup`, `parameters` or `settings`; `hardware` shows Setup, Optional hardware, `osd` shows Setup, OSD, `radio`, `modes`, `tuning`, `ports`, `configuration`, `power`, `safety`, `motors`, `vtx`, `logs` and `firmware` the Setup tab of that name |
+| `testing/debug.sh refresh` | Reads all parameters of the active vehicle again, as Refresh does. A Betaflight board before 4.5.4 restarts after it |
 | `testing/debug.sh review PATH` | Makes the flight review of the log at PATH and opens it, as a dropped file does. Set `BROWSER=true` before `cargo run` to not open a browser |
 | `testing/debug.sh screenshot [PATH]` | Saves the window as PNG (default: `$XDG_RUNTIME_DIR/oxide-gcs-screenshot.png`) |
 
@@ -154,6 +165,12 @@ OXIDE_ESC=4 OXIDE_ESC_VOLUME=4 cargo test hardware::write_beep_volume -- --ignor
 ```
 
 Run one hardware test at a time. If ESC 1 refuses (code 15), run the test again: refer to TODO.md, section 1.6.1.
+
+A Betaflight board: identify it, poll it for 2 s and read the ESCs. The test only reads, and it sends no MAVLink:
+
+```sh
+cargo test betaflight::hardware -- --ignored --nocapture
+```
 Do the other hardware steps in [TODO.md](../TODO.md), section 1.6.1.
 
 ### NTRIP checks

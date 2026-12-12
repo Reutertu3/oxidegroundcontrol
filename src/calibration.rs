@@ -134,9 +134,35 @@ impl Calibration {
         (cal, msg)
     }
 
+    /// Betaflight: the board calibrates by itself after one MSP command and tells nothing until it is done. The board
+    /// thread shows the time that it takes.
+    pub fn betaflight(sensor: Sensor) -> Self {
+        Self {
+            sensor,
+            state: CalState::Running,
+            progress: 0,
+            instruction: match sensor {
+                Sensor::Compass => "Turn the vehicle around all axes for 30 s, away from metal.".into(),
+                _ => "Keep the vehicle level and still.".into(),
+            },
+            sides: None,
+            current_side: None,
+            awaiting_position: None,
+            compasses: BTreeMap::new(),
+            saving: false,
+            target: Target::default(),
+            firmware: Firmware::Betaflight,
+        }
+    }
+
     /// Running or waiting for Accept: Cancel is possible.
     pub fn running(&self) -> bool {
         matches!(self.state, CalState::Running | CalState::Review)
+    }
+
+    /// Betaflight has no command to stop a calibration.
+    pub fn can_cancel(&self) -> bool {
+        self.running() && self.firmware != Firmware::Betaflight
     }
 
     /// ArduPilot compass: saves the offsets of the review.

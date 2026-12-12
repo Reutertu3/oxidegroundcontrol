@@ -307,6 +307,24 @@ impl ParamStore {
         self.pending.contains_key(name)
     }
 
+    /// Replaces all parameters with ones that came another way than MAVLink (the Betaflight CLI).
+    pub fn replace(&mut self, params: BTreeMap<String, Param>) {
+        self.total = params.len() as u16;
+        self.received = vec![true; params.len()];
+        self.params = params;
+        self.loading = false;
+        self.pending.clear();
+        self.results.clear();
+    }
+
+    /// The outcome of a write that went another way than MAVLink. A written value becomes the value of the parameter.
+    pub fn set_result(&mut self, name: &str, state: WriteState, value: Option<f64>) {
+        if let (Some(p), Some(v)) = (self.params.get_mut(name), value) {
+            p.value = v;
+        }
+        self.results.insert(name.to_string(), state);
+    }
+
     pub fn write_state(&self, name: &str) -> Option<WriteState> {
         if self.pending.contains_key(name) {
             return Some(WriteState::Pending);

@@ -503,74 +503,77 @@ pub fn render(log: &FlightLog, name: &str) -> String {
         h += "</table>";
     }
 
-    h += "<h2>MagFit</h2>";
-    match review::magfit(log, &armed) {
-        Some(f) => {
-            let _ = write!(
-                h,
-                "<p class=note>Compass 1 against the earth field of the EKF ({} {}), turned into the body frame \
+    // Betaflight has no EKF earth field.
+    if log.format != super::Format::Blackbox {
+        h += "<h2>MagFit</h2>";
+        match review::magfit(log, &armed) {
+            Some(f) => {
+                let _ = write!(
+                    h,
+                    "<p class=note>Compass 1 against the earth field of the EKF ({} {}), turned into the body frame \
                  with the attitude. {} samples while armed. The fit finds a constant bias and a part that changes \
                  with the {}.</p><table><tr><th></th><th class=num>X</th><th class=num>Y</th><th class=num>Z</th></tr>",
-                num(f.earth),
-                f.unit,
-                f.samples,
-                if f.interference == "A" {
-                    "battery current"
-                } else {
-                    "throttle"
+                    num(f.earth),
+                    f.unit,
+                    f.samples,
+                    if f.interference == "A" {
+                        "battery current"
+                    } else {
+                        "throttle"
+                    }
+                );
+                let row = |label: &str, v: [f64; 3]| {
+                    format!(
+                        "<tr><td>{label}</td><td class=num>{}</td><td class=num>{}</td><td class=num>{}</td></tr>",
+                        num(v[0]),
+                        num(v[1]),
+                        num(v[2])
+                    )
+                };
+                h += &row(&format!("Bias ({})", f.unit), f.bias);
+                h += &row(&format!("For each {} ({})", f.interference, f.unit), f.per_unit);
+                let _ = write!(
+                    h,
+                    "</table><p>Error (RMS): {} {u} before the fit, {} {u} after it.</p><ul class=find>",
+                    num(f.rms.0),
+                    num(f.rms.1),
+                    u = f.unit
+                );
+                for s in &f.suggestions {
+                    let _ = write!(h, "<li>{}</li>", esc(s));
                 }
-            );
-            let row = |label: &str, v: [f64; 3]| {
-                format!(
-                    "<tr><td>{label}</td><td class=num>{}</td><td class=num>{}</td><td class=num>{}</td></tr>",
-                    num(v[0]),
-                    num(v[1]),
-                    num(v[2])
-                )
-            };
-            h += &row(&format!("Bias ({})", f.unit), f.bias);
-            h += &row(&format!("For each {} ({})", f.interference, f.unit), f.per_unit);
-            let _ = write!(
-                h,
-                "</table><p>Error (RMS): {} {u} before the fit, {} {u} after it.</p><ul class=find>",
-                num(f.rms.0),
-                num(f.rms.1),
-                u = f.unit
-            );
-            for s in &f.suggestions {
-                let _ = write!(h, "<li>{}</li>", esc(s));
+                h += "</ul>";
+                let [a, b, c] = f.length;
+                let p = Plot {
+                    title: "Field length".into(),
+                    unit: f.unit.into(),
+                    axis: Axis::Time,
+                    lines: vec![
+                        review::Line {
+                            name: "Measured".into(),
+                            s: a,
+                            dashed: false,
+                        },
+                        review::Line {
+                            name: "With the fit".into(),
+                            s: b,
+                            dashed: false,
+                        },
+                        review::Line {
+                            name: "Earth field (EKF)".into(),
+                            s: c,
+                            dashed: false,
+                        },
+                    ],
+                    marks: Vec::new(),
+                };
+                h += &chart_of(&p, x, &bands);
             }
-            h += "</ul>";
-            let [a, b, c] = f.length;
-            let p = Plot {
-                title: "Field length".into(),
-                unit: f.unit.into(),
-                axis: Axis::Time,
-                lines: vec![
-                    review::Line {
-                        name: "Measured".into(),
-                        s: a,
-                        dashed: false,
-                    },
-                    review::Line {
-                        name: "With the fit".into(),
-                        s: b,
-                        dashed: false,
-                    },
-                    review::Line {
-                        name: "Earth field (EKF)".into(),
-                        s: c,
-                        dashed: false,
-                    },
-                ],
-                marks: Vec::new(),
-            };
-            h += &chart_of(&p, x, &bands);
-        }
-        None => {
-            h += "<p class=note>No fit: the log needs compass, attitude and EKF earth field data (ArduPilot MAG, \
+            None => {
+                h += "<p class=note>No fit: the log needs compass, attitude and EKF earth field data (ArduPilot MAG, \
                   ATT, XKF2; PX4 vehicle_magnetometer, vehicle_attitude, estimator_states) and at least 100 samples \
                   while armed.</p>";
+            }
         }
     }
 

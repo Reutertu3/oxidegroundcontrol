@@ -1,4 +1,5 @@
-//! Flashing PX4 and ArduPilot `.px4`/`.apj` images through the PX4 serial bootloader.
+//! Flashing PX4 and ArduPilot `.px4`/`.apj` images through the PX4 serial bootloader, and Betaflight `.hex` files
+//! through the STM32 DFU bootloader.
 
 use std::io::{self, Read, Write};
 use std::path::Path;
@@ -150,16 +151,19 @@ pub enum Stage {
     Downloading(String),
     /// More than one firmware fits the board. The user selects one with `Flash::choose`.
     Choose(Vec<Candidate>),
+    /// Betaflight: saving the settings and restarting the board into its DFU bootloader.
+    Rebooting,
     Erasing,
     Programming(f32),
     Verifying,
-    Done,
+    /// With a note for the user, for example where the settings backup is.
+    Done(String),
     Failed(String),
 }
 
 impl Stage {
     pub fn finished(&self) -> bool {
-        matches!(self, Stage::Done | Stage::Failed(_))
+        matches!(self, Stage::Done(_) | Stage::Failed(_))
     }
 }
 
@@ -244,6 +248,31 @@ fn flash<P: Read + Write>(
 pub enum Source {
     File(Image),
     Release(Stack, Channel),
+    Betaflight {
+        firmware: Betaflight,
+        /// For a connected board: saves its settings (CLI `diff all`) and restarts it into DFU. Without it, the
+        /// user starts the bootloader (boot button).
+        reboot: Option<Reboot>,
+    },
+}
+
+pub type Reboot = Box<dyn FnOnce() -> Result<String, String> + Send>;
+
+pub enum Betaflight {
+    /// A build for the target: `release`, else the newest release of `channel`; with the `options`, else the options
+    /// of these keys (MSP_BUILD_INFO).
+    Build {
+        target: String,
+        channel: Channel,
+        keys: Vec<u16>,
+        release: Option<String>,
+        options: Option<Vec<String>>,
+    },
+    /// A local HEX file. `target` is the board that is connected, if any.
+    Hex {
+        data: std::collections::BTreeMap<u32, u8>,
+        target: Option<String>,
+    },
 }
 
 pub struct Flash {
@@ -276,9 +305,12 @@ pub fn start(source: Source, ctx: egui::Context) -> Arc<Flash> {
             *shared.stage.lock().unwrap() = s;
             ctx.request_repaint_after(crate::FRAME);
         };
-        let result = run(source, &shared, &set);
+        let result = match source {
+            Source::Betaflight { firmware, reboot } => run_betaflight(firmware, reboot, &set),
+            source => run(source, &shared, &set).map(|()| String::new()),
+        };
         set(match result {
-            Ok(()) => Stage::Done,
+            Ok(note) => Stage::Done(note),
             Err(e) => Stage::Failed(e),
         });
     });
@@ -286,6 +318,9 @@ pub fn start(source: Source, ctx: egui::Context) -> Arc<Flash> {
 }
 
 fn run(source: Source, shared: &Flash, set: &dyn Fn(Stage)) -> Result<(), String> {
+    if matches!(source, Source::Release(Stack::Betaflight, _)) {
+        return Err("Betaflight firmware needs the DFU bootloader".into());
+    }
     let manifest = match source {
         Source::Release(Stack::ArduPilot(_), _) => {
             set(Stage::Downloading("the ArduPilot firmware list".into()));
@@ -302,6 +337,7 @@ fn run(source: Source, shared: &Flash, set: &dyn Fn(Stage)) -> Result<(), String
             None
         }
         Source::Release(stack, channel) => Some((stack, channel)),
+        Source::Betaflight { .. } => return Err("Betaflight firmware needs the DFU bootloader".into()),
     };
     let mut image = |board: u32| -> Result<Image, String> {
         let Some((stack, channel)) = release else {
@@ -339,6 +375,105 @@ fn run(source: Source, shared: &Flash, set: &dyn Fn(Stage)) -> Result<(), String
         Image::parse(&text)
     };
     find_and_flash(&mut image, &mut |s| set(s))
+}
+
+/// True when the firmware has the board name of the target in it. Betaflight puts it in the firmware with the board
+/// configuration.
+fn betaflight_target_in(image: &std::collections::BTreeMap<u32, u8>, target: &str) -> bool {
+    let bytes: Vec<u8> = image.values().copied().collect();
+    !target.is_empty() && bytes.windows(target.len()).any(|w| w == target.as_bytes())
+}
+
+pub(crate) fn run_betaflight(
+    firmware: Betaflight,
+    reboot: Option<Reboot>,
+    set: &dyn Fn(Stage),
+) -> Result<String, String> {
+    let mut notes = Vec::new();
+    let (image, target) = match firmware {
+        Betaflight::Build {
+            target,
+            channel,
+            keys,
+            release,
+            options,
+        } => {
+            set(Stage::Downloading("the Betaflight release list".into()));
+            let releases = releases::betaflight_releases(&target)?;
+            let release = match release {
+                Some(r) => releases::betaflight_listed(&releases)
+                    .into_iter()
+                    .find(|x| x.release == r)
+                    .ok_or_else(|| format!("The build server does not build Betaflight {r} for {target}."))?,
+                None => releases::betaflight_pick(&releases, channel)
+                    .ok_or_else(|| format!("The build server has no {channel:?} release for {target}."))?,
+            }
+            .release
+            .clone();
+            let what = format!("Betaflight {release} for {target}");
+            set(Stage::Downloading(format!("{what} (the build server builds it)")));
+            let (hex, missing) = releases::betaflight_build(&target, &release, &keys, options.as_deref(), &|status| {
+                set(Stage::Downloading(format!("{what} (build {status})")));
+            })?;
+            if !missing.is_empty() {
+                notes.push(format!(
+                    "Betaflight {release} does not have {} build options of the old firmware (keys {missing:x?}).",
+                    missing.len()
+                ));
+            }
+            (crate::ihex::parse(&hex)?, Some(target))
+        }
+        Betaflight::Hex { data, target } => (data, target),
+    };
+    if let Some(target) = &target
+        && !betaflight_target_in(&image, target)
+    {
+        return Err(format!(
+            "The firmware is not for {target}. Oxide did not change the board."
+        ));
+    }
+    if let Some(reboot) = reboot {
+        set(Stage::Rebooting);
+        let diff = reboot()?;
+        let dir = crate::diag::data_dir()
+            .ok_or("Oxide found no folder for the settings backup.")?
+            .join("betaflight-backups");
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        let path = dir.join(format!("{}_{secs}.txt", target.as_deref().unwrap_or("board")));
+        std::fs::create_dir_all(&dir)
+            .and_then(|()| std::fs::write(&path, diff))
+            .map_err(|e| format!("Cannot save the settings backup {}: {e}", path.display()))?;
+        notes.push(format!(
+            "The settings before the flash (CLI diff all) are in {}.",
+            path.display()
+        ));
+    }
+    set(Stage::Searching);
+    let deadline = Instant::now() + FIND_TIMEOUT;
+    let mut device = loop {
+        match crate::dfu::Device::find() {
+            Some(found) => break found?,
+            None if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(200)),
+            None => {
+                return Err(
+                    "No DFU bootloader found. Hold the boot button of the board while you connect it, then push \
+                     Flash again."
+                        .into(),
+                );
+            }
+        }
+    };
+    let (pages, transfer) = (device.pages.clone(), device.transfer);
+    crate::dfu::flash(&mut device, &pages, transfer, &image, &mut |step| {
+        set(match step {
+            crate::dfu::Step::Erasing(_) => Stage::Erasing,
+            crate::dfu::Step::Writing(f) => Stage::Programming(f),
+            crate::dfu::Step::Verifying(_) => Stage::Verifying,
+        })
+    })?;
+    Ok(notes.join(" "))
 }
 
 fn find_and_flash(

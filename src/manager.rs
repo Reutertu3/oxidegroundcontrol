@@ -10,13 +10,14 @@ use eframe::egui;
 use mavlink::dialects::ardupilotmega::{self as apm, MavCmd, MavMessage, MavResult, MavSeverity};
 use mavlink::{MavHeader, MavlinkVersion, Message};
 
-use crate::calibration::{Calibration, Sensor};
+use crate::calibration::{CalState, Calibration, Sensor};
 use crate::comms::{self, LinkHandle, LinkInfo, LinkKind, PortInfo};
 use crate::joystick::{self, ButtonAction, Joystick, Sticks};
 use crate::logs::Logs;
 use crate::mission::{Kind, Outcome, PlanItem, Transfer};
+use crate::param_meta::MetaMap;
 use crate::param_meta::Px4Docs;
-use crate::params::ParamStore;
+use crate::params::{ParamStore, WriteState};
 use crate::vehicle::{Firmware, Target, Vehicle};
 
 const HEARTBEAT_PERIOD: Duration = Duration::from_secs(1);
@@ -29,6 +30,8 @@ const PORT_SETTLE: Duration = Duration::from_millis(1500);
 const UDP_DEFAULT_PORT: u16 = 14550;
 /// A vehicle that lost its link while disarmed is removed after this time. One that was armed stays until the
 /// operator removes it.
+/// The motor test of a Betaflight board stops when the UI did not ask for it for this time.
+const MOTOR_TEST_HOLD: Duration = Duration::from_millis(300);
 const LOST_REMOVE_AFTER: Duration = Duration::from_secs(60);
 const ARDUPILOT_STREAM_HZ: u16 = 4;
 const GCS_SYSTEM_ID: u8 = 255;
@@ -42,6 +45,9 @@ const CAMERA_POLL: Duration = Duration::from_secs(2);
 const CAMERA_TRIES: u8 = 5;
 const CAMERA_INFORMATION: f32 = 259.0;
 const CAMERA_CAPTURE_STATUS: f32 = 262.0;
+/// A flight controller port without MAVLink for this time gets an MSP probe. ArduPilot and PX4 send MAVLink on USB
+/// at once.
+const MSP_PROBE_AFTER: Duration = Duration::from_secs(3);
 
 pub enum VehicleCmd {
     Arm(bool),
@@ -80,10 +86,29 @@ pub enum Command {
     /// Experimental: open the ESC pass-through on the serial link of this vehicle and read the AM32 settings.
     /// MAVLink on that link pauses until [`Command::EscDisconnect`].
     EscConnect(u8),
+    /// Motor test of this Betaflight vehicle: the value of each motor (1000 to 2000). Send it again at least each
+    /// 300 ms; without it the board thread stops all motors.
+    BetaflightMotors(u8, Vec<u16>),
+    /// Writes mode range slots (by index) and a new channel map to this Betaflight vehicle, then saves them.
+    BetaflightModes(
+        u8,
+        Vec<(u8, crate::msp::ModeRange)>,
+        Vec<(u8, crate::msp::Adjustment)>,
+        Option<Vec<u8>>,
+    ),
+    /// A Blackbox action on this Betaflight vehicle.
+    BetaflightBlackbox(u8, BlackboxCmd),
+    /// Runs CLI lines on this Betaflight vehicle (a text setting, the `aux` or `led` lines of a backup) and saves.
+    BetaflightCli(u8, Vec<String>),
+    /// Saves the settings of this Betaflight vehicle (CLI `diff all`) and restarts it into its DFU bootloader. The
+    /// answer is the settings text.
+    BetaflightBootloader(u8, Sender<Result<String, String>>),
     /// Read the settings of the connected ESCs again.
     ReadEscs,
     /// Write AM32 ESC settings to the connected ESCs, then show them as read back.
     WriteEscs(Vec<crate::esc::Job>),
+    /// Highly experimental: flash a BLHeli_S or Bluejay file into one connected ESC (by its index).
+    FlashEsc(u8, Box<crate::esc::SilabsFirmware>),
     EscDisconnect,
     RemoveLink(u32),
     SetAutoconnect {
@@ -128,8 +153,14 @@ pub struct VehicleCtx {
     queued: Vec<Kind>,
     pub calibration: Option<Calibration>,
     pub logs: Logs,
-    /// The parameter documentation of a PX4 vehicle.
+    /// The parameter documentation of a PX4 vehicle, or of the settings of a Betaflight board.
     pub px4_docs: Px4Docs,
+    /// The modes, ranges and channel map of a Betaflight board.
+    pub betaflight_modes: Option<crate::betaflight::Modes>,
+    /// The flash chip and the SD card of a Betaflight board, as last read.
+    pub blackbox_storage: Option<crate::msp::Storage>,
+    /// A flash download: the bytes read and the bytes to read.
+    pub blackbox_progress: Option<(u32, u32)>,
     /// The RAM of an ArduPilot vehicle, read when the setup summary shows.
     pub memory: crate::sensors::MemoryRead,
     transfer: Option<Transfer>,
@@ -323,6 +354,8 @@ struct Worker {
     /// Ports the user closed; autoconnect skips them until they are unplugged.
     ignored_ports: HashSet<String>,
     last_scan: Option<Instant>,
+    /// Links of Betaflight boards that can restart after a CLI session, and until when their port can be away.
+    restarts: HashMap<u32, Instant>,
     last_heartbeat: Option<Instant>,
     sequence: u8,
     /// Manual serial links closed by [`Command::PauseSerial`], reopened when it ends.
@@ -336,11 +369,89 @@ struct Worker {
     esc: Option<Sender<EscStep>>,
     /// The link of the ESC session and its thread.
     esc_thread: Option<(u32, std::thread::JoinHandle<()>)>,
+    /// The MSP probe or Betaflight board thread of each link that has one.
+    boards: HashMap<u32, BoardThread>,
+    /// The link of the board whose thread runs the ESC session, from the request on.
+    esc_board: Option<u32>,
+}
+
+/// The Blackbox actions on a Betaflight board.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum BlackboxCmd {
+    /// Read the state of the flash and of the SD card.
+    Summary,
+    /// Copy the logs in the flash into a `.bbl` file.
+    Download,
+    /// Erase the flash.
+    Erase,
+    /// Restart the board as a USB drive, which shows the logs on the SD card.
+    MassStorage,
+}
+
+enum BoardCmd {
+    /// Run an ESC session with these steps.
+    Esc(Receiver<EscStep>),
+    /// Save the settings and restart into the DFU bootloader. The board thread ends after it.
+    Bootloader(Sender<Result<String, String>>),
+    /// Calibrate the accelerometer (level) or the compass.
+    Calibrate(Sensor),
+    /// Read all settings with the CLI.
+    ReadSettings,
+    /// Write one setting. The thread collects the settings that come together, then saves them with one restart.
+    SetSetting(String, f64),
+    /// Spin the motors with these values (1000 to 2000) for the next 300 ms.
+    MotorTest(Vec<u16>),
+    /// Write mode range slots (by index) and a channel map, then save them.
+    WriteModes(
+        Vec<(u8, crate::msp::ModeRange)>,
+        Vec<(u8, crate::msp::Adjustment)>,
+        Option<Vec<u8>>,
+    ),
+    Blackbox(BlackboxCmd),
+    Cli(Vec<String>),
+}
+
+/// Copies the used part of the flash into `<data folder>/blackbox/<board>_<time>.bbl` and returns the path.
+fn blackbox_download(
+    port: &mut crate::comms::RawPort,
+    board: &crate::betaflight::Board,
+    mut progress: impl FnMut(u32, u32),
+) -> Result<String, String> {
+    let used = match crate::betaflight::read_storage(port)?.flash {
+        Some((_, _, used)) if used > 0 => used,
+        Some(_) => return Err("The flash has no logs.".into()),
+        None => return Err("The board has no flash. Use the SD card as a USB drive.".into()),
+    };
+    progress(0, used);
+    let data = crate::betaflight::download_flash(port, used, |done| progress(done, used))?;
+    let dir = crate::diag::data_dir()
+        .ok_or("Oxide found no folder for the log.")?
+        .join("blackbox");
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let name = if board.board.board.is_empty() {
+        &board.board.id
+    } else {
+        &board.board.board
+    };
+    let path = dir.join(format!("{name}_{secs}.bbl"));
+    std::fs::create_dir_all(&dir)
+        .and_then(|()| std::fs::write(&path, data))
+        .map_err(|e| format!("Cannot save {}: {e}", path.display()))?;
+    Ok(path.display().to_string())
+}
+
+struct BoardThread {
+    tx: Sender<BoardCmd>,
+    /// None after the thread has ended and was joined. The thread returns true for a Betaflight board.
+    thread: Option<std::thread::JoinHandle<bool>>,
 }
 
 enum EscStep {
     Read,
     Write(Vec<crate::esc::Job>, std::path::PathBuf),
+    Flash(u8, Box<crate::esc::SilabsFirmware>),
 }
 
 pub fn command(target: Target, command: MavCmd, p: [f32; 7]) -> MavMessage {
@@ -416,6 +527,7 @@ impl Worker {
             link_usb: HashMap::new(),
             ignored_ports: HashSet::new(),
             last_scan: None,
+            restarts: HashMap::new(),
             last_heartbeat: None,
             sequence: 0,
             paused_links: Vec::new(),
@@ -426,6 +538,8 @@ impl Worker {
             rtcm_sequence: 0,
             esc: None,
             esc_thread: None,
+            boards: HashMap::new(),
+            esc_board: None,
         }
     }
 
@@ -433,6 +547,22 @@ impl Worker {
     /// exit of the pass-through while the link is open, else the flight controller stays in the pass-through and
     /// sends no MAVLink until a power cycle.
     fn end_esc(&mut self, on: impl Fn(u32) -> bool) {
+        let ended: Vec<u32> = self.boards.keys().copied().filter(|l| on(*l)).collect();
+        if !ended.is_empty() {
+            // A board thread in an ESC session ends only after the session.
+            if self.esc_board.is_some_and(|l| ended.contains(&l)) {
+                self.esc = None;
+                self.esc_board = None;
+            }
+            for link in ended {
+                if let Some(BoardThread { tx, thread }) = self.boards.remove(&link) {
+                    drop(tx);
+                    if let Some(t) = thread {
+                        let _ = t.join();
+                    }
+                }
+            }
+        }
         if self.esc_thread.as_ref().is_some_and(|(link, _)| on(*link)) {
             self.esc = None;
             if let Some((_, t)) = self.esc_thread.take() {
@@ -462,7 +592,6 @@ impl Worker {
     /// Opens the ESC pass-through on the serial link of the vehicle in a thread, which keeps it open until the
     /// disconnect, a failed keep-alive or the end of the link.
     fn esc_connect(&mut self, system: u8) {
-        use crate::esc;
         // A session that failed to open or lost the ESCs has ended its thread, but its sender stays.
         let ended = {
             let s = self.shared.lock().unwrap();
@@ -474,10 +603,11 @@ impl Worker {
         if self.esc.is_some() {
             return self.esc_fail("The ESCs are connected already.");
         }
-        let (link, usb) = {
+        let (link, usb, firmware) = {
             let s = self.shared.lock().unwrap();
-            let link = s.vehicles.get(&system).map(|v| v.link);
-            (link, link.is_some_and(|l| s.on_usb(l)))
+            let v = s.vehicles.get(&system);
+            let link = v.map(|v| v.link);
+            (link, link.is_some_and(|l| s.on_usb(l)), v.map(|v| v.vehicle.firmware))
         };
         let Some(link) = self.links.iter().find(|l| Some(l.id) == link) else {
             return self.esc_fail("The vehicle has no link.");
@@ -485,86 +615,467 @@ impl Worker {
         if !usb {
             return self.esc_fail("Connect the flight controller by USB. A telemetry radio is too slow and not safe for ESC pass-through.");
         }
+        if firmware == Some(Firmware::Betaflight) {
+            // The board thread owns the port: it runs the session between its polls.
+            let (tx, rx) = mpsc::channel();
+            let sent = self
+                .boards
+                .get(&link.id)
+                .is_some_and(|b| b.tx.send(BoardCmd::Esc(rx)).is_ok());
+            if !sent {
+                return self.esc_fail("The Betaflight board is not connected.");
+            }
+            self.esc = Some(tx);
+            self.esc_board = Some(link.id);
+            return self.notify().update(|s| {
+                s.esc.running = Some("Starting".into());
+                s.esc.outcome = None;
+            });
+        }
         let Some(port) = link.raw() else {
             return self.esc_fail("An ESC session already uses the link.");
         };
         let link = link.id;
         let (tx, rx) = mpsc::channel();
         self.esc = Some(tx);
-        let (shared, ctx) = (self.shared.clone(), self.ctx.clone());
-        let update = move |f: &mut dyn FnMut(&mut Shared)| {
-            f(&mut shared.lock().unwrap());
-            ctx.request_repaint();
-        };
-        update(&mut |s| {
+        self.esc_board = None;
+        let notify = self.notify();
+        notify.update(|s| {
             s.esc.running = Some("Starting".into());
             s.esc.outcome = None;
         });
         self.esc_thread = Some((
             link,
             std::thread::spawn(move || {
-                let progress = |step: String| update.clone()(&mut |s| s.esc.running = Some(step.clone()));
-                let mut lost = None;
-                match esc::Session::open(port, &progress) {
-                    Err(e) => lost = Some(e),
-                    Ok(mut session) => {
-                        update.clone()(&mut |s| s.esc.connected = Some(system));
-                        let mut step = Some(EscStep::Read);
-                        loop {
-                            match step.take() {
-                                Some(EscStep::Read) => {
-                                    let mut escs = Some(session.read_all(progress));
-                                    update.clone()(&mut |s| {
-                                        s.esc.escs = escs.take().unwrap_or_default();
-                                        s.esc.running = None;
-                                        s.esc.outcome = None;
-                                    });
+                let mut port = port;
+                esc_session(&mut port, Firmware::ArduPilot, system, &rx, &notify);
+            }),
+        ));
+    }
+
+    fn notify(&self) -> Notify {
+        Notify {
+            shared: self.shared.clone(),
+            ctx: self.ctx.clone(),
+        }
+    }
+
+    /// Asks a silent flight controller port for MSP, after it sent no MAVLink for some time. A port that is not
+    /// Betaflight gets MAVLink from then on. Ends the board threads of links that are gone.
+    fn manage_boards(&mut self, now: Instant) {
+        self.boards.retain(|id, _| self.links.iter().any(|l| l.id == *id));
+        let mut probe = Vec::new();
+        for l in self
+            .links
+            .iter()
+            .filter(|l| l.listen_first && !self.boards.contains_key(&l.id))
+        {
+            let info = l.info.lock().unwrap();
+            let silent = info.state == comms::LinkState::Open
+                && info.rx_msgs == 0
+                && info.opened.is_some_and(|t| now - t >= MSP_PROBE_AFTER);
+            drop(info);
+            if silent && let Some(port) = l.raw() {
+                probe.push((l.id, port));
+            }
+        }
+        for (link, port) in probe {
+            self.spawn_board(link, port);
+        }
+        for (id, board) in &mut self.boards {
+            if board.thread.as_ref().is_some_and(|t| t.is_finished()) {
+                let betaflight = board.thread.take().is_some_and(|t| t.join().unwrap_or(false));
+                if !betaflight && let Some(l) = self.links.iter_mut().find(|l| l.id == *id) {
+                    l.listen_first = false;
+                }
+            }
+        }
+    }
+
+    /// Identifies the board on `port`. A Betaflight board becomes a vehicle; the thread then polls it and runs its
+    /// ESC sessions until the board is lost or the manager drops its sender. The thread returns true for Betaflight.
+    fn spawn_board(&mut self, link: u32, mut port: comms::RawPort) {
+        use crate::betaflight;
+        let (tx, rx) = mpsc::channel();
+        self.generation += 1;
+        let generation = self.generation;
+        let notify = self.notify();
+        let thread = std::thread::spawn(move || {
+            let board = match betaflight::identify(&mut port) {
+                Ok(b) => b,
+                Err(e) => {
+                    log::info!("Link {link}: no MSP answer ({e}), MAVLink from now on");
+                    return false;
+                }
+            };
+            if !board.is_betaflight() {
+                log::info!("Link {link}: MSP firmware {}, not Betaflight", board.variant);
+                return false;
+            }
+            log::info!("Link {link}: {board:?}");
+            let now = Instant::now();
+            let mut system = None;
+            notify.update(|s| {
+                // MSP has no system ID. The board takes the highest free one, away from the usual MAVLink IDs.
+                system = (1..GCS_SYSTEM_ID).rev().find(|id| !s.vehicles.contains_key(id));
+                if let Some(id) = system {
+                    s.vehicles.insert(
+                        id,
+                        VehicleCtx {
+                            vehicle: betaflight::vehicle(&board, now),
+                            generation,
+                            link,
+                            ..Default::default()
+                        },
+                    );
+                }
+            });
+            let Some(system) = system else {
+                return true;
+            };
+            match betaflight::read_modes(&mut port) {
+                Ok(modes) => notify.update(|s| {
+                    if let Some(v) = s.vehicles.get_mut(&system) {
+                        v.betaflight_modes = Some(modes);
+                    }
+                }),
+                Err(e) => log::warn!("Link {link}: Betaflight modes not read: {e}"),
+            }
+            let (mut round, mut answered) = (0u32, Instant::now());
+            // A calibration in the board: when it started and how long it takes.
+            let mut calibrating: Option<(Instant, Duration)> = None;
+            // The documentation of the settings as last read: the names of the values in the selection lists.
+            let mut docs = Arc::new(MetaMap::new());
+            // A command that came while the thread collected settings to write.
+            let mut next = None;
+            // The motor test: the values and when the UI sent them.
+            let mut motor_test: Option<(Vec<u16>, Instant)> = None;
+            let armed = || {
+                notify
+                    .shared
+                    .lock()
+                    .unwrap()
+                    .vehicles
+                    .get(&system)
+                    .is_some_and(|v| v.vehicle.armed)
+            };
+            // Betaflight 4.5.4 and 2025.12 leave the CLI without a restart: the settings are read at once, after the
+            // first poll has read the armed state.
+            let mut read_soon = board.version >= (4, 5, 4);
+            loop {
+                if read_soon && round > 0 {
+                    read_soon = false;
+                    next.get_or_insert(BoardCmd::ReadSettings);
+                }
+                let cmd = match next.take() {
+                    Some(c) => Ok(c),
+                    None => rx.recv_timeout(betaflight::POLL),
+                };
+                match cmd {
+                    Ok(BoardCmd::ReadSettings) => {
+                        let result = if armed() {
+                            Err("Disarm the vehicle.".to_string())
+                        } else {
+                            betaflight::read_settings(&mut port)
+                        };
+                        // The time of the restart does not count as lost.
+                        answered = Instant::now() + betaflight::RESTART;
+                        notify.update(|s| {
+                            if let Some(v) = s.vehicles.get_mut(&system) {
+                                match result {
+                                    Ok((params, meta)) => {
+                                        docs = Arc::new(meta);
+                                        v.params.replace(params);
+                                        v.px4_docs = Px4Docs::Ready(docs.clone());
+                                    }
+                                    Err(e) => v
+                                        .vehicle
+                                        .log(MavSeverity::MAV_SEVERITY_WARNING, format!("Settings not read: {e}")),
                                 }
-                                Some(EscStep::Write(jobs, dir)) => {
-                                    let mut result = Some(session.write_all(&jobs, progress));
-                                    update.clone()(&mut |s| {
-                                        s.esc.running = None;
-                                        s.esc.outcome = result
-                                            .take()
-                                            .map(|r| write_outcome(&mut s.esc.escs, Ok(r), jobs.len(), &dir));
-                                    });
-                                }
-                                None => {}
                             }
-                            match rx.recv_timeout(esc::KEEP_ALIVE) {
-                                Ok(next) => step = Some(next),
-                                Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                                Err(mpsc::RecvTimeoutError::Timeout) => {
-                                    if let Err(e) = session.keep_alive() {
-                                        lost = Some(format!("The connection to the ESCs is lost: {e}."));
-                                        break;
+                        });
+                    }
+                    Ok(BoardCmd::MotorTest(values)) => motor_test = Some((values, Instant::now())),
+                    Ok(BoardCmd::Cli(lines)) => {
+                        // One command for each line: no line breaks or control characters.
+                        let printable =
+                            |l: &String| !l.is_empty() && l.chars().all(|c| c.is_ascii_graphic() || c == ' ');
+                        let result = if armed() {
+                            Err("Disarm the vehicle.".to_string())
+                        } else if !lines.iter().all(printable) {
+                            Err("Use letters, digits, spaces and signs only.".to_string())
+                        } else {
+                            betaflight::write_settings(&mut port, &lines)
+                        };
+                        let name = match lines.as_slice() {
+                            [one] => one.clone(),
+                            more => format!("{} CLI lines", more.len()),
+                        };
+                        answered = Instant::now() + betaflight::RESTART;
+                        notify.update(|s| {
+                            let Some(v) = s.vehicles.get_mut(&system) else { return };
+                            let (errors, fresh) = result.unwrap_or_else(|e| (vec![e], None));
+                            for e in &errors {
+                                v.vehicle.log(MavSeverity::MAV_SEVERITY_WARNING, format!("{name}: {e}"));
+                            }
+                            if let Some((params, meta)) = fresh {
+                                docs = Arc::new(meta);
+                                v.params.replace(params);
+                                v.px4_docs = Px4Docs::Ready(docs.clone());
+                                if errors.is_empty() {
+                                    v.vehicle.log(MavSeverity::MAV_SEVERITY_INFO, format!("{name} saved"));
+                                }
+                            }
+                        });
+                    }
+                    Ok(BoardCmd::Blackbox(action)) => {
+                        let log = |level, text: String| {
+                            notify.update(|s| {
+                                if let Some(v) = s.vehicles.get_mut(&system) {
+                                    v.vehicle.log(level, text);
+                                }
+                            })
+                        };
+                        if action != BlackboxCmd::Summary && armed() {
+                            log(
+                                MavSeverity::MAV_SEVERITY_WARNING,
+                                "Blackbox: disarm the vehicle.".into(),
+                            );
+                            continue;
+                        }
+                        let result = match action {
+                            BlackboxCmd::Summary => Ok(()),
+                            BlackboxCmd::Download => blackbox_download(&mut port, &board, |done, total| {
+                                notify.update(|s| {
+                                    if let Some(v) = s.vehicles.get_mut(&system) {
+                                        v.blackbox_progress = (done < total).then_some((done, total));
+                                    }
+                                })
+                            })
+                            .map(|path| log(MavSeverity::MAV_SEVERITY_INFO, format!("Blackbox log saved: {path}"))),
+                            BlackboxCmd::Erase => betaflight::erase_flash(&mut port)
+                                .map(|()| log(MavSeverity::MAV_SEVERITY_INFO, "Blackbox flash erased".into())),
+                            BlackboxCmd::MassStorage => {
+                                let reply = crate::msp::ask(
+                                    &mut port,
+                                    crate::msp::REBOOT,
+                                    &[crate::msp::REBOOT_MSC],
+                                    Duration::from_secs(1),
+                                );
+                                answered = Instant::now() + betaflight::RESTART;
+                                reply.map(|_| ())
+                            }
+                        };
+                        if let Err(e) = result {
+                            log(MavSeverity::MAV_SEVERITY_WARNING, format!("Blackbox: {e}"));
+                        }
+                        if action != BlackboxCmd::MassStorage {
+                            let storage = betaflight::read_storage(&mut port).ok();
+                            notify.update(|s| {
+                                if let Some(v) = s.vehicles.get_mut(&system) {
+                                    v.blackbox_storage = storage;
+                                    v.blackbox_progress = None;
+                                }
+                            });
+                        }
+                    }
+                    Ok(BoardCmd::WriteModes(ranges, adjustments, map)) => {
+                        let result = if armed() {
+                            Err("Disarm the vehicle.".to_string())
+                        } else {
+                            betaflight::write_modes(&mut port, &ranges, &adjustments, map.as_deref())
+                        };
+                        notify.update(|s| {
+                            if let Some(v) = s.vehicles.get_mut(&system) {
+                                match result {
+                                    Ok(modes) => {
+                                        v.betaflight_modes = Some(modes);
+                                        v.vehicle.log(MavSeverity::MAV_SEVERITY_INFO, "Modes saved");
+                                    }
+                                    Err(e) => v
+                                        .vehicle
+                                        .log(MavSeverity::MAV_SEVERITY_WARNING, format!("Modes not saved: {e}")),
+                                }
+                            }
+                        });
+                    }
+                    Ok(BoardCmd::SetSetting(name, value)) => {
+                        let mut changes = vec![(name, value)];
+                        // The UI sends the changes of one write together.
+                        loop {
+                            match rx.recv_timeout(Duration::from_millis(200)) {
+                                Ok(BoardCmd::SetSetting(n, v)) => changes.push((n, v)),
+                                Ok(other) => {
+                                    next = Some(other);
+                                    break;
+                                }
+                                Err(_) => break,
+                            }
+                        }
+                        let mut lines = Vec::new();
+                        notify.update(|s| {
+                            if let Some(v) = s.vehicles.get_mut(&system) {
+                                let current = |n: &str| v.params.params.get(n).map(|p| p.value);
+                                lines = betaflight::commands(&changes, current, &docs);
+                                for (n, _) in &changes {
+                                    v.params.set_result(n, WriteState::Pending, None);
+                                }
+                            }
+                        });
+                        let result = if armed() {
+                            Err("Disarm the vehicle.".to_string())
+                        } else {
+                            betaflight::write_settings(&mut port, &lines)
+                        };
+                        // The time of the restart does not count as lost.
+                        answered = Instant::now() + betaflight::RESTART;
+                        notify.update(|s| {
+                            let Some(v) = s.vehicles.get_mut(&system) else { return };
+                            let (errors, fresh) = match result {
+                                Ok(written) => written,
+                                Err(e) => (vec![e], None),
+                            };
+                            for e in &errors {
+                                v.vehicle.log(MavSeverity::MAV_SEVERITY_WARNING, e.clone());
+                            }
+                            // The values that the board read back decide each outcome. The board can change more
+                            // than the written settings: the simplified tuning sets the PIDs and filters.
+                            let Some((params, meta)) = fresh else {
+                                for (name, _) in &changes {
+                                    let state = match v.params.params.get(name) {
+                                        Some(p) if !errors.is_empty() => WriteState::Rejected(p.value),
+                                        _ => WriteState::NoResponse,
+                                    };
+                                    v.params.set_result(name, state, None);
+                                }
+                                return;
+                            };
+                            docs = Arc::new(meta);
+                            v.params.replace(params);
+                            v.px4_docs = Px4Docs::Ready(docs.clone());
+                            for (name, value) in &changes {
+                                let state = match v.params.params.get(name).map(|p| p.value) {
+                                    Some(now) if now == *value => WriteState::Written,
+                                    Some(now) => WriteState::Rejected(now),
+                                    None => WriteState::NoResponse,
+                                };
+                                v.params.set_result(name, state, None);
+                            }
+                        });
+                    }
+                    Ok(BoardCmd::Esc(steps)) => {
+                        esc_session(&mut port, Firmware::Betaflight, system, &steps, &notify);
+                        answered = Instant::now();
+                    }
+                    Ok(BoardCmd::Calibrate(sensor)) => {
+                        let started = if armed() {
+                            Err("Disarm the vehicle.".to_string())
+                        } else {
+                            betaflight::calibrate(&mut port, sensor)
+                        };
+                        let mut cal = Calibration::betaflight(sensor);
+                        if let Err(e) = &started {
+                            cal.state = CalState::Failed(e.clone());
+                        }
+                        notify.update(|s| {
+                            if let Some(v) = s.vehicles.get_mut(&system) {
+                                v.calibration = Some(cal);
+                            }
+                        });
+                        calibrating = started.ok().map(|d| (Instant::now(), d));
+                    }
+                    Ok(BoardCmd::Bootloader(reply)) => {
+                        let result = if armed() {
+                            Err("Disarm the vehicle.".into())
+                        } else {
+                            betaflight::diff_and_bootloader(&mut port)
+                        };
+                        let restarted = result.is_ok();
+                        let _ = reply.send(result);
+                        if restarted {
+                            break;
+                        }
+                    }
+                    Err(RecvTimeoutError::Timeout) => {}
+                    Err(RecvTimeoutError::Disconnected) => break,
+                }
+                // The motors turn only while the UI asks for it. An armed board gets no motor values.
+                if let Some((values, at)) = &motor_test {
+                    let stop = at.elapsed() > MOTOR_TEST_HOLD || armed();
+                    let values = if stop { &vec![1000; 8] } else { values };
+                    if let Err(e) = crate::msp::ask(
+                        &mut port,
+                        crate::msp::SET_MOTOR,
+                        &crate::msp::set_motors(values),
+                        betaflight::POLL,
+                    ) {
+                        log::warn!("Link {link}: motor test: {e}");
+                    }
+                    if stop {
+                        motor_test = None;
+                    }
+                }
+                match betaflight::poll(&mut port, round) {
+                    Ok(sample) => {
+                        answered = Instant::now();
+                        let progress = calibrating.map(|(t, d)| t.elapsed().as_secs_f32() / d.as_secs_f32());
+                        if progress.is_some_and(|p| p >= 1.0) {
+                            calibrating = None;
+                        }
+                        notify.update(|s| {
+                            if let Some(v) = s.vehicles.get_mut(&system) {
+                                sample.apply(&mut v.vehicle, Instant::now());
+                                if let (Some(p), Some(c)) = (progress, v.calibration.as_mut()) {
+                                    c.progress = (p.min(1.0) * 100.0) as u8;
+                                    if p >= 1.0 {
+                                        c.state = CalState::Done;
+                                        c.instruction = "Betaflight saved the calibration.".into();
                                     }
                                 }
                             }
+                        });
+                    }
+                    Err(e) => {
+                        if answered.elapsed() >= betaflight::LOST_AFTER {
+                            log::warn!("Link {link}: the Betaflight board does not answer: {e}");
+                            break;
                         }
                     }
                 }
-                update(&mut |s| {
-                    s.esc.connected = None;
+                round = round.wrapping_add(1);
+            }
+            // An ESC request that came after the last poll gets an answer, else the ESC page waits for ever.
+            if rx.try_recv().is_ok() {
+                notify.update(|s| {
                     s.esc.running = None;
-                    if let Some(e) = lost.take() {
-                        s.esc.outcome = Some(Err(e));
-                    }
-                    // MAVLink starts again now: the vehicle gets the full time to send a heartbeat before it expires.
-                    if let Some(v) = s.vehicles.get_mut(&system) {
-                        v.vehicle.last_heartbeat = Some(Instant::now());
-                    }
+                    s.esc.outcome = Some(Err("The Betaflight board does not answer.".into()));
                 });
-            }),
-        ));
+            }
+            true
+        });
+        self.boards.insert(
+            link,
+            BoardThread {
+                tx,
+                thread: Some(thread),
+            },
+        );
     }
 
     fn add_link(&mut self, kind: LinkKind, auto: bool) {
         let tx = self.tx.clone();
         let link = self.next_link_id;
         let deliver = Box::new(move |h, m| tx.send(Event::Mav(link, h, Box::new(m))).is_ok());
-        self.links
-            .push(LinkHandle::spawn(self.next_link_id, kind, auto, deliver));
+        // Saved links open before the first port scan, so the ports are scanned here.
+        let listen_first = match &kind {
+            LinkKind::Serial { port, .. } => comms::scan_ports()
+                .iter()
+                .any(|p| &p.name == port && p.flight_controller),
+            _ => false,
+        };
+        let mut handle = LinkHandle::spawn(self.next_link_id, kind, auto, deliver);
+        handle.listen_first = listen_first;
+        self.links.push(handle);
         self.next_link_id += 1;
     }
 
@@ -734,6 +1245,44 @@ impl Worker {
                 self.add_link(kind, false);
             }
             Command::EscConnect(system) => self.esc_connect(system),
+            Command::BetaflightMotors(system, values) => {
+                let link = self.shared.lock().unwrap().vehicles.get(&system).map(|v| v.link);
+                if let Some(board) = link.and_then(|l| self.boards.get(&l)) {
+                    let _ = board.tx.send(BoardCmd::MotorTest(values));
+                }
+            }
+            Command::BetaflightCli(system, lines) => {
+                let link = self.shared.lock().unwrap().vehicles.get(&system).map(|v| v.link);
+                if let Some(board) = link.and_then(|l| self.boards.get(&l)) {
+                    let _ = board.tx.send(BoardCmd::Cli(lines));
+                }
+            }
+            Command::BetaflightBlackbox(system, action) => {
+                let link = self.shared.lock().unwrap().vehicles.get(&system).map(|v| v.link);
+                if let Some(board) = link.and_then(|l| self.boards.get(&l)) {
+                    let _ = board.tx.send(BoardCmd::Blackbox(action));
+                }
+            }
+            Command::BetaflightModes(system, ranges, adjustments, map) => {
+                let link = self.shared.lock().unwrap().vehicles.get(&system).map(|v| v.link);
+                if let Some(board) = link.and_then(|l| self.boards.get(&l)) {
+                    let _ = board.tx.send(BoardCmd::WriteModes(ranges, adjustments, map));
+                }
+            }
+            Command::BetaflightBootloader(system, reply) => {
+                let link = self.shared.lock().unwrap().vehicles.get(&system).map(|v| v.link);
+                let board = link.and_then(|l| self.boards.get(&l));
+                let refused = if self.esc.is_some() {
+                    Some("Disconnect the ESCs first.")
+                } else if board.is_none_or(|b| b.tx.send(BoardCmd::Bootloader(reply.clone())).is_err()) {
+                    Some("The Betaflight board is not connected.")
+                } else {
+                    None
+                };
+                if let Some(e) = refused {
+                    let _ = reply.send(Err(e.into()));
+                }
+            }
             Command::ReadEscs => self.esc_step(EscStep::Read),
             Command::WriteEscs(jobs) => {
                 let jobs: Vec<_> = jobs.into_iter().filter(|j| j.changes()).collect();
@@ -745,6 +1294,7 @@ impl Worker {
                     Err(e) => self.esc_fail(&e),
                 }
             }
+            Command::FlashEsc(index, fw) => self.esc_step(EscStep::Flash(index, fw)),
             // Closing the channel ends the session.
             Command::EscDisconnect => self.esc = None,
             Command::Forget(id) => forget(&mut self.shared.lock().unwrap(), &[id]),
@@ -816,6 +1366,30 @@ impl Worker {
                 }
             }
             Command::Vehicle(system, cmd) => {
+                let betaflight = {
+                    let s = self.shared.lock().unwrap();
+                    s.vehicles
+                        .get(&system)
+                        .filter(|v| v.vehicle.firmware == Firmware::Betaflight)
+                        .map(|v| v.link)
+                };
+                // The port of a Betaflight board speaks MSP: no MAVLink goes to it.
+                if let Some(link) = betaflight {
+                    let board_cmd = match cmd {
+                        VehicleCmd::Calibrate(sensor) => Some(BoardCmd::Calibrate(sensor)),
+                        VehicleCmd::RequestParams => Some(BoardCmd::ReadSettings),
+                        VehicleCmd::SetParam(name, value) => Some(BoardCmd::SetSetting(name, value)),
+                        _ => None,
+                    };
+                    if let (Some(c), Some(board)) = (board_cmd, self.boards.get(&link)) {
+                        if matches!(c, BoardCmd::ReadSettings | BoardCmd::SetSetting(..)) {
+                            self.restarts
+                                .insert(link, Instant::now() + crate::betaflight::RESTART * 2);
+                        }
+                        let _ = board.tx.send(c);
+                    }
+                    return;
+                }
                 let out = {
                     let mut s = self.shared.lock().unwrap();
                     match s.vehicles.get_mut(&system) {
@@ -849,9 +1423,14 @@ impl Worker {
             (s.autoconnect_usb && !s.serial_paused, s.udp_listen)
         };
 
-        // Autoconnected serial links go away with their port, or when autoconnect is switched off.
+        // Autoconnected serial links go away with their port, or when autoconnect is switched off. A Betaflight board
+        // keeps its link while it restarts after a CLI session: the link opens the port again.
+        self.restarts.retain(|_, until| now < *until);
+        let restarts = &self.restarts;
         self.links.retain(|l| match &l.kind {
-            LinkKind::Serial { port, .. } if l.auto => usb && ports.iter().any(|p| &p.name == port),
+            LinkKind::Serial { port, .. } if l.auto => {
+                usb && (ports.iter().any(|p| &p.name == port) || restarts.contains_key(&l.id))
+            }
             LinkKind::UdpListen { port } if l.auto && *port == UDP_DEFAULT_PORT => udp,
             _ => true,
         });
@@ -947,6 +1526,7 @@ impl Worker {
     fn tick(&mut self) {
         let now = Instant::now();
         self.manage_ports(now);
+        self.manage_boards(now);
         self.sync_links(now);
 
         let mut out = Vec::new();
@@ -1020,6 +1600,92 @@ impl Worker {
         }
         self.send(out);
     }
+}
+
+/// Changes the shared state from a worker thread and redraws the UI.
+#[derive(Clone)]
+struct Notify {
+    shared: Arc<Mutex<Shared>>,
+    ctx: egui::Context,
+}
+
+impl Notify {
+    fn update(&self, f: impl FnOnce(&mut Shared)) {
+        f(&mut self.shared.lock().unwrap());
+        self.ctx.request_repaint();
+    }
+}
+
+/// Runs an ESC session on `port` until the UI closes `rx`, or the ESCs are lost.
+fn esc_session(port: &mut comms::RawPort, firmware: Firmware, system: u8, rx: &Receiver<EscStep>, notify: &Notify) {
+    use crate::esc;
+    let progress = |step: String| notify.update(|s| s.esc.running = Some(step));
+    let mut lost = None;
+    match esc::Session::open(port, firmware, &progress) {
+        Err(e) => lost = Some(e),
+        Ok(mut session) => {
+            notify.update(|s| s.esc.connected = Some(system));
+            let mut step = Some(EscStep::Read);
+            loop {
+                match step.take() {
+                    Some(EscStep::Read) => {
+                        let escs = session.read_all(progress);
+                        notify.update(|s| {
+                            s.esc.escs = escs;
+                            s.esc.running = None;
+                            s.esc.outcome = None;
+                        });
+                    }
+                    Some(EscStep::Write(jobs, dir)) => {
+                        let result = session.write_all(&jobs, progress);
+                        notify.update(|s| {
+                            s.esc.running = None;
+                            s.esc.outcome = Some(write_outcome(&mut s.esc.escs, Ok(result), jobs.len(), &dir));
+                        });
+                    }
+                    Some(EscStep::Flash(index, fw)) => {
+                        let result = session.flash_silabs(index, &fw, progress).map(|backup| {
+                            format!(
+                                "ESC {} has {} now, with its default settings. Backup of the flash before: {}",
+                                index + 1,
+                                fw.name(),
+                                backup.display()
+                            )
+                        });
+                        // The ESCs as they are now, also after a flash that stopped.
+                        let escs = session.read_all(progress);
+                        notify.update(|s| {
+                            s.esc.escs = escs;
+                            s.esc.running = None;
+                            s.esc.outcome = Some(result);
+                        });
+                    }
+                    None => {}
+                }
+                match rx.recv_timeout(esc::KEEP_ALIVE) {
+                    Ok(next) => step = Some(next),
+                    Err(RecvTimeoutError::Disconnected) => break,
+                    Err(RecvTimeoutError::Timeout) => {
+                        if let Err(e) = session.keep_alive() {
+                            lost = Some(format!("The connection to the ESCs is lost: {e}."));
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    notify.update(|s| {
+        s.esc.connected = None;
+        s.esc.running = None;
+        if let Some(e) = lost {
+            s.esc.outcome = Some(Err(e));
+        }
+        // MAVLink starts again now: the vehicle gets the full time to send a heartbeat before it expires.
+        if let Some(v) = s.vehicles.get_mut(&system) {
+            v.vehicle.last_heartbeat = Some(Instant::now());
+        }
+    });
 }
 
 fn radio_target(system: u8) -> Target {
@@ -1404,6 +2070,110 @@ mod tests {
             mavtype: apm::MavType::MAV_TYPE_QUADROTOR,
             ..Default::default()
         })
+    }
+
+    /// A silent flight controller port gets an MSP probe. A Betaflight board becomes a vehicle; another port gets
+    /// MAVLink from then on.
+    #[cfg(unix)]
+    #[test]
+    fn a_silent_port_is_probed_for_betaflight() {
+        use serialport::SerialPort;
+
+        let (silent, silent_host) = serialport::TTYPort::pair().unwrap();
+        let board = crate::betaflight::tests::fake_board(false);
+        let (tx, _rx) = mpsc::channel();
+        let shared = Arc::new(Mutex::new(Shared::default()));
+        let mut w = Worker::new(shared.clone(), egui::Context::default(), tx);
+        for (id, port) in [(1, silent_host.name().unwrap()), (2, board.port.clone())] {
+            let mut link = LinkHandle::spawn(id, LinkKind::Serial { port, baud: 115200 }, true, Box::new(|_, _| true));
+            link.listen_first = true;
+            w.links.push(link);
+        }
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let open = |w: &Worker| {
+            w.links
+                .iter()
+                .all(|l| l.info.lock().unwrap().state == comms::LinkState::Open)
+        };
+        while !open(&w) {
+            assert!(Instant::now() < deadline, "links did not open");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        // Not yet: the ports are new.
+        w.manage_boards(Instant::now());
+        assert!(w.boards.is_empty());
+        let later = Instant::now() + MSP_PROBE_AFTER;
+        loop {
+            w.manage_boards(later);
+            let betaflight =
+                shared.lock().unwrap().vehicles.values().any(|v| {
+                    v.link == 2 && v.vehicle.firmware == Firmware::Betaflight && v.vehicle.attitude_at.is_some()
+                });
+            if betaflight && !w.links[0].listen_first {
+                break;
+            }
+            assert!(Instant::now() < deadline, "no probe result");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(w.links[1].listen_first, "no MAVLink to the Betaflight board");
+
+        // The settings go through the board thread and its CLI.
+        let system = shared
+            .lock()
+            .unwrap()
+            .vehicles
+            .iter()
+            .find(|(_, v)| v.link == 2)
+            .map(|(id, _)| *id)
+            .unwrap();
+        let wait = |what: &str, done: &dyn Fn(&VehicleCtx) -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !done(&shared.lock().unwrap().vehicles[&system]) {
+                assert!(Instant::now() < deadline, "{what}");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        // The motor test runs while the UI asks, then the board thread stops the motors.
+        w.on_command(Command::BetaflightMotors(system, vec![1100, 1000, 1000, 1000]));
+        wait("the motor does not turn", &|v| {
+            v.vehicle.betaflight_motors.first() == Some(&1100)
+        });
+        wait("the motor does not stop", &|v| {
+            v.vehicle.betaflight_motors.first() == Some(&1000)
+        });
+        assert_eq!(
+            shared.lock().unwrap().vehicles[&system].vehicle.betaflight_motors.len(),
+            8
+        );
+
+        w.on_command(Command::Vehicle(system, VehicleCmd::RequestParams));
+        assert!(w.restarts.contains_key(&2), "the link stays while the board restarts");
+        wait("no settings", &|v| v.params.params.len() == 28);
+        w.on_command(Command::Vehicle(
+            system,
+            VehicleCmd::SetParam("gyro_lpf1_type".into(), 2.0),
+        ));
+        w.on_command(Command::Vehicle(
+            system,
+            VehicleCmd::SetParam("gyro_lpf1_static_hz".into(), 2000.0),
+        ));
+        wait("no write outcome", &|v| {
+            v.params
+                .write_state("gyro_lpf1_static_hz")
+                .is_some_and(|s| s != WriteState::Pending)
+        });
+        {
+            let v = &shared.lock().unwrap().vehicles[&system];
+            assert_eq!(v.params.write_state("gyro_lpf1_type"), Some(WriteState::Written));
+            assert_eq!(v.params.params["gyro_lpf1_type"].value, 2.0);
+            assert_eq!(
+                v.params.write_state("gyro_lpf1_static_hz"),
+                Some(WriteState::Rejected(250.0))
+            );
+        }
+        w.end_esc(|_| true);
+        assert!(w.boards.is_empty());
+        drop(silent);
     }
 
     #[test]

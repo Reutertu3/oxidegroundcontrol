@@ -260,6 +260,18 @@ impl Device {
         Some(Self::open(&info))
     }
 
+    /// Waits for `find` until `deadline`. An error counts only at the deadline: udev gives the access to a new
+    /// device some milliseconds after the device shows on USB.
+    pub fn wait(deadline: Instant) -> Option<Result<Self, String>> {
+        loop {
+            match Self::find() {
+                Some(Ok(d)) => return Some(Ok(d)),
+                found if Instant::now() >= deadline => return found,
+                _ => std::thread::sleep(Duration::from_millis(200)),
+            }
+        }
+    }
+
     fn open(info: &nusb::DeviceInfo) -> Result<Self, String> {
         use nusb::MaybeFuture;
         let access = |e: nusb::Error| {

@@ -534,8 +534,16 @@ pub fn command_values(text: &str) -> Vec<(String, f64)> {
         match (words.next(), words.next()) {
             (Some("serial"), Some(id)) => {
                 let numbers: Vec<f64> = words.filter_map(|w| w.parse().ok()).collect();
-                if let (Ok(id), [_, _, _, _, _]) = (id.parse(), numbers.as_slice()) {
-                    let port = port_name(id);
+                // Betaflight 2026.6 and later name the port ("VCP", "UART1"); older versions give its number.
+                let port = match id {
+                    "VCP" => Some("USB_VCP".to_string()),
+                    _ => id
+                        .parse()
+                        .ok()
+                        .map(port_name)
+                        .or_else(|| port_id(id).map(|_| id.to_string())),
+                };
+                if let (Some(port), [_, _, _, _, _]) = (port, numbers.as_slice()) {
                     for (field, value) in PORT_FIELDS.iter().zip(numbers) {
                         out.push((format!("serial_{port}_{field}"), value));
                     }
@@ -582,18 +590,22 @@ fn command_settings(serial: &str, available: &str, enabled: &str) -> (BTreeMap<S
         );
         params.insert(name, Param { value, ptype });
     }
-    let on: Vec<&str> = enabled
-        .trim()
-        .strip_prefix("Enabled:")
-        .unwrap_or_default()
-        .split_whitespace()
-        .collect();
-    for name in available
-        .trim()
-        .strip_prefix("Available:")
-        .unwrap_or_default()
-        .split_whitespace()
-    {
+    // Before 2026.6, `feature list` gives only "Available:" (all features) and `feature` only "Enabled:". Since then
+    // both give "Enabled:", "Available:" (the features that are off) and "Unavailable:".
+    let names = |prefix: &str| -> Vec<&str> {
+        [available, enabled]
+            .iter()
+            .flat_map(|t| t.lines())
+            .filter_map(|l| l.trim().strip_prefix(prefix))
+            .flat_map(str::split_whitespace)
+            .collect()
+    };
+    let on = names("Enabled:");
+    let mut all = names("Available:");
+    all.extend(&on);
+    all.sort_unstable();
+    all.dedup();
+    for name in all {
         let key = format!("feature_{name}");
         let value = if on.contains(&name) { 1.0 } else { 0.0 };
         let values = vec![(0.0, "OFF".into()), (1.0, "ON".into())];
@@ -1613,6 +1625,25 @@ pub mod tests {
         assert!(read.contains(&("serial_USB_VCP_blackbox_baud".into(), 230400.0)));
         assert_eq!(read.len(), 2 + 5);
         assert_eq!(port_id(&port_name(31)), Some(31));
+
+        // Betaflight 2026.6.2 (OMNIBUSF4SD): port names, and the same three lists from both feature commands.
+        let lists =
+            "Enabled:  RX_SERIAL OSD AIRMODE\r\nAvailable:  GPS MOTOR_STOP\r\nUnavailable: RX_PPM SOFTSERIAL\r\n";
+        let (ports, _) = command_settings(
+            "serial VCP 1 115200 57600 0 115200\r\nserial UART1 64 115200 57600 0 115200\r\nserial UART6 0 115200 57600 0 115200\r\n",
+            lists,
+            lists,
+        );
+        let value = |name: &str| ports.get(name).map(|p| p.value);
+        assert_eq!(value("serial_USB_VCP_functions"), Some(1.0));
+        assert_eq!(value("serial_UART1_functions"), Some(64.0));
+        assert_eq!(value("serial_UART6_msp_baud"), Some(115200.0));
+        assert_eq!((value("feature_OSD"), value("feature_GPS")), (Some(1.0), Some(0.0)));
+        assert_eq!(
+            (value("feature_MOTOR_STOP"), value("feature_RX_PPM")),
+            (Some(0.0), None)
+        );
+        assert_eq!(ports.keys().filter(|k| k.starts_with("feature_")).count(), 5);
         assert_eq!(port_id(&port_name(40)), Some(40));
     }
 
@@ -1937,13 +1968,9 @@ mod hardware {
         drop(port);
         drop(link);
         let t = Instant::now();
-        let mut dev = loop {
-            if let Some(d) = crate::dfu::Device::find() {
-                break d.unwrap();
-            }
-            assert!(t.elapsed() < Duration::from_secs(20), "no DFU bootloader");
-            std::thread::sleep(Duration::from_millis(200));
-        };
+        let mut dev = crate::dfu::Device::wait(t + Duration::from_secs(20))
+            .expect("no DFU bootloader")
+            .unwrap();
         let transfer = dev.transfer;
         println!(
             "DFU after {:.1} s, transfer {transfer}, pages:",
@@ -1956,7 +1983,8 @@ mod hardware {
         let sp = u32::from_le_bytes(start[..4].try_into().unwrap());
         let reset = u32::from_le_bytes(start[4..8].try_into().unwrap());
         println!("stack {sp:#010x}, reset {reset:#010x}");
-        assert_eq!(sp >> 24, 0x20, "the stack is in RAM");
+        // F4 boards put the stack in CCM RAM (0x1000_0000), H7 boards can put it in AXI SRAM (0x2400_0000).
+        assert!(matches!(sp >> 24, 0x10 | 0x20 | 0x24), "the stack is in RAM");
         assert_eq!(reset >> 24, 0x08, "the reset vector is in the flash");
         let settings = crate::dfu::read(&mut dev, transfer, 0x0800_4000, 0x4000).unwrap();
         println!(

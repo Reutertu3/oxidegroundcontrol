@@ -1068,9 +1068,7 @@ impl Worker {
         let deliver = Box::new(move |h, m| tx.send(Event::Mav(link, h, Box::new(m))).is_ok());
         // Saved links open before the first port scan, so the ports are scanned here.
         let listen_first = match &kind {
-            LinkKind::Serial { port, .. } => comms::scan_ports()
-                .iter()
-                .any(|p| &p.name == port && p.flight_controller),
+            LinkKind::Serial { port, .. } => comms::is_flight_controller_port(port, &comms::scan_ports()),
             _ => false,
         };
         let mut handle = LinkHandle::spawn(self.next_link_id, kind, auto, deliver);

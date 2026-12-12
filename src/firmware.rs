@@ -451,20 +451,13 @@ pub(crate) fn run_betaflight(
         ));
     }
     set(Stage::Searching);
-    let deadline = Instant::now() + FIND_TIMEOUT;
-    let mut device = loop {
-        match crate::dfu::Device::find() {
-            Some(found) => break found?,
-            None if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(200)),
-            None => {
-                return Err(
-                    "No DFU bootloader found. Hold the boot button of the board while you connect it, then push \
-                     Flash again."
-                        .into(),
-                );
-            }
-        }
+    let Some(found) = crate::dfu::Device::wait(Instant::now() + FIND_TIMEOUT) else {
+        return Err(
+            "No DFU bootloader found. Hold the boot button of the board while you connect it, then push Flash again."
+                .into(),
+        );
     };
+    let mut device = found?;
     let (pages, transfer) = (device.pages.clone(), device.transfer);
     crate::dfu::flash(&mut device, &pages, transfer, &image, &mut |step| {
         set(match step {

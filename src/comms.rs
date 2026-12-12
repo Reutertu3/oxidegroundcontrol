@@ -724,6 +724,15 @@ pub fn scan_ports() -> Vec<PortInfo> {
         .collect()
 }
 
+/// True when `port` is a flight controller in `ports`, also when `port` is a link to it, such as a
+/// `/dev/serial/by-id` name.
+pub fn is_flight_controller_port(port: &str, ports: &[PortInfo]) -> bool {
+    let real = std::fs::canonicalize(port).ok();
+    ports
+        .iter()
+        .any(|p| p.flight_controller && (p.name == port || real.as_deref() == Some(std::path::Path::new(&p.name))))
+}
+
 /// Known troublemakers that grab serial ports on Linux.
 pub fn diagnostics() -> Vec<String> {
     let mut warnings = Vec::new();
@@ -756,6 +765,36 @@ pub fn diagnostics() -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    #[test]
+    fn a_by_id_name_of_a_flight_controller_is_a_flight_controller() {
+        let dir = std::env::temp_dir().join(format!("oxide-port-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let tty = dir.join("ttyACM0");
+        let by_id = dir.join("usb-Betaflight-if00");
+        std::fs::write(&tty, b"").unwrap();
+        let _ = std::fs::remove_file(&by_id);
+        std::os::unix::fs::symlink(&tty, &by_id).unwrap();
+        let name = std::fs::canonicalize(&tty).unwrap().to_string_lossy().into_owned();
+        let fc = |flight_controller| PortInfo {
+            name: name.clone(),
+            label: String::new(),
+            autoconnect_baud: None,
+            bootloader: false,
+            flight_controller,
+            usb: None,
+        };
+        let by_id = by_id.to_string_lossy();
+        assert!(super::is_flight_controller_port(&by_id, &[fc(true)]));
+        assert!(super::is_flight_controller_port(&name, &[fc(true)]));
+        assert!(!super::is_flight_controller_port(&by_id, &[fc(false)]));
+        assert!(!super::is_flight_controller_port(
+            "/dev/oxide-no-such-port",
+            &[fc(true)]
+        ));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     use super::*;
 
     /// A link that listens first sends nothing to a silent device, for example Betaflight, which takes stray bytes as

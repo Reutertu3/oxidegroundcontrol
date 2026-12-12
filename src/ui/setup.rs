@@ -151,12 +151,14 @@ const BETAFLIGHT_TABS: &[Tab] = &[
     Tab::Firmware,
 ];
 
-/// Betaflight PIDs: the columns and the CLI name of each, `{}` for the axis.
-const BF_PID_COLUMNS: [(&str, &str); 5] = [
+/// Betaflight PIDs: the columns and the CLI name of each, `{}` for the axis. Before 2025.12, `d_{}` is the
+/// maximum and `d_min_{}` the minimum; since then `d_{}` is the base and `d_max_{}` the maximum.
+const BF_PID_COLUMNS: [(&str, &str); 6] = [
     ("P", "p_{}"),
     ("I", "i_{}"),
-    ("D max", "d_{}"),
+    ("D", "d_{}"),
     ("D min", "d_min_{}"),
+    ("D max", "d_max_{}"),
     ("FF", "f_{}"),
 ];
 
@@ -2402,12 +2404,16 @@ impl App {
 
     /// A table with one row for each axis and one setting in each cell.
     fn axis_table(&mut self, ui: &mut egui::Ui, s: &VehicleCtx, id: &str, axes: &[&str], columns: &[(&str, &str)]) {
+        let columns: Vec<_> = columns
+            .iter()
+            .filter(|(_, p)| axes.iter().any(|a| s.params.params.contains_key(&p.replace("{}", a))))
+            .collect();
         egui::Grid::new(id)
             .num_columns(columns.len() + 1)
             .spacing(GRID)
             .show(ui, |ui| {
                 ui.label("");
-                for (title, _) in columns {
+                for (title, _) in &columns {
                     ui.label(theme::caption(*title));
                 }
                 ui.end_row();
@@ -2420,7 +2426,7 @@ impl App {
                         .chain(chars)
                         .collect();
                     ui.label(label);
-                    for (_, pattern) in columns {
+                    for (_, pattern) in &columns {
                         let name = pattern.replace("{}", axis);
                         ui.scope(|ui| {
                             ui.set_max_width(90.0);

@@ -6,6 +6,15 @@ All important changes to OxideGroundControl are in this file. The format follows
 
 ## [Unreleased]
 
+### Fixed
+- **Betaflight:** A link with a `/dev/serial/by-id` name did not find the Betaflight board: Oxide sent MAVLink to it
+  and did not ask for MSP.
+- **Betaflight 2026.6 and later:** The Ports tab and the features showed nothing, because the CLI now names the
+  ports (`serial UART1 ...`) and gives the features in one list. The PID table shows D max (`d_max_*`) of
+  2025.12 and later, and no empty D min column.
+- **Betaflight firmware:** The flash stopped with "No access to the DFU bootloader" when udev was slow to give the
+  access to the new bootloader device. Oxide now tries again until the search time ends.
+
 ## [0.5.0] - 2026-12-12
 
 **Untested:** The Betaflight support and the ESC firmware flash are untested. Use them at your own risk, with the

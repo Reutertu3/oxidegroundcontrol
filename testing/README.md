@@ -14,7 +14,7 @@ ASD-STE100 (Simplified Technical English).
 | `cargo test hardware::write_beep_volume -- --ignored` | Changes the beep volume of one ESC | Yes: one byte |
 | `cargo test betaflight::hardware -- --ignored` | Identifies a Betaflight board, polls it, reads its ESCs | No |
 | `OXIDE_ESC=2 cargo test hardware::dump_flash -- --ignored` | Reads the whole flash of one ESC into `esc-backups` | No |
-| `OXIDE_CYCLES=5 cargo test hardware::msp_after_esc_sessions -- --ignored --nocapture` | Opens ESC sessions on a Betaflight board one after the other and shows how soon MSP and the pass-through operate again | No |
+| `OXIDE_CYCLES=5 cargo test hardware::msp_after_esc_sessions -- --ignored --nocapture` | Opens ESC sessions on a Betaflight board one after the other and shows how soon MSP and the pass-through operate again. Needs ESCs with power: without them the test does not end, and a stopped test leaves the board in the 4-way mode until it restarts | No |
 | `OXIDE_DFU=read cargo test betaflight::hardware::dfu_read_only -- --ignored --nocapture` | Saves the Betaflight settings, restarts the board into DFU, reads the flash, then starts the firmware again | No: two restarts |
 | `OXIDE_DFU=flash cargo test betaflight::hardware::flash_stable -- --ignored --nocapture` | Flashes the newest Betaflight Stable with the options of the board, as the Firmware tab does (settings backup first) | **Yes: the firmware** |
 | `cargo test betaflight::hardware::read_all_settings -- --ignored --nocapture` | Reads all settings with the CLI and measures when MSP answers again | No: Betaflight before 4.5.4 restarts |
